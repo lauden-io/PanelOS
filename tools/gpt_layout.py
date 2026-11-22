@@ -23,9 +23,12 @@ Files:
   gpt_layout.py rows        <head> --disk-sectors N
         "index name first sectors" of each entry of the primary GPT, the way the running kernel lists them in
         /sys/class/block/mmcblk0p*
-  gpt_layout.py verify      <head> <tail> --disk-sectors N [--expect stock|panelos]
-        checks both copies the way the stock U-Boot reads them (header, CRCs, my_lba, the name
+  gpt_layout.py verify      <head> <tail> --disk-sectors N [--expect stock|panelos] [--copy primary|backup]
+        checks both copies (or only one) the way the stock U-Boot reads them (header, CRCs, my_lba, the name
         lookup that stops at the first empty entry) plus the kernel's and this layout's own rules
+  gpt_layout.py disk-id     <head> <tail> --disk-sectors N
+        the disk GUID of the valid primary GPT, else of the valid backup (the same in the stock and the new
+        table): tools/repartition.sh ties its folder to the disk with it
   gpt_layout.py fixture     <head> <tail> --disk-sectors N [--backup valid|garbled]
         a synthetic stock table for tests (made-up GUIDs; garbled = a backup header like the one
         found on a panel: valid CRC, nonsense LBAs)
@@ -534,12 +537,15 @@ def stock_tail(disk: Disk, stock: Table) -> bytes:
     return tail
 
 
-def verify(disk: Disk, expect: str | None = None) -> tuple[list[str], list[str]]:
-    """(problems, notes) for both copies; no problems = what U-Boot, the miniloader and the kernel need."""
-    p = pmbr_problems(disk)
+def verify(disk: Disk, expect: str | None = None, copy: str = "both") -> tuple[list[str], list[str]]:
+    """(problems, notes) for both copies (or one: copy="primary"/"backup"); no problems = what U-Boot, the
+    miniloader and the kernel need."""
+    p = pmbr_problems(disk) if copy != "backup" else []
     notes = []
     tables = {}
     for which, lba in (("primary", 1), ("backup", disk.sectors - 1)):
+        if copy not in ("both", which):
+            continue
         t, why = uboot_read_gpt(disk, lba)
         if not t:
             p.append(f"{which} GPT not valid for U-Boot: {why}")
@@ -661,15 +667,16 @@ def write_file(path: str, data: bytes) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("show", "check-stock", "plan", "make", "stock-tail", "rows", "verify",
-                                        "fixture"))
+                                        "disk-id", "fixture"))
     ap.add_argument("files", nargs="*")
     ap.add_argument("--disk-sectors", type=int, required=True, help="the disk size in 512-byte sectors")
     ap.add_argument("--expect", choices=("stock", "panelos"))
+    ap.add_argument("--copy", choices=("both", "primary", "backup"), default="both")
     ap.add_argument("--sh", action="store_true", help="plan: print shell variables")
     ap.add_argument("--backup", choices=("valid", "garbled"), default="valid")
     a = ap.parse_args(argv)
     nfiles = {"show": (1, 2), "check-stock": (1, 1), "plan": (1, 1), "make": (3, 3), "stock-tail": (2, 2),
-              "rows": (1, 1), "verify": (2, 2), "fixture": (2, 2)}[a.command]
+              "rows": (1, 1), "verify": (2, 2), "disk-id": (2, 2), "fixture": (2, 2)}[a.command]
     if not nfiles[0] <= len(a.files) <= nfiles[1]:
         ap.error(f"{a.command} takes {nfiles[0]}..{nfiles[1]} files")
     try:
@@ -679,7 +686,7 @@ def main(argv: list[str] | None = None) -> int:
             write_file(a.files[1], tail)
             return 0
         head = read_file(a.files[0])
-        tail = read_file(a.files[1]) if a.command in ("show", "verify") and len(a.files) > 1 else None
+        tail = read_file(a.files[1]) if a.command in ("show", "verify", "disk-id") and len(a.files) > 1 else None
         disk = Disk(a.disk_sectors, head, tail)
         if a.command == "show":
             print("\n".join(show(disk)))
@@ -693,8 +700,16 @@ def main(argv: list[str] | None = None) -> int:
                 if not is_empty(e):
                     print(f"{e.index} {e.name} {e.first} {e.size}")
             return 0
+        if a.command == "disk-id":
+            for lba in (1, a.disk_sectors - 1):
+                t, _why = uboot_read_gpt(disk, lba)
+                if t:
+                    print(uuid.UUID(bytes_le=t.header.disk_guid))
+                    return 0
+            print("PROBLEM: no valid GPT")
+            return 1
         if a.command == "verify":
-            problems, notes = verify(disk, a.expect)
+            problems, notes = verify(disk, a.expect, a.copy)
             print("\n".join(notes))
             for x in problems:
                 print("PROBLEM:", x)

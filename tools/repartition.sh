@@ -11,7 +11,7 @@
 #                                                 private), the last 33 sectors, kernel, metadata, frp,
 #                                                 smatek, keypart, STSN and stback; md5 on both sides
 #   tools/repartition.sh <host> prepare <backup>  stops the app, makes /mnt/data read-only and copies it to the
-#                                                 PC (data.tar), then fills the places of the new boot,
+#                                                 PC (data-<time>.tar), then fills the places of the new boot,
 #                                                 keypart, STSN and data partitions in space the running table
 #                                                 does not use. The table stays as it is: a restart brings
 #                                                 the panel back as before.
@@ -21,13 +21,18 @@
 #   tools/repartition.sh <host> verify  <backup>  checks the table, the partitions and the mounts
 #   tools/repartition.sh <host> grow    <backup>  grows the data file system over the old Android area
 #
-# <backup> is this panel's backup folder from install step 6. Every step checks what it needs first and stops
-# at anything it does not expect. The steps that write ask first; the question cannot be skipped.
+# <backup> is this panel's backup folder from install step 6; <backup>/repartition is tied to this panel's
+# eMMC, and a file in it is never overwritten with other content. Every step checks what it needs first and
+# stops at anything it does not expect. The steps that write ask first; the question cannot be skipped.
 # DRY_RUN=1: every read and check, then each write the step would do is printed; nothing is written on the
 # panel. A missing precondition (an earlier step not done yet) is then shown instead of stopping, so every
 # step can be looked at in advance.
-# Env: NSPANEL_SSH_KEY (default /root/.ssh/nspanel_dev), KNOWN_HOSTS
-set -euo pipefail
+# Env: NSPANEL_SSH_KEY (default /root/.ssh/nspanel_dev), KNOWN_HOSTS,
+#      SAVE_TMP_FILES (names of further files in the panel's /tmp the reboot step saves, besides the logs)
+set -Eeuo pipefail
+# Any command that fails stops the run; this says so (once, not again from each subshell).
+AFTER=""
+trap '[ "$BASH_SUBSHELL" = 0 ] && echo "STOPPED: a command failed (line $LINENO)${AFTER:+; $AFTER}" >&2' ERR
 
 usage="usage: $0 <host> check|backup|prepare|switch|reboot|verify|grow <backup folder>"
 HOST="${1:?$usage}"
@@ -49,8 +54,21 @@ DRY="${DRY_RUN:-}"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
-die() { echo "STOPPED: $*" >&2; exit 1; }
+die() { echo "STOPPED: $*${AFTER:+ ($AFTER)}" >&2; exit 1; }
 md5f() { md5sum < "$1" | cut -d' ' -f1; }
+# "md5 size" of stdin
+md5_size() {
+  python3 -c '
+import hashlib, sys
+h, n = hashlib.md5(), 0
+for b in iter(lambda: sys.stdin.buffer.read(1 << 20), b""):
+    h.update(b)
+    n += len(b)
+print(h.hexdigest(), n)'
+}
+# The command that reads <sectors> sectors of the eMMC from sector <first> past the page cache: 1 MiB blocks
+# (busybox dd maps a buffer that size page-aligned; O_DIRECT needs that) with byte offsets and lengths.
+rd() { echo "dd if=/dev/mmcblk0 bs=1048576 skip=$(($1 * 512)) count=$(($2 * 512)) iflag=skip_bytes,count_bytes,direct 2>/dev/null"; }
 # "text" contains "word" (no grep -q behind a pipe: with pipefail an early exit of grep can fail the writer)
 has() { [[ "$1" == *"$2"* ]]; }
 bootmode_open() { has "$(on_panel 'nspanel-bootmode status')" "open system"; }
@@ -110,39 +128,70 @@ read_table() {
   [[ "$DISK_SECTORS" =~ ^[0-9]+$ ]] || die "cannot read the eMMC size"
   [ "$(on_panel 'cat /sys/class/block/mmcblk0/queue/logical_block_size')" = 512 ] || die "the eMMC sectors are not 512 bytes"
   TAIL=$((DISK_SECTORS - 33))
-  local h="dd if=/dev/mmcblk0 bs=512 count=34 iflag=direct 2>/dev/null"
-  local t="dd if=/dev/mmcblk0 bs=512 skip=$TAIL count=33 iflag=direct 2>/dev/null"
+  local h t
+  h=$(rd 0 34)
+  t=$(rd "$TAIL" 33)
   on_panel "$h" > "$T/head.bin"
   on_panel "$t" > "$T/tail.bin"
-  [ "$(md5f "$T/head.bin")" = "$(on_panel "$h | md5sum" | cut -d' ' -f1)" ] &&
+  [ "$(stat -c %s "$T/head.bin")" = $((34 * 512)) ] && [ "$(stat -c %s "$T/tail.bin")" = $((33 * 512)) ] &&
+    [ "$(md5f "$T/head.bin")" = "$(on_panel "$h | md5sum" | cut -d' ' -f1)" ] &&
     [ "$(md5f "$T/tail.bin")" = "$(on_panel "$t | md5sum" | cut -d' ' -f1)" ] ||
-    die "the table read over SSH does not match its md5 on the panel"
+    die "the table read over SSH does not match the panel's"
+  [ ! -d "$W" ] || check_folder
 }
 
-# Each region of the primary GPT now (header, entries): old or new, against the saved stock table and the new
-# table of an earlier switch; "other" when either region is neither.
-regions() {
-  local out="" r a b
-  sect() { dd if="$1" bs=512 skip="$2" count="$3" 2>/dev/null | md5sum | cut -d' ' -f1; }
-  for r in "1 1" "2 32"; do
-    set -- $r
-    a=$(sect "$T/head.bin" "$1" "$2")
-    b=other
-    [ "$a" = "$(sect "$W/gpt-head.bin" "$1" "$2")" ] && b=old
-    [ "$a" = "$(sect "$W/new-head.bin" "$1" "$2")" ] && b=new
-    [ "$b" = other ] && { echo other; return; }
-    out="$out$b "
-  done
-  echo "${out% }"
+# The eMMC's identity: the disk GUID and the md5 of sectors 34..16383 (the idbloader and the vendor storage,
+# which no step writes and which differ from panel to panel).
+disk_identity() {
+  local guid area
+  guid=$(gpt disk-id "$T/head.bin" "$T/tail.bin") || die "no valid partition table on the eMMC; this tool does not touch it"
+  area=$(on_panel "$(rd 34 16350) | md5sum" | cut -d' ' -f1)
+  printf 'disk_guid=%s\narea_md5=%s\n' "$guid" "$area"
 }
 
-# stock | panelos | half (a switch that stopped half way) | other
+# <backup>/repartition belongs to the eMMC it was made from.
+check_folder() {
+  if [ -f "$W/disk-id" ]; then
+    [ "$(disk_identity)" = "$(cat "$W/disk-id")" ] ||
+      die "$W belongs to another panel or eMMC (its disk-id differs): this tool does not touch it"
+  elif [ -n "$(ls -A "$W" 2>/dev/null)" ]; then
+    die "$W has no disk-id: move it away first"
+  fi
+}
+
+# A file of <backup>/repartition: written once; the same content again is fine, other content stops the run.
+keep_file() { # source, name in $W
+  if [ -e "$W/$2" ]; then
+    cmp -s "$1" "$W/$2" || die "$W/$2 exists with other content; this tool never overwrites it (move it away if it is no longer needed)"
+  else
+    cp "$1" "$W/$2.part"
+    mv "$W/$2.part" "$W/$2"
+    chmod 400 "$W/$2"
+  fi
+}
+
+# Which copy of the table holds what (for messages).
+copies() {
+  local p b
+  if gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos --copy primary >/dev/null; then
+    p="the new table"
+  elif gpt check-stock "$T/head.bin" >/dev/null; then
+    p="the stock table"
+  else
+    p="not valid"
+  fi
+  if gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos --copy backup >/dev/null; then b="the new table"; else b="not the new table"; fi
+  echo "primary GPT: $p; backup GPT: $b"
+}
+
+# stock | panelos | half (a switch that stopped half way: one copy holds the new table) | other
 table_state() {
   if gpt check-stock "$T/head.bin" >/dev/null; then
     echo stock
   elif gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos >/dev/null; then
     echo panelos
-  elif [ -f "$W/gpt-head.bin" ] && [ -f "$W/new-head.bin" ] && [ "$(regions)" != other ]; then
+  elif gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos --copy backup >/dev/null ||
+    gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos --copy primary >/dev/null; then
     echo half
   else
     echo other
@@ -233,19 +282,20 @@ panel_checks() {
   done
 }
 
-# Every file of the backup step against its md5 (the .gz file unpacked).
+# Every file of the backup step against its md5 and size (the .gz file unpacked). backup.md5 lines:
+# "<md5> <file> <bytes>".
 BACKUP_FILES=(gpt-head.bin gpt-tail.bin kernel.img metadata.img frp.img smatek.img keypart.img STSN.img stback.img.gz)
 backup_ok() {
   [ -f "$W/backup.md5" ] || { echo "  no backup in $W"; return 1; }
   local want f got
   for f in "${BACKUP_FILES[@]}"; do
-    want=$(awk -v f="$f" '$2 == f { print $1 }' "$W/backup.md5")
+    want=$(awk -v f="$f" '$2 == f { print $1, $3 }' "$W/backup.md5")
     [ -n "$want" ] && [ -f "$W/$f" ] || { echo "  $f is missing"; return 1; }
     case "$f" in
-    *.gz) got=$(gunzip -c "$W/$f" | md5sum | cut -d' ' -f1) ;;
-    *) got=$(md5f "$W/$f") ;;
+    *.gz) got=$(gunzip -c "$W/$f" | md5_size) ;;
+    *) got=$(md5_size < "$W/$f") ;;
     esac
-    [ "$got" = "$want" ] || { echo "  $W/$f does not match its md5"; return 1; }
+    [ "$got" = "$want" ] || { echo "  $W/$f does not match its md5 and size"; return 1; }
   done
   echo "  backup in $W checked"
 }
@@ -347,7 +397,7 @@ step_check() {
     fi
     ;;
   half)
-    echo "partition table: a switch stopped half way (primary header, entries: $(regions)); a valid table is on the eMMC."
+    echo "partition table: a switch stopped half way ($(copies))."
     echo "Next: tools/repartition.sh $HOST switch $BK (it goes on from there)"
     ;;
   *)
@@ -357,35 +407,45 @@ step_check() {
   esac
 }
 
-get_raw() { # file in $W, panel command printing the bytes
-  local f=$1 cmd=$2 want got
+# A copy of the backup step: md5 on both sides and the size it must have (a read that stopped early gives the
+# same md5 on both ends). A file already in $W is kept when it is the same and stops the run when it is not.
+get_raw() { # file in $W, panel command printing the bytes, bytes expected
+  local f=$1 cmd=$2 size=$3 want got
   want=$(on_panel "$cmd | md5sum" | cut -d' ' -f1)
-  if [ -f "$W/$f" ] && [ "$(md5f "$W/$f")" = "$want" ]; then
+  if [ -e "$W/$f" ]; then
+    [ "$(md5_size < "$W/$f")" = "$want $size" ] ||
+      die "$W/$f exists with other content; this tool never overwrites it (move it away if it is no longer needed)"
     echo "  $f: already here"
   else
     on_panel "$cmd" > "$W/$f.part"
-    got=$(md5f "$W/$f.part")
-    [ "$got" = "$want" ] || die "$f: md5 $got here, $want on the panel"
-    mv -f "$W/$f.part" "$W/$f"
-    echo "  $f: $(stat -c %s "$W/$f") bytes, md5 $want"
+    got=$(md5_size < "$W/$f.part")
+    [ "$got" = "$want $size" ] || die "$f: md5 and size here $got, on the panel $want, expected $size bytes"
+    mv "$W/$f.part" "$W/$f"
+    chmod 400 "$W/$f"
+    echo "  $f: $size bytes, md5 $want"
   fi
-  echo "$want  $f" >> "$T/backup.md5"
+  echo "$want $f $size" >> "$T/backup.md5"
 }
 
-get_gz() { # file in $W, device on the panel
-  local f=$1 dev=$2 want got
+get_gz() { # file in $W, device on the panel, bytes expected (unpacked)
+  local f=$1 dev=$2 size=$3 want got
   want=$(on_panel "md5sum < $dev" | cut -d' ' -f1)
-  if [ -f "$W/$f" ] && [ "$(gunzip -c "$W/$f" | md5sum | cut -d' ' -f1)" = "$want" ]; then
+  if [ -e "$W/$f" ]; then
+    [ "$(gunzip -c "$W/$f" | md5_size)" = "$want $size" ] ||
+      die "$W/$f exists with other content; this tool never overwrites it (move it away if it is no longer needed)"
     echo "  $f: already here"
   else
     on_panel "gzip -1 -c < $dev" > "$W/$f.part"
-    got=$(gunzip -c "$W/$f.part" | md5sum | cut -d' ' -f1)
-    [ "$got" = "$want" ] || die "$f: md5 $got here (unpacked), $want on the panel"
-    mv -f "$W/$f.part" "$W/$f"
-    echo "  $f: $(stat -c %s "$W/$f") bytes packed, md5 of the partition $want"
+    got=$(gunzip -c "$W/$f.part" | md5_size)
+    [ "$got" = "$want $size" ] || die "$f: unpacked md5 and size here $got, on the panel $want, expected $size bytes"
+    mv "$W/$f.part" "$W/$f"
+    chmod 400 "$W/$f"
+    echo "  $f: $(stat -c %s "$W/$f") bytes packed, $size unpacked, md5 $want"
   fi
-  echo "$want  $f" >> "$T/backup.md5"
+  echo "$want $f $size" >> "$T/backup.md5"
 }
+
+part_bytes() { echo $(( $(on_panel "cat /sys/class/block/$1/size") * 512 )); }
 
 step_backup() {
   read_table
@@ -408,15 +468,18 @@ step_backup() {
   fi
   mkdir -p "$W"
   chmod 700 "$W"
+  disk_identity > "$T/disk-id"
+  keep_file "$T/disk-id" disk-id
   : > "$T/backup.md5"
-  get_raw gpt-head.bin "dd if=/dev/mmcblk0 bs=512 count=16384 2>/dev/null"
-  get_raw gpt-tail.bin "dd if=/dev/mmcblk0 bs=512 skip=$TAIL count=33 2>/dev/null"
+  get_raw gpt-head.bin "$(rd 0 16384)" $((16384 * 512))
+  get_raw gpt-tail.bin "$(rd "$TAIL" 33)" $((33 * 512))
   for p in kernel metadata frp smatek keypart STSN; do
-    get_raw "$p.img" "cat /dev/$(part "$p")"
+    dev=$(part "$p")
+    get_raw "$p.img" "cat /dev/$dev" "$(part_bytes "$dev")"
   done
-  get_gz stback.img.gz "/dev/$(part stback)"
-  cp -f "$T/backup.md5" "$W/backup.md5"
-  chmod 400 "$W/backup.md5" "${BACKUP_FILES[@]/#/$W/}"
+  dev=$(part stback)
+  get_gz stback.img.gz "/dev/$dev" "$(part_bytes "$dev")"
+  keep_file "$T/backup.md5" backup.md5
   backup_ok || die "the backup does not check out"
   echo "Keep $W private: gpt-head.bin holds this panel's serial number and MAC addresses."
   echo "Next: tools/repartition.sh $HOST prepare $BK"
@@ -434,8 +497,11 @@ step_prepare() {
   need "$PROBLEMS problem(s), see above" [ "$PROBLEMS" = 0 ]
   need "no complete backup: run the backup step first" backup_ok
   old_head
-  need "the table on the panel changed since the backup step: run it again" \
-    eval 'cmp -s "$T/old-head.bin" "$T/head.bin" && { [ ! -f "$W/gpt-tail.bin" ] || cmp -s "$W/gpt-tail.bin" "$T/tail.bin"; }'
+  # The backup GPT may already be the new one: a switch that wrote only that part before the panel restarted.
+  gpt make "$T/old-head.bin" "$T/new-head.bin" "$T/new-tail.bin" >/dev/null || die "the GPT tool cannot make the new table"
+  need "the primary GPT on the panel is not the one saved by the backup step" cmp -s "$T/old-head.bin" "$T/head.bin"
+  need "the backup GPT on the panel is neither the one saved by the backup step nor the new one" \
+    eval '[ ! -f "$W/gpt-tail.bin" ] || cmp -s "$W/gpt-tail.bin" "$T/tail.bin" || cmp -s "$T/new-tail.bin" "$T/tail.bin"'
   old_devices
   local len md5
   len=$(image_len "${BOOT_DEV#/dev/}")
@@ -463,7 +529,7 @@ prepare writes (the running table does not use any of these places):
       $PREP_DATA_BLOCKS blocks of 4 KiB, with a copy of /mnt/data (every file's md5 checked); it ends in
       front of the old keypart, which the stock U-Boot reads until the switch
   $HOLD: keeps the boot from growing the file system until the grow step
-and on the PC: $W/data.tar, a copy of /mnt/data.
+and on the PC: $W/data-<time>.tar, a copy of /mnt/data.
 Before it the app stops and /mnt/data becomes read-only, until the switch and the restart (a restart without
 the switch leaves the panel as it was).
 EOF
@@ -489,17 +555,23 @@ EOF
   [ -z "${users// /}" ] || die "/mnt/data is still in use: $users (a restart brings everything back)"
   on_panel 'mount -o remount,ro /mnt/data' && data_ro || die "/mnt/data does not become read-only (a restart brings everything back)"
   echo "app stopped, /mnt/data read-only"
-  # A copy of the data on the PC: the file system no longer changes, so two passes give the same tar.
-  tar_md5=$(on_panel 'tar -C /mnt/data -cf - . | md5sum' | cut -d' ' -f1)
-  on_panel 'tar -C /mnt/data -cf - .' > "$W/data.tar.part"
-  [ "$(md5f "$W/data.tar.part")" = "$tar_md5" ] || die "data.tar: md5 differs (a restart brings everything back)"
-  mv -f "$W/data.tar.part" "$W/data.tar"
-  chmod 400 "$W/data.tar"
-  echo "  data.tar: $(stat -c %s "$W/data.tar") bytes, md5 $tar_md5"
+  AFTER="the partition table is unchanged; a restart brings the panel back as before"
+  # A copy of the data on the PC (a new file each time): the file system no longer changes, so two passes give
+  # the same tar; the first one only counts its md5 on the panel.
+  local tarf
+  tarf="data-$(date +%Y%m%d-%H%M%S).tar"
+  tar_md5=$(on_panel "rm -f $R/tar.failed; { tar -C /mnt/data -cf - . || touch $R/tar.failed; } | md5sum" | cut -d' ' -f1)
+  on_panel "[ ! -e $R/tar.failed ]" || die "tar on the panel failed"
+  on_panel 'tar -C /mnt/data -cf - .' > "$W/$tarf.part" || die "tar on the panel failed while copying"
+  tar -tf "$W/$tarf.part" > /dev/null || die "the tar copy on the PC is not complete"
+  [ "$(md5f "$W/$tarf.part")" = "$tar_md5" ] || die "$tarf: md5 differs from the panel's"
+  mv "$W/$tarf.part" "$W/$tarf"
+  chmod 400 "$W/$tarf"
+  echo "  $tarf: $(stat -c %s "$W/$tarf") bytes, md5 $tar_md5"
   send_script
   send "$T/plan.env" plan.env
   send "$T/old-head.bin" old-head.bin
-  run_on_panel prepare 3600 || die "prepare did not finish; the table is unchanged and a restart brings the panel back as before"
+  run_on_panel prepare 3600 || die "prepare did not finish"
   { echo "boot_id=$(boot_id)"; date '+prepared=%Y-%m-%d %H:%M:%S'; } > "$W/prepared"
   echo "prepared. Next: tools/repartition.sh $HOST switch $BK"
 }
@@ -507,10 +579,10 @@ EOF
 # The places prepare filled, read back (read-only).
 check_prepared() {
   local k s b sb
-  k=$(on_panel "dd if=/dev/mmcblk0 bs=512 skip=$NEW_KEYPART_START count=$NEW_KEYPART_SECTORS iflag=direct 2>/dev/null | md5sum; md5sum < $KEYPART_DEV" | cut -d' ' -f1 | uniq | wc -l)
-  s=$(on_panel "dd if=/dev/mmcblk0 bs=512 skip=$NEW_STSN_START count=$NEW_STSN_SECTORS iflag=direct 2>/dev/null | md5sum; md5sum < $STSN_DEV" | cut -d' ' -f1 | uniq | wc -l)
-  b=$(on_panel "dd if=/dev/mmcblk0 bs=2048 skip=$((NEW_BOOT_START / 4)) count=$((BOOT_IMAGE_LEN / 2048)) iflag=direct 2>/dev/null | md5sum" | cut -d' ' -f1)
-  on_panel "dd if=/dev/mmcblk0 bs=512 skip=$((NEW_USERDATA_START + 2)) count=2 iflag=direct 2>/dev/null" > "$T/sb.bin"
+  k=$(on_panel "$(rd "$NEW_KEYPART_START" "$NEW_KEYPART_SECTORS") | md5sum; md5sum < $KEYPART_DEV" | cut -d' ' -f1 | uniq | wc -l)
+  s=$(on_panel "$(rd "$NEW_STSN_START" "$NEW_STSN_SECTORS") | md5sum; md5sum < $STSN_DEV" | cut -d' ' -f1 | uniq | wc -l)
+  b=$(on_panel "$(rd "$NEW_BOOT_START" $((BOOT_IMAGE_LEN / 512))) | md5sum" | cut -d' ' -f1)
+  on_panel "$(rd $((NEW_USERDATA_START + 2)) 2)" > "$T/sb.bin"
   sb=$(python3 -c '
 import struct, sys
 d = open(sys.argv[1], "rb").read()
@@ -538,11 +610,22 @@ step_switch() {
   esac
   old_head
   load_plan "$T/old-head.bin"
-  if [ "$state" = half ] && same_rows "$W/new-head.bin"; then
-    # A power cut during an earlier switch: the panel started with the new table from the backup GPT, with
-    # the prepared partitions. Only the primary GPT is left to write.
+  # the new table, from the saved stock table
+  gpt make "$T/old-head.bin" "$T/new-head.bin" "$T/new-tail.bin" >/dev/null || die "the GPT tool cannot make the new table"
+  if [ "$state" = half ]; then
+    echo "  now: $(copies)"
+    # the copy that holds a PanelOS table must be exactly the one made from this panel's saved table
+    if gpt verify "$T/head.bin" "$T/tail.bin" --expect panelos --copy backup >/dev/null; then
+      cmp -s "$T/tail.bin" "$T/new-tail.bin" || die "the backup GPT is a PanelOS table, but not the one made from $W/gpt-head.bin"
+    else
+      cmp -s "$T/head.bin" "$T/new-head.bin" || die "the primary GPT is a PanelOS table, but not the one made from $W/gpt-head.bin"
+    fi
+  fi
+  if [ "$state" = half ] && same_rows "$T/new-head.bin"; then
+    # A power cut during an earlier switch: the panel started with the new table (from the backup GPT, or from
+    # a primary the idbloader rewrote), with the prepared partitions. Only the rest of the table is left to write.
     finish_only=1
-    echo "the panel already runs with the new table (from the backup GPT): only the primary GPT is left"
+    echo "the panel already runs with the new table: only the rest of the table is left to write"
   else
     need "the running kernel no longer uses the stock table" same_rows "$T/old-head.bin"
     need "run prepare first (in this start of the panel)" prepared_this_boot
@@ -554,13 +637,8 @@ step_switch() {
     BOOT_IMAGE_MD5=$(image_md5 "${BOOT_DEV#/dev/}" "$BOOT_IMAGE_LEN")
     check_prepared
   fi
-  # the new table, from the saved stock table, checked by the GPT tool (and sfdisk/sgdisk when installed)
-  gpt make "$T/old-head.bin" "$T/new-head.bin" "$T/new-tail.bin" >/dev/null || die "the GPT tool cannot make the new table"
+  # the new table checked by the GPT tool (and sfdisk/sgdisk when installed)
   gpt verify "$T/new-head.bin" "$T/new-tail.bin" --expect panelos >/dev/null || die "the new table does not verify"
-  if [ -f "$W/new-head.bin" ]; then
-    cmp -s "$W/new-head.bin" "$T/new-head.bin" && cmp -s "$W/new-tail.bin" "$T/new-tail.bin" ||
-      die "$W/new-*.bin differ from the table made now"
-  fi
   if command -v sfdisk >/dev/null && command -v sgdisk >/dev/null; then
     truncate -s $((DISK_SECTORS * 512)) "$T/disk.img"
     dd if="$T/new-head.bin" of="$T/disk.img" conv=notrunc status=none
@@ -574,12 +652,12 @@ step_switch() {
     echo "  the new table: checked by the GPT tool (sfdisk/sgdisk not installed)"
   fi
   if [ -z "$DRY" ]; then
-    cp -f "$T/new-head.bin" "$W/new-head.bin"
-    cp -f "$T/new-tail.bin" "$W/new-tail.bin"
+    keep_file "$T/new-head.bin" new-head.bin
+    keep_file "$T/new-tail.bin" new-tail.bin
     # for the USB rescue (docs/restore.md): the old table's sectors as rkdeveloptool writes them
-    tail -c +513 "$T/old-head.bin" > "$W/rescue-lba1-33.bin.part" && mv -f "$W/rescue-lba1-33.bin.part" "$W/rescue-lba1-33.bin"
-    cp -f "$W/gpt-tail.bin" "$W/rescue-tail33.bin"
-    chmod 400 "$W"/new-*.bin "$W"/rescue-*.bin
+    tail -c +513 "$T/old-head.bin" > "$T/rescue-lba1-33.bin"
+    keep_file "$T/rescue-lba1-33.bin" rescue-lba1-33.bin
+    keep_file "$W/gpt-tail.bin" rescue-tail33.bin
   fi
   write_plan_env <<EOF
 NEW_HEAD_MD5=$(md5f "$T/new-head.bin")
@@ -625,16 +703,24 @@ EOF
   fi
 }
 
+# The panel's /tmp is RAM: its logs go to the PC before a restart. By name only, never every file in /tmp
+# (the app keeps a FIFO there, and reading one blocks), and only regular files ([ -f ] reads no data).
 save_logs() {
-  local d f
+  local d f name names
   d="$W/logs-$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$d"
-  # by name only: never read every file in /tmp (the app keeps a FIFO there)
-  for f in /var/log/messages /var/log/messages.0 $R/prepare.log $R/switch.log; do
-    on_panel "[ -f $f ] && cat $f" > "$d/$(basename "$f")" 2>/dev/null || rm -f "$d/$(basename "$f")"
+  names="/tmp/messages.0 /tmp/messages $R/prepare.log $R/switch.log $R/e2fsck.log"
+  for name in ${SAVE_TMP_FILES:-}; do
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "SAVE_TMP_FILES: $name is not a plain file name"
+    names="$names /tmp/$name"
   done
-  on_panel dmesg > "$d/dmesg.txt" || true
-  echo "logs saved in $d"
+  mkdir -p "$d"
+  for f in $names; do
+    if on_panel "[ -f $f ]"; then
+      on_panel "cat $f" > "$d/$(basename "$f")" || die "cannot save $f from the panel; the panel was not restarted"
+      echo "  saved $f ($(stat -c %s "$d/$(basename "$f")") bytes)"
+    fi
+  done
+  echo "logs saved in $d (private, like the rest of $W)"
 }
 
 step_reboot() {
@@ -712,7 +798,7 @@ step_grow() {
   echo
   echo "grow: resize2fs /dev/$data while it is mounted, from $((blocks * bsize / 1048576)) MiB to about $((psize / 1048576)) MiB."
   echo "It writes over the old Android area, the old copy of /mnt/data included: the old table then comes"
-  echo "back only together with the data from $W/data.tar."
+  echo "back only together with the data from $W/data-*.tar."
   if [ -n "$DRY" ]; then
     echo "DRY_RUN: nothing written"
     return

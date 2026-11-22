@@ -453,6 +453,20 @@ class CommandLine(unittest.TestCase):
             code, out = self.run_tool("show", p("nh"), p("nt"), ds)
             self.assertEqual(code, 0)
             self.assertIn("userdata", out)
+            # one copy at a time: the stock primary with the new backup (a switch that wrote only the backup)
+            self.assertEqual(self.run_tool("verify", p("head"), p("nt"), ds, "--expect=panelos", "--copy=backup")[0], 0)
+            self.assertEqual(self.run_tool("verify", p("head"), p("nt"), ds, "--expect=panelos", "--copy=primary")[0], 1)
+            self.assertEqual(self.run_tool("verify", p("head"), p("nt"), ds, "--expect=panelos")[0], 1)
+            # the disk GUID: the same in the stock and the new table, from the backup when the primary is damaged
+            code, guid = self.run_tool("disk-id", p("head"), p("tail"), ds)
+            self.assertEqual(code, 0)
+            self.assertEqual(self.run_tool("disk-id", p("nh"), p("nt"), ds)[1], guid)
+            bad = bytearray(open(p("nh"), "rb").read())
+            bad[S + 20] ^= 1
+            with open(p("bad"), "wb") as f:
+                f.write(bytes(bad))
+            self.assertEqual(self.run_tool("disk-id", p("bad"), p("nt"), ds)[1], guid)
+            self.assertEqual(self.run_tool("disk-id", p("bad"), p("tail"), ds)[0], 1)  # garbled backup: none valid
             # make refuses a table that is not the stock one
             self.assertEqual(self.run_tool("make", p("nh"), p("x"), p("y"), ds)[0], 1)
             self.assertFalse(os.path.exists(p("x")))

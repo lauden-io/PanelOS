@@ -9,8 +9,9 @@
 #                                        as before, and running it again is fine.
 #   repartition_panel.sh switch <dir>    writes the new GPT: the backup GPT first, then the primary entries
 #                                        (LBA 2..33), the primary header (LBA 1) last; every write with fsync,
-#                                        read back from the eMMC and compared. Each region may already hold the
-#                                        new content (a run that stopped half way): it goes on from there.
+#                                        read back from the eMMC and compared. A run that stopped half way, even
+#                                        in the middle of a write, goes on from there; it refuses any state in
+#                                        which a write would leave no valid table.
 #
 # <dir>/plan.env (from tools/repartition.sh): devices, LBAs, lengths and checksums. <dir>/old-head.bin: LBA 0..33
 # as checked; <dir>/new-head.bin, <dir>/new-tail.bin: the new table (tools/gpt_layout.py make).
@@ -99,13 +100,20 @@ prepare() {
 	[ $((used_kib + used_kib / 10 + 65536)) -lt $((PREP_DATA_SECTORS / 2)) ] ||
 		fail "$DATA_SRC holds ${used_kib} KiB, too much for the new file system before the switch"
 
-	# What must stay as it is: the table, the old keypart/STSN (U-Boot reads them until the switch), the start
-	# of stback and of the old data partition.
-	before=$(dev_md5 "$DISK" 0 $((34 * S))) &&
-		before="$before $(dev_md5 "$KEYPART_DEV" 0 $((OLD_KEYPART_SECTORS * S)))" &&
-		before="$before $(dev_md5 "$STSN_DEV" 0 $((OLD_STSN_SECTORS * S)))" &&
-		before="$before $(dev_md5 "$STBACK_DEV" 0 $((4 * MIB)))" &&
-		before="$before $(dev_md5 "$USERDATA_DEV" 0 $((4 * MIB)))" || fail "cannot read the areas to keep"
+	# What must stay as it is: both copies of the table, the old keypart/STSN (U-Boot reads them until the
+	# switch), the start of stback, the start and the end of the old data partition. The loop device below has
+	# no size limit (busybox losetup has none): only the file system's block count keeps it in its place, and
+	# this compare shows if anything spilled.
+	keep_md5s() {
+		dev_md5 "$DISK" 0 $((34 * S)) &&
+			dev_md5 "$DISK" $(((DISK_SECTORS - 33) * S)) $((33 * S)) &&
+			dev_md5 "$KEYPART_DEV" 0 $((OLD_KEYPART_SECTORS * S)) &&
+			dev_md5 "$STSN_DEV" 0 $((OLD_STSN_SECTORS * S)) &&
+			dev_md5 "$STBACK_DEV" 0 $((4 * MIB)) &&
+			dev_md5 "$USERDATA_DEV" 0 $((4 * MIB)) &&
+			dev_md5 "$USERDATA_DEV" $((OLD_USERDATA_SECTORS * S - MIB)) $MIB
+	}
+	before=$(keep_md5s) || fail "cannot read the areas to keep"
 
 	# 1. keypart and STSN to their new places (in the old system partition)
 	for p in KEYPART STSN; do
@@ -161,16 +169,30 @@ prepare() {
 	umount "$NEW" || fail "cannot unmount the new file system"
 	losetup -d "$LOOP" || fail "losetup -d $LOOP"
 	LOOP=
+
+	# Read back from the eMMC itself (caches dropped, a fresh read-only loop device): a file system check that
+	# changes nothing, then every name and md5 once more.
+	drop_caches
+	LOOP=$(losetup -f) || fail "no free loop device"
+	losetup -r -o $((NEW_USERDATA_START * S)) "$LOOP" "$DISK" || fail "losetup $LOOP"
+	[ "$(cat "/sys/block/${LOOP##*/}/loop/offset")" = $((NEW_USERDATA_START * S)) ] || fail "$LOOP is not at the planned offset"
+	e2fsck -fn "$LOOP" > "$DIR/e2fsck.log" 2>&1 || fail "e2fsck finds problems in the new file system (e2fsck.log)"
+	mount -t ext4 -o ro "$LOOP" "$NEW" || fail "cannot mount the new file system read-only"
+	(cd "$NEW" && find . -path ./lost+found -prune -o -print | sort) > "$DIR/names.reread" &&
+		(cd "$NEW" && find . -path ./lost+found -prune -o -type f -exec md5sum {} + | sort) > "$DIR/md5.reread" ||
+		fail "listing the new file system"
+	cmp -s "$DIR/names.old" "$DIR/names.reread" && cmp -s "$DIR/md5.old" "$DIR/md5.reread" ||
+		fail "read back from the eMMC, the copy differs"
+	umount "$NEW" || fail "cannot unmount the new file system"
+	losetup -d "$LOOP" || fail "losetup -d $LOOP"
+	LOOP=
 	trap - EXIT
+	log "read back from the eMMC: e2fsck -fn clean, every name and md5 equal"
 
 	drop_caches
-	after=$(dev_md5 "$DISK" 0 $((34 * S))) &&
-		after="$after $(dev_md5 "$KEYPART_DEV" 0 $((OLD_KEYPART_SECTORS * S)))" &&
-		after="$after $(dev_md5 "$STSN_DEV" 0 $((OLD_STSN_SECTORS * S)))" &&
-		after="$after $(dev_md5 "$STBACK_DEV" 0 $((4 * MIB)))" &&
-		after="$after $(dev_md5 "$USERDATA_DEV" 0 $((4 * MIB)))" || fail "cannot read the areas to keep"
+	after=$(keep_md5s) || fail "cannot read the areas to keep"
 	[ "$after" = "$before" ] || fail "an area outside the planned ones changed"
-	log "the table, the old keypart/STSN and the starts of stback and the old data partition are unchanged"
+	log "unchanged: both copies of the table, the old keypart/STSN, the start of stback, the start and end of the old data partition"
 	status ok
 	log "prepare done"
 }
@@ -186,8 +208,7 @@ switch() {
 	# LBA 0 is never written; it must be the same everywhere.
 	[ "$(dev_md5 "$DISK" 0 $S)" = "$(file_md5 "$DIR/old-head.bin" 0 $S)" ] &&
 		[ "$(file_md5 "$DIR/new-head.bin" 0 $S)" = "$(file_md5 "$DIR/old-head.bin" 0 $S)" ] || fail "LBA 0 differs"
-	# Each region of the primary must hold the old or the new content; anything else: nothing is written.
-	region() { # <first sector> <sectors>: old, new or other
+	region() { # <first sector> <sectors> of the primary: old, new or other
 		now=$(dev_md5 "$DISK" $(($1 * S)) $(($2 * S)))
 		if [ "$now" = "$(file_md5 "$DIR/new-head.bin" $(($1 * S)) $(($2 * S)))" ]; then
 			echo new
@@ -201,10 +222,15 @@ switch() {
 	ent=$(region 2 32)
 	if [ "$(dev_md5 "$DISK" $((TAIL * S)) $((33 * S)))" = "$NEW_TAIL_MD5" ]; then tl=new; else tl=other; fi
 	log "now: primary header $hdr, primary entries $ent, backup $tl"
-	[ "$hdr" != other ] && [ "$ent" != other ] || fail "the primary GPT is neither the old nor the new one; nothing written"
-	[ "$hdr" = old ] || [ "$ent" = new ] || fail "new primary header with old entries; nothing written"
+	# A valid table must stay on the disk while each part is written:
+	# - the backup holds the new table: the primary may hold anything (a write cut short by a power cut, a header
+	#   the idbloader rewrote from the backup); its entries and then its header are written again;
+	# - otherwise the backup is written first, which needs a valid primary: the old one or the new one.
+	if [ "$tl" != new ] && [ "$hdr$ent" != oldold ] && [ "$hdr$ent" != newnew ]; then
+		fail "the primary GPT is not a valid table and the backup GPT is not the new one; nothing written"
+	fi
 
-	# 1. the backup GPT (the primary stays the old, valid one meanwhile)
+	# 1. the backup GPT (the primary is a valid table meanwhile)
 	if [ "$tl" != new ]; then
 		copy "$DIR/new-tail.bin" 0 "$DISK" $((TAIL * S)) $((33 * S)) ||
 			fail "writing the backup GPT; the primary GPT is unchanged"

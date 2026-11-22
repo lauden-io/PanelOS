@@ -7,6 +7,9 @@ the size of the eMMC gets the synthetic stock table (tools/gpt_layout.py fixture
 scanning; the old data partition holds a file system with test files, mounted read-only like /mnt/data before
 the switch. Then prepare and switch run as they would on the panel, and the result is read the way the next
 start reads it: a fresh partition scan, the data partition mounted, grown online with resize2fs.
+
+PANELOS_BUSYBOX_DIR=<folder>: the script runs with that folder's sh and first in PATH, for a folder of links to a
+busybox built with the image's busybox config (the panel's shell and tools; e2fsprogs come from the host then).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ S = 512
 TOOLS = ("losetup", "mke2fs", "dumpe2fs", "resize2fs", "mount", "umount", "flock", "md5sum", "dd", "sh")
 ENABLED = (sys.platform.startswith("linux") and os.environ.get("PANELOS_DISK_TESTS") == "1"
            and hasattr(os, "geteuid") and os.geteuid() == 0 and all(shutil.which(t) for t in TOOLS))
+BUSYBOX_DIR = os.environ.get("PANELOS_BUSYBOX_DIR")
 # stock entry numbers of the partitions the script works with
 STOCK_INDEX = {"KERNEL": 5, "BOOT": 6, "SYSTEM": 11, "KEYPART": 17, "STSN": 18, "STBACK": 19, "USERDATA": 20}
 
@@ -171,7 +175,12 @@ class PrepareAndSwitch(unittest.TestCase):
         Path(self.work, "plan.env").write_text("".join(f"{k}={val}\n" for k, val in v.items()))
 
     def run_step(self, step):
-        r = sh("sh", os.path.join(self.work, "repartition_panel.sh"), step, self.work, check=False, timeout=900)
+        shell, env = "sh", None
+        if BUSYBOX_DIR:
+            shell = os.path.join(BUSYBOX_DIR, "sh")
+            env = dict(os.environ, PATH=BUSYBOX_DIR + os.pathsep + os.environ["PATH"])
+        r = sh(shell, os.path.join(self.work, "repartition_panel.sh"), step, self.work, check=False, timeout=900,
+               env=env)
         status = Path(self.work, f"{step}.status").read_text().strip()
         return r.returncode, status, r.stdout + r.stderr
 
@@ -181,6 +190,8 @@ class PrepareAndSwitch(unittest.TestCase):
     def test_prepare_switch_and_the_next_start(self):
         code, status, out = self.run_step("prepare")
         self.assertEqual((code, status), (0, "ok"), out)
+        self.assertIn("read back from the eMMC: e2fsck -fn clean, every name and md5 equal", out)
+        self.assertIn("unchanged: both copies of the table", out)
         # the pieces are where the new table will have them
         self.assertEqual(read_at(self.img, 1359872, 512), self.keypart)
         self.assertEqual(read_at(self.img, 1360384, 512), self.stsn)
@@ -247,6 +258,36 @@ class PrepareAndSwitch(unittest.TestCase):
         self.assertIn("primary header old, primary entries new, backup new", out)
         self.assertEqual(self.disk_state(), (md5(self.new_head), md5(self.new_tail)))
 
+    def test_switch_finishes_a_write_cut_short_in_the_entries(self):
+        # a power cut during the entries write: the new backup is complete, the entries are half new
+        write_at(self.img, (DISK - 33) * S, self.new_tail)
+        write_at(self.img, 2 * S, self.new_head[2 * S:2 * S + 3 * S + 256])
+        code, status, out = self.run_step("switch")
+        self.assertEqual((code, status), (0, "ok"), out)
+        self.assertIn("primary header old, primary entries other, backup new", out)
+        self.assertEqual(self.disk_state(), (md5(self.new_head), md5(self.new_tail)))
+
+    def test_switch_takes_a_header_the_idbloader_rewrote(self):
+        # a primary rewritten from the backup, but not byte for byte the planned one
+        write_at(self.img, (DISK - 33) * S, self.new_tail)
+        write_at(self.img, 2 * S, self.new_head[2 * S:34 * S])
+        hdr = bytearray(self.new_head[S:2 * S])
+        hdr[200] = 1
+        write_at(self.img, S, bytes(hdr))
+        code, status, out = self.run_step("switch")
+        self.assertEqual((code, status), (0, "ok"), out)
+        self.assertIn("primary header other, primary entries new, backup new", out)
+        self.assertEqual(self.disk_state(), (md5(self.new_head), md5(self.new_tail)))
+
+    def test_switch_refuses_to_rewrite_the_backup_without_a_valid_primary(self):
+        # old header with new entries (the primary is not valid) and a backup that is not the new one
+        write_at(self.img, 2 * S, self.new_head[2 * S:34 * S])
+        before = self.disk_state()
+        code, status, out = self.run_step("switch")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not a valid table", status)
+        self.assertEqual(self.disk_state(), before)
+
     def test_switch_refuses_an_unknown_primary_and_writes_nothing(self):
         raw = bytearray(read_at(self.img, 2, 1))
         raw[100] ^= 0xFF
@@ -254,7 +295,7 @@ class PrepareAndSwitch(unittest.TestCase):
         before = self.disk_state()
         code, status, out = self.run_step("switch")
         self.assertNotEqual(code, 0)
-        self.assertIn("neither the old nor the new", status)
+        self.assertIn("not a valid table", status)
         self.assertEqual(self.disk_state(), before)
 
     def test_prepare_refuses_writable_data(self):

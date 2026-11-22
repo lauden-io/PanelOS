@@ -150,7 +150,7 @@ rkdeveloptool wl 1 $BACKUP/repartition/rescue-lba1-33.bin
 rkdeveloptool wl 15269855 $BACKUP/repartition/rescue-tail33.bin
 ```
 
-Until the grow step everything the old table points to is still in place, so the panel then starts as before the switch. Whether this `rkdeveloptool` writes sector 1 has not been tried.
+Until the grow step everything PanelOS uses with the old table is still in place (recovery, misc, boot, cache and the old userdata with `/mnt/data`), so PanelOS then starts as before the switch. The old kernel, system, metadata, vendor, oem, frp and smatek partitions are not: the prepare step wrote the new pieces there (their old content is in the backups). Whether this `rkdeveloptool` writes sector 1 has not been tried.
 
 Do not write the `uboot`, `trust` or other partitions unless you know exactly why: the USB download mode itself depends on them.
 
