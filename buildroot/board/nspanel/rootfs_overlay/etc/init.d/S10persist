@@ -3,13 +3,18 @@
 # address and pairing, the app's settings).
 #
 # A directory on the old Android "cache" partition (ext4): /mnt/persist/nspanel.
-# Once the stock Android is removed (tools/remove_android.sh data), its old
-# userdata partition, formatted ext4 with the label panelos-data, is mounted
-# at /mnt/data for larger content.
+# Once the stock Android is removed (tools/remove_android.sh data), the file
+# system with the label panelos-data is mounted at /mnt/data for larger
+# content: the old userdata partition, or with the PanelOS partition table
+# (tools/repartition.sh) the data partition over the old Android area.
+# A data file system smaller than its partition (right after the
+# repartitioning) is grown at boot while mounted, unless data_grow_hold in
+# the settings folder says to wait (tools/repartition.sh grow removes it).
 
 MNT=/mnt/persist
 DIR=$MNT/nspanel
 DATA=/mnt/data
+HOLD=$DIR/data_grow_hold
 
 log() { echo "<5>nspanel-persist: $*" > /dev/kmsg; }
 
@@ -23,6 +28,56 @@ find_part() {
 	return 1
 }
 
+has_label() { blkid "$1" 2>/dev/null | grep -q 'LABEL="panelos-data"'; }
+
+# The partition whose file system has the label panelos-data. userdata is
+# asked first: it is the data partition in both tables, so one blkid call.
+# Only a table without userdata is searched partition by partition.
+find_data() {
+	if ud=$(find_part userdata); then
+		has_label "$ud" && echo "$ud"
+		return
+	fi
+	found=""
+	for d in /sys/class/block/mmcblk0p*; do
+		has_label "/dev/${d##*/}" || continue
+		if [ -n "$found" ]; then
+			log "more than one partition with the label panelos-data: none mounted"
+			return 1
+		fi
+		found=/dev/${d##*/}
+	done
+	[ -n "$found" ] && echo "$found"
+}
+
+# Grows the mounted data file system to the end of its partition (resize2fs
+# while mounted) when at least one more block group fits; in the background,
+# so the boot goes on meanwhile.
+grow_data() {
+	command -v resize2fs >/dev/null && command -v dumpe2fs >/dev/null || return 0
+	info=$(dumpe2fs -h "$1" 2>/dev/null)
+	count=$(echo "$info" | sed -n 's/^Block count: *//p')
+	bsize=$(echo "$info" | sed -n 's/^Block size: *//p')
+	group=$(echo "$info" | sed -n 's/^Blocks per group: *//p')
+	sectors=$(cat "/sys/class/block/${1##*/}/size")
+	[ -n "$count" ] && [ -n "$bsize" ] && [ -n "$group" ] && [ -n "$sectors" ] || return 0
+	[ $((sectors * 512 - count * bsize)) -ge $((group * bsize)) ] || return 0
+	# without the settings partition the hold note cannot be seen: no growing then
+	mountpoint -q "$MNT" || return 0
+	if [ -e "$HOLD" ]; then
+		log "growing $DATA waits for $HOLD"
+		return 0
+	fi
+	log "growing $DATA from $((count * bsize / 1048576)) MiB to its partition, $((sectors / 2048)) MiB"
+	(
+		if resize2fs "$1" >/dev/null 2>&1; then
+			log "$DATA grown"
+		else
+			log "growing $DATA failed"
+		fi
+	) &
+}
+
 case "$1" in
 start)
 	dev=$(find_part cache) || { log "no cache partition"; exit 0; }
@@ -34,13 +89,19 @@ start)
 	else
 		log "cannot mount $dev, settings will not persist"
 	fi
-	if ud=$(find_part userdata) && blkid "$ud" 2>/dev/null | grep -q 'LABEL="panelos-data"'; then
+	if data=$(find_data); then
 		mkdir -p "$DATA"
-		command -v e2fsck >/dev/null && e2fsck -p "$ud" >/dev/null 2>&1
-		if mount -t ext4 -o rw,noatime "$ud" "$DATA"; then
-			log "mounted $ud at $DATA"
+		# e2fsck -p: 0 clean, 1 errors fixed; anything else (or no e2fsck): no growing
+		fsck=8
+		if command -v e2fsck >/dev/null; then
+			e2fsck -p "$data" >/dev/null 2>&1
+			fsck=$?
+		fi
+		if mount -t ext4 -o rw,noatime "$data" "$DATA"; then
+			log "mounted $data at $DATA"
+			[ "$fsck" -le 1 ] && grow_data "$data"
 		else
-			log "cannot mount $ud at $DATA"
+			log "cannot mount $data at $DATA"
 		fi
 	fi
 	;;

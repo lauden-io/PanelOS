@@ -341,7 +341,7 @@ Before you start: the backup of step 6 is on the computer (best with its restore
 
 > **Tried on one panel so far** (steps 1–4): PanelOS started from the boot partition and came on the network, and after formatting `/mnt/data` was mounted at the next start by itself. Read the risks first.
 
-**Risks, and why they are small.** What speaks for it, checked on a backup of the stock firmware 3.0.0: the stock boot and recovery images have the same layout (Android boot image version 0, page 2048, each with its own kernel and the same second stage); the stock bootloader's start command (`boot_android`, then `bootrkp`, then the distro boot) loads both partitions with the same code; it has no verified boot (no AVB, no signature check of the boot partition) and passes no `skip_initramfs`; the image that goes to the boot partition is the very one that already runs from recovery, byte for byte, and `tools/remove_android.sh` refuses to copy an image that does not fit the boot partition (32 MiB; `tools/build_image.sh` warns about one).
+**Risks, and why they are small.** What speaks for it, checked on a backup of the stock firmware 3.0.0: the stock boot and recovery images have the same layout (Android boot image version 0, page 2048, each with its own kernel and the same second stage); the stock bootloader's start command (`boot_android`, then `bootrkp`, then the distro boot) loads both partitions with the same code; it has no verified boot (no AVB, no signature check of the boot partition) and passes no `skip_initramfs`; the image that goes to the boot partition is the very one that already runs from recovery, byte for byte, and `tools/remove_android.sh` refuses to copy an image that does not fit the boot partition (32 MiB, 64 MiB after step 15; `tools/build_image.sh` warns about one).
 
 | Risk | When | What happens | Way out |
 |---|---|---|---|
@@ -384,6 +384,72 @@ While the stock Android is on the panel, a PanelOS that does not start at all ne
 
    ```
    tools/install_bundles.sh $PANEL ui
+   ```
+
+## 15. Larger boot and data partitions (optional, PanelOS 0.1.0)
+
+> **Draft for 0.1.0, not tried on a panel yet** (tried on a copy of the stock partition layout on the computer). Read the risks first.
+
+After step 14 the old Android partitions lie unused, and the boot partition holds only 32 MiB: a larger PanelOS image starts only from the recovery partition. This step gives the panel a new partition table, over Wi-Fi, with the panel closed:
+
+- the **boot** partition grows to 64 MiB, the size of the recovery partition, so both can hold the same image;
+- the old Android area becomes one data partition: `/mnt/data` grows from about 3.5 GiB to about 6.6 GiB.
+
+The partitions the panel starts from (uboot, trust, misc, recovery) and the settings partition (`/mnt/persist`) stay where they are. The new table is in [hardware.md](hardware.md#panelos-partition-table-010-draft).
+
+Before you start: all of step 14 is done, the panel runs PanelOS 0.1.0 or later and started from the recovery partition (a normal start, not the test start of step 14), and the backup of step 6 is on the computer with `BACKUP` set (step 6). Each command checks first what it needs and stops at anything it does not expect; the ones that write ask first. To see what a step would write without writing anything, put `DRY_RUN=1` in front of it (for example `DRY_RUN=1 tools/repartition.sh $PANEL switch $BACKUP`).
+
+| Risk | When | What happens | Way out |
+|---|---|---|---|
+| Power cut while preparing | part 3 | nothing the panel starts from was touched | the panel starts as before; run part 3 again |
+| Power cut while the table is written | part 4 (a moment) | a valid table is on the eMMC at every moment: the old one, or the new one in its backup copy | the panel starts; `tools/repartition.sh $PANEL check $BACKUP` says which part to run again |
+| The bootloader does not take the new table | part 5, the first start | the panel does not start | the USB route of [restore.md](restore.md) case C writes the old table back; the panel has to be opened for its BOOT button. This is the one risk that can need opening the panel. |
+| The way back to the stock firmware gets longer | from part 4 | it needs the stock partition table first | the backup of step 6 and `$BACKUP/repartition` ([restore.md](restore.md), case D) |
+
+1. See what is on the panel and what the new table looks like (changes nothing):
+
+   ```
+   cd /root/PanelOS && tools/repartition.sh $PANEL check $BACKUP
+   ```
+
+2. Copy what the new table gives up to the computer, into `$BACKUP/repartition`. Keep it private like the backup of step 6: it holds the panel's serial number and MAC addresses.
+
+   ```
+   tools/repartition.sh $PANEL backup $BACKUP
+   ```
+
+3. Prepare. The app stops, so the screen stops reacting until the restart in part 5; `/mnt/data` is copied to the computer, and the new partitions are filled in space nothing uses. The partition table does not change yet: unplugging the panel now brings everything back as it was.
+
+   ```
+   tools/repartition.sh $PANEL prepare $BACKUP
+   ```
+
+4. Write the new partition table. It writes both copies of the table, reads them back and does not restart the panel. If it stops with a message, do not restart the panel; run it again (it goes on from where it stopped).
+
+   ```
+   tools/repartition.sh $PANEL switch $BACKUP
+   ```
+
+5. Restart the panel with the new table. The command saves the panel's logs, restarts it and checks the partitions and mounts. If the panel does not come back within 5 minutes, unplug its power for 10 seconds once.
+
+   ```
+   tools/repartition.sh $PANEL reboot $BACKUP
+   ```
+
+6. Grow the data partition over the rest of the old Android area (while PanelOS runs):
+
+   ```
+   tools/repartition.sh $PANEL grow $BACKUP
+   ```
+
+7. The boot partition is 64 MiB now. Copy the running PanelOS there and start from it once, as in step 14, parts 2 and 3:
+
+   ```
+   tools/remove_android.sh $PANEL copy
+   ```
+
+   ```
+   tools/remove_android.sh $PANEL test
    ```
 
 ## More panels

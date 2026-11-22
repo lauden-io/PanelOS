@@ -23,6 +23,9 @@ BR2_PACKAGE_IW=y
 BR2_PACKAGE_WIRELESS_REGDB=y
 BR2_PACKAGE_I2C_TOOLS=y
 BR2_PACKAGE_E2FSPROGS=y
+# Grows the data file system over the old Android area after the repartitioning
+# (S10persist, tools/repartition.sh)
+BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
 BR2_PACKAGE_EVTEST=y
 BR2_PACKAGE_ALSA_UTILS=y
 BR2_PACKAGE_ALSA_UTILS_AMIXER=y

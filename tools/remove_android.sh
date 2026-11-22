@@ -20,7 +20,9 @@
 #                                          firmware (docs/restore.md, case D)
 #
 # The other Android partitions (system, vendor, oem, ...) stay as they are,
-# unused.
+# unused, until tools/repartition.sh gives the panel the PanelOS partition
+# table. The boot partition's size is read from the panel: 32 MiB in the stock
+# table, 64 MiB in the PanelOS table.
 # Env: NSPANEL_SSH_KEY (default /root/.ssh/nspanel_dev), KNOWN_HOSTS, YES=1 (no questions)
 set -euo pipefail
 
@@ -66,6 +68,9 @@ DATA=$(part userdata)
 rec_len=$(image_len "$REC")
 [ "$rec_len" -gt 0 ] || { echo "no PanelOS image in the recovery partition"; exit 1; }
 boot_size=$(( $(on_panel "cat /sys/class/block/$BOOT/size") * 512 ))
+# The stock table has a kernel partition in front of boot; the PanelOS table
+# (tools/repartition.sh) gave that space to boot.
+if [ -n "$(part kernel)" ]; then TABLE=stock; else TABLE=PanelOS; fi
 
 copy_done() {
   [ "$(image_len "$BOOT")" = "$rec_len" ] && [ "$(image_md5 "$BOOT" "$rec_len")" = "$(image_md5 "$REC" "$rec_len")" ]
@@ -73,6 +78,7 @@ copy_done() {
 
 case "$STEP" in
 check)
+  echo "partition table: the $TABLE table; boot partition $boot_size bytes"
   echo "recovery /dev/$REC: PanelOS image, $rec_len bytes, md5 $(image_md5 "$REC" "$rec_len")"
   if copy_done; then
     echo "boot /dev/$BOOT: the same PanelOS image (Android removed)"
@@ -118,15 +124,16 @@ test)
   exit 1
   ;;
 data)
+  on_panel "blkid /dev/$DATA" | grep -q 'LABEL="panelos-data"' && { echo "already formatted for PanelOS"; exit 0; }
   copy_done || { echo "the userdata partition is Android's until the copy step has run"; exit 1; }
   on_panel 'command -v mkfs.ext4 >/dev/null' || { echo "this PanelOS has no mkfs.ext4 (e2fsprogs); it comes with the next image"; exit 1; }
-  on_panel "blkid /dev/$DATA" | grep -q 'LABEL="panelos-data"' && { echo "already formatted for PanelOS"; exit 0; }
   confirm "This formats the old Android userdata partition (/dev/$DATA, Android's apps and settings) for PanelOS."
   on_panel "mkfs.ext4 -q -F -L panelos-data -m 0 /dev/$DATA && mkdir -p /mnt/data && mount -t ext4 -o rw,noatime /dev/$DATA /mnt/data && df -h /mnt/data | tail -1"
   echo "userdata formatted and mounted at /mnt/data"
   ;;
 restore)
   BK="${3:?$usage}"
+  [ "$TABLE" = stock ] || { echo "this panel has the PanelOS partition table: the stock firmware needs the stock table first (docs/restore.md, case D)"; exit 1; }
   for p in boot recovery; do
     f="$BK/$p.img"
     [ -f "$f" ] || { echo "$f not found"; exit 1; }

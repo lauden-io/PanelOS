@@ -140,6 +140,18 @@ Without the stock Android, if the PanelOS copy on the boot partition does not st
 rkdeveloptool wl 139264 $BACKUP/boot.img
 ```
 
+**With the PanelOS partition table** (install guide, step 15; draft for 0.1.0, not tried yet): the boot partition command above does not apply. If the panel does not start after the new table was written, write the old table back instead (download mode again, parts 2–4). The files are in `$BACKUP/repartition`, and the switch step printed both commands with this panel's numbers; on an eMMC of 15269888 sectors:
+
+```
+rkdeveloptool wl 1 $BACKUP/repartition/rescue-lba1-33.bin
+```
+
+```
+rkdeveloptool wl 15269855 $BACKUP/repartition/rescue-tail33.bin
+```
+
+Until the grow step everything the old table points to is still in place, so the panel then starts as before the switch. Whether this `rkdeveloptool` writes sector 1 has not been tried.
+
 Do not write the `uboot`, `trust` or other partitions unless you know exactly why: the USB download mode itself depends on them.
 
 ## D. Android was removed: back to the stock firmware
@@ -151,6 +163,8 @@ cd /root/PanelOS && tools/remove_android.sh $PANEL restore $BACKUP
 ```
 
 It asks first, checks every partition after writing it, and stops before the restart if something does not match (PanelOS keeps running then; run the command again). The stock firmware should then start like after a factory reset: its own settings and the eWeLink pairing gone, developer mode and ADB to be turned on again (install guide, step 1). This way back has not been tried on a panel yet.
+
+With the PanelOS partition table (install guide, step 15) the stock firmware needs the stock table first, and `tools/remove_android.sh restore` refuses until then. That way back is not a tool yet (draft for 0.1.0, not tried): the stock table written back in the same order as the switch, a valid backup copy first (the stock one is not valid; `tools/gpt_layout.py stock-tail` makes one from `$BACKUP/repartition/gpt-head.bin`), then sectors 2–33 and sector 1 from `gpt-head.bin`; a restart; the partitions the new table gave up written back from `$BACKUP` and `$BACKUP/repartition` (kernel, system, vendor, oem, metadata, frp, smatek, keypart, STSN, stback); then the command above.
 
 ## Test the restore before you need it
 

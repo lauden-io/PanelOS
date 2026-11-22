@@ -11,7 +11,7 @@
 #   STOCK_RESOURCE  the stock resource partition from a panel backup (default:
 #                   the first /root/nspanel-backups/*/resource.img)
 #   KERNEL_PACK     lz4 (default: packed kernel, the chain loader unpacks it;
-#                   keeps the image small for the 32 MiB boot partition) or none
+#                   keeps the image small for the boot partition) or none
 set -euo pipefail
 
 # WSL appends the Windows PATH (with spaces), which Buildroot refuses.
@@ -171,22 +171,30 @@ ls -la "$ROOTFS"
 echo "== boot image"
 # Kernel messages only on the serial console (and pstore), not on the display:
 # the boot splash owns the screen; no blinking cursor on the empty console.
-CMDLINE="earlycon=uart8250,mmio32,0xff160000 console=ttyS2,1500000n8 vt.global_cursor_default=0 loglevel=7 panic=10 clk_ignore_unused pd_ignore_unused regulator_ignore_unused rdinit=/init"
+# gpt: the kernel also reads the backup partition table when the primary one is
+# damaged (a power cut while tools/repartition.sh writes it); without it a
+# damaged primary table leaves the kernel with no partitions at all, even with
+# a valid backup.
+CMDLINE="earlycon=uart8250,mmio32,0xff160000 console=ttyS2,1500000n8 vt.global_cursor_default=0 loglevel=7 panic=10 clk_ignore_unused pd_ignore_unused regulator_ignore_unused gpt rdinit=/init"
 python3 "$REPO/tools/mkbootimg_v0.py" --kernel "$OUT/kernel.bin" --ramdisk "$ROOTFS" \
   --second "$OUT/resource.img" --cmdline "$CMDLINE" -o "$OUT/recovery-dev.img"
 size=$(stat -c %s "$OUT/recovery-dev.img")
 limit=$((131072 * 512))
-echo "recovery-dev.img: $size bytes (recovery partition: $limit; boot partition: $((65536 * 512)))"
+echo "recovery-dev.img: $size bytes (recovery partition: $limit)"
 [ "$size" -le "$limit" ] || { echo "ERROR: image does not fit the recovery partition"; exit 1; }
 # Without the stock Android the boot partition holds a second copy (tools/remove_android.sh), and the A/B update
-# keeps an image in each slot: those need an image that fits the boot partition. A bigger one still boots from
-# recovery; tools/remove_android.sh then refuses the second copy.
-boot=$((65536 * 512))
-if [ "$size" -le "$boot" ]; then
-  echo "fits the boot partition: $((boot - size)) bytes left"
-else
-  echo "WARNING: $((size - boot)) bytes too big for the boot partition: recovery only, no second copy"
-fi
+# keeps an image in each slot: those need an image that fits the boot partition. Its size depends on the panel's
+# partition table, which a build cannot see: 32 MiB in the stock table, 64 MiB in the PanelOS table
+# (tools/repartition.sh), so both are shown. tools/remove_android.sh reads the panel's own boot partition and
+# refuses an image that does not fit; a bigger one still boots from recovery.
+for table in "stock table:65536" "PanelOS table:131072"; do
+  boot=$(( ${table##*:} * 512 ))
+  if [ "$size" -le "$boot" ]; then
+    echo "fits the boot partition of the ${table%%:*} ($boot): $((boot - size)) bytes left"
+  else
+    echo "WARNING: $((size - boot)) bytes too big for the boot partition of the ${table%%:*} ($boot): recovery only there"
+  fi
+done
 (cd "$OUT" && md5sum recovery-dev.img > recovery-dev.img.md5 && cat recovery-dev.img.md5)
 mkdir -p /tmp/nspanel_out
 cp "$OUT/recovery-dev.img" "$OUT/recovery-dev.img.md5" /tmp/nspanel_out/
