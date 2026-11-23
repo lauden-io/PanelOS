@@ -7,7 +7,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model};
 
 use crate::{icons, with_state, AppWindow, MusicPlayer};
 
@@ -117,7 +117,7 @@ fn open(ui: &AppWindow) {
                 })
                 .collect();
             IDS.with(|i| *i.borrow_mut() = rows.into_iter().map(|r| r.0).collect());
-            ui.set_music_players(ModelRc::new(VecModel::from(players)));
+            ui.set_music_players(crate::pages::new_model("music_players", players));
         });
     });
 }

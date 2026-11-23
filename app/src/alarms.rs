@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use slint::{Color, ModelRc, SharedString, VecModel};
+use slint::{Color, SharedString};
 
 use crate::pages::{local_format, now};
 use crate::{with_state, AlarmItem, AppWindow};
@@ -366,7 +366,7 @@ fn open_editor(ui: &AppWindow, a: &Alarm, new: bool, i: usize) {
     ui.set_timers_edit_new(new);
     ui.set_timers_edit_h(a.h);
     ui.set_timers_edit_m(a.m);
-    ui.set_timers_edit_days(ModelRc::new(VecModel::from(a.days.to_vec())));
+    ui.set_timers_edit_days(crate::pages::new_model("timers_edit_days", a.days.to_vec()));
     ui.set_timers_edit_label(a.label.clone().into());
     // a sound from Home Assistant (an uploaded one, music, a designed one the editor has no chip for)
     // is the editor's last chip

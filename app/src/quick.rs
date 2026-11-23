@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
-use slint::{Color, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, Model, ModelRc, SharedString};
 
 use crate::ha::EntityState;
 use crate::{icons, texts, with_state, AppWindow, QuickDetails, QuickGroup, QuickTile};
@@ -229,7 +229,7 @@ pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
         // the lever's throw: 9 frames, down … up
         let frames: Vec<slint::Image> = (0..9).map(|k| picture(&format!("quick/toggle3d-{k}.png"))).collect();
         if frames.iter().all(|f| f.size().width > 0) {
-            ui.set_quick_lever_frames(ModelRc::new(VecModel::from(frames)));
+            ui.set_quick_lever_frames(crate::pages::new_model("quick_lever_frames", frames));
         }
         ui.set_quick_lamp_off(picture("quick/lamp-off.png"));
         ui.set_quick_lamp_glow(picture("quick/lamp-glow.png"));
@@ -257,7 +257,7 @@ pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
             }
             if let Some(groups) = groups {
                 if !same_rows(&d.groups, &groups) {
-                    d.groups = ModelRc::new(VecModel::from(groups));
+                    d.groups = crate::pages::new_model("QuickInst.groups", groups);
                 }
             }
             if let Some(deck) = deck {
@@ -711,10 +711,10 @@ pub fn details(ui: &AppWindow, s: &crate::UiState, i: usize) {
     // only what changed (a state change elsewhere refreshes the page while the details are open)
     let colours: Vec<Color> = if colourful { PALETTE.iter().map(|c| Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, *c as u8)).collect() } else { Vec::new() };
     if !same_rows(&ui.get_quick_sheet_colours(), &colours) {
-        ui.set_quick_sheet_colours(ModelRc::new(VecModel::from(colours)));
+        ui.set_quick_sheet_colours(crate::pages::new_model("quick_sheet_colours", colours));
     }
     if !same_rows(&ui.get_quick_sheet_effects(), &effects) {
-        ui.set_quick_sheet_effects(ModelRc::new(VecModel::from(effects)));
+        ui.set_quick_sheet_effects(crate::pages::new_model("quick_sheet_effects", effects));
     }
     if ui.get_quick_details() != d {
         ui.set_quick_details(d);

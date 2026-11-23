@@ -388,6 +388,7 @@ impl<'a> SkiaItemRenderer<'a> {
         image: skia_safe::Image,
         colorize_brush: Brush,
     ) -> Option<skia_safe::Image> {
+        super::cached_image::PANELOS_TINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // PanelOS
         let image_info = crate::image_info(
             image.dimensions(),
             skia_safe::ColorType::RGBA8888,

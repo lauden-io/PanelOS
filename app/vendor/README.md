@@ -33,6 +33,11 @@ used by the GPU build. Changes:
   stopped, and a motion that steps only now and then draws no frames in between.
   No allocation per frame (an entry per item, made when it is first drawn; the
   timer is set up once).
+- `cached_image.rs` (`panelos_image_counts`, exported from `lib.rs`) and
+  `itemrenderer.rs` (`colorize_image`): two counters for the app's development
+  frame statistics, the Skia images made from pixels (a picture not in the image
+  cache, uploaded to the GPU again when drawn) and the tinted copies drawn. One
+  atomic add each, nothing else changes.
 
 Update: take the same version from crates.io and apply the changes again (each is
 marked with a `PanelOS:` comment; `panelos_motion.rs` is PanelOS's own file).
