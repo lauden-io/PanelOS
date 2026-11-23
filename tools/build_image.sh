@@ -125,6 +125,10 @@ make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" nspanel_pro_86_defconfig >/dev
 if grep -qs '^#CONFIG_DEBUG_SYSLOG=y' "$BROUT"/build/wpa_supplicant-*/wpa_supplicant/.config; then
   make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" wpa_supplicant-dirclean >/dev/null
 fi
+# The same for e2fsprogs: an older output directory has no resize2fs (the data file system grows at boot).
+if [ ! -e "$BROUT"/build/e2fsprogs-*/resize/resize2fs ] && ls -d "$BROUT"/build/e2fsprogs-* >/dev/null 2>&1; then
+  make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" e2fsprogs-dirclean >/dev/null
+fi
 # Panel app (Rust, app/): needs Buildroot's host Rust and the target
 # libraries it links (fontconfig, TensorFlow Lite, WebRTC audio processing)
 # first; the binary then goes into the overlay.
