@@ -22,7 +22,10 @@ integration gives each panel:
   with ``panelos.show_status`` / ``panelos.clear_status`` for the status
   screens an automation starts;
 * the PanelOS page in the sidebar (administrators): every setting of a panel
-  beside a live picture of its screen (``page.py``).
+  beside a live picture of its screen (``page.py``);
+* updates of the panel's system (PanelOS 0.1.0 and later): an update entity
+  per panel, the versions from the project's GitHub releases or a package
+  built by its user, automatic updates (``updates.py``, ``update.py``).
 
 Panels follow their settings, show requests and commands with
 ``panelos/subscribe``, so the panel's Home Assistant user does not need to be
@@ -77,6 +80,7 @@ from .const import (
     SIGNAL_LINKS,
     SIGNAL_PANEL_USER,
     SIGNAL_SHOW,
+    SIGNAL_UPDATE_COMMAND,
     VIEWS,
     panel_edit,
     timer_label,
@@ -103,6 +107,7 @@ from .panel import (
     voice_player,
 )
 from .timezone import time_zone
+from .updates import async_setup_updates
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -225,8 +230,15 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     def command(cmd: dict[str, Any]) -> None:
         connection.send_message(websocket_api.event_message(msg["id"], {"command": cmd}))
 
+    @callback
+    def update(target: str, cmd: dict[str, Any]) -> None:
+        # an update command (updates.py): stage, restart, rollback or cancel
+        if serves(hass, panel_id, target):
+            connection.send_message(websocket_api.event_message(msg["id"], {"update": cmd}))
+
     unsub_config = async_dispatcher_connect(hass, SIGNAL_CONFIG_UPDATED, config_changed)
     unsub_show = async_dispatcher_connect(hass, SIGNAL_SHOW, show)
+    unsub_update = async_dispatcher_connect(hass, SIGNAL_UPDATE_COMMAND, update)
     unsub_user = async_dispatcher_connect(hass, SIGNAL_PANEL_USER, user_changed)
     links(hass)[key] = (panel_id, id(connection), command)
 
@@ -234,6 +246,7 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     def unsubscribe() -> None:
         unsub_config()
         unsub_show()
+        unsub_update()
         unsub_user()
         links(hass).pop(key, None)
         alive(hass).pop(id(connection), None)
@@ -367,6 +380,8 @@ async def ws_log(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         vol.Optional("music_player"): str,
         # the wake words the panel listens for (Home Assistant's wake word selects of its voice device follow them)
         vol.Optional("wake_words"): [str],
+        # its updates: slots, state, progress, error (updates.py)
+        vol.Optional("update"): dict,
     }
 )
 @callback
@@ -595,6 +610,8 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     hass.data[DOMAIN]["voice_player"] = lambda satellite_id: voice_player(hass, satellite_id)
     await notes.async_load()
     await async_setup_page(hass)
+    # updates of the panels' system: the releases on GitHub, packages built by their user, the files the panels fetch
+    await async_setup_updates(hass)
     # music by voice on a panel: Home Assistant's media intents act on the panel's chosen player
     async_at_started(hass, _setup_voice_intents)
 
@@ -680,6 +697,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: PanelOSConfigEntry) -> b
 
 async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     async_dispatcher_send(hass, SIGNAL_CONFIG_UPDATED, panel_config(entry)["panel_id"])
+    # automatic updates switched on or off, another restart window
+    if (updates := hass.data.get(DOMAIN, {}).get("updates")) is not None:
+        updates.options_changed(entry)
     # Another dashboard, or other resource settings: work the skip list out again.
     if panel := getattr(entry, "runtime_data", None):
         panel.refresh_skip()
