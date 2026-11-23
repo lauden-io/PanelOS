@@ -10,11 +10,18 @@
 # A data file system smaller than its partition (right after the
 # repartitioning) is grown at boot while mounted, unless data_grow_hold in
 # the settings folder says to wait (tools/repartition.sh grow removes it).
+#
+# Development (not in a release image: /etc/panelos-build says which): with
+# dev_simulate_android in the settings folder the data partition stays
+# unmounted, as on a panel that keeps the stock Android (its userdata is
+# Android's), and the app treats the boot partition as Android's
+# (app/src/update.rs, SIMULATE_ANDROID).
 
 MNT=/mnt/persist
 DIR=$MNT/nspanel
 DATA=/mnt/data
 HOLD=$DIR/data_grow_hold
+SIM_ANDROID=$DIR/dev_simulate_android
 
 log() { echo "<5>nspanel-persist: $*" > /dev/kmsg; }
 
@@ -89,7 +96,9 @@ start)
 	else
 		log "cannot mount $dev, settings will not persist"
 	fi
-	if data=$(find_data); then
+	if [ -e "$SIM_ANDROID" ] && [ "$(cat /etc/panelos-build 2>/dev/null)" != release ]; then
+		log "$SIM_ANDROID: the stock Android simulated, $DATA not mounted (development)"
+	elif data=$(find_data); then
 		mkdir -p "$DATA"
 		# e2fsck -p: 0 clean, 1 errors fixed; anything else (or no e2fsck): no growing
 		fsck=8

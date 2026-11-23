@@ -8,12 +8,14 @@
 # Assistant keeps each version's bundles in panelos/system/<version> on the
 # data partition (or on the persistent one while the stock Android keeps the
 # data partition). Without one, the image on the persistent partition
-# (tools/install_bundles.sh).
+# (tools/install_bundles.sh). Development: nothing on the data partition
+# while the stock Android is simulated (S10persist).
 
 VERSION=$(cat /etc/panelos-version 2>/dev/null)
 OLD=/mnt/persist/panelos-web.squashfs
 ROOT=/opt/panelos-web
 DATA=/mnt/persist/panelos-web-data
+SIM_ANDROID=/mnt/persist/nspanel/dev_simulate_android
 
 log() { echo "<5>panelos-web: $*" > /dev/kmsg; }
 
@@ -21,11 +23,14 @@ case "$1" in
 start)
 	mkdir -p "$ROOT"
 	if ! mountpoint -q "$ROOT"; then
+		sim=""
+		[ -e "$SIM_ANDROID" ] && [ "$(cat /etc/panelos-build 2>/dev/null)" != release ] && sim=1
 		mounted=""
 		for IMG in /mnt/data/panelos/system/$VERSION/panelos-web.squashfs \
 			/mnt/persist/panelos/system/$VERSION/panelos-web.squashfs "$OLD"; do
 			[ -n "$VERSION" ] || [ "$IMG" = "$OLD" ] || continue
 			[ -f "$IMG" ] || continue
+			case $IMG in /mnt/data/*) [ -n "$sim" ] && continue ;; esac
 			if mount -t squashfs -o loop,ro "$IMG" "$ROOT"; then
 				mounted=$IMG
 				break
