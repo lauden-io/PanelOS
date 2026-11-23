@@ -284,3 +284,216 @@ fn a_full_synthwave_ring_stays_in_its_place() {
         assert!(now * 10 >= reference * 9, "the full ring is not in its place ({now} of {reference} pixels)");
     }
 }
+
+// ---------------------------------------------------------------- the pages a ring visits (#92)
+
+/// The app's state as at the start, without Home Assistant, settings or hardware.
+fn test_state() -> crate::UiState {
+    let shared = std::sync::Arc::new(crate::ha::Shared::default());
+    let (device_notify, _) = std::sync::mpsc::channel::<()>();
+    crate::UiState {
+        config: None,
+        auth: None,
+        device: shared.device.clone(),
+        shared,
+        commands: None,
+        settings: crate::settings::Settings::default(),
+        states: Default::default(),
+        pairing_started: false,
+        dashboards: Vec::new(),
+        connected: true,
+        ever_connected: true,
+        offline_since: None,
+        offline_text: String::new(),
+        screensaver: false,
+        saver_auto: false,
+        statuses: Vec::new(),
+        critical: None,
+        alert_strip: false,
+        backlight: crate::hw::Backlight::open(),
+        light: crate::hw::LightSensor::open(),
+        proximity: crate::hw::ProximityWake::default(),
+        proximity_test: None,
+        brightness: 600.0,
+        brightness_target: 600.0,
+        lux: None,
+        dark: None,
+        theme_pending: None,
+        device_notify,
+        last_reported_lux: None,
+        last_report: std::time::Instant::now(),
+        soc_temp_avg: None,
+        wifi_avg: None,
+        web: None,
+        web_swipe: None,
+        touch_test: false,
+        touch_test_step: 0,
+        touch_test_manual: false,
+        touch_offsets: Vec::new(),
+        touch_result: None,
+        touch_close_at: None,
+        touch_started: None,
+        touch_from_settings: false,
+        touch_test_down: None,
+        web_pull: None,
+        web_pulled: None,
+        timers: Default::default(),
+        timer_seq: 0,
+        dismissed_timers: Default::default(),
+        laps: Vec::new(),
+        lap_at: 0.0,
+        ringing: None,
+        snooze: None,
+        ringing_alarm: None,
+        ringing_flag: Default::default(),
+        ring_tone: String::new(),
+        looping: None,
+        music_asked: None,
+        mic_muted: Default::default(),
+        wake_words: Default::default(),
+        player: std::sync::Arc::new(crate::voice::Player::new()),
+        voice_hide_at: None,
+        panel_config: None,
+        linked_at: None,
+        held_states: Default::default(),
+        forecast_hourly: Vec::new(),
+        forecast_daily: Vec::new(),
+        wake_phrase: String::new(),
+        wake_hint: Default::default(),
+        wake_hint_at: None,
+        muted_hint: String::new(),
+        theme_mode_seen: None,
+        arts: Default::default(),
+        art_tx: None,
+        show_until: None,
+        show_held: None,
+        show_back: false,
+        strip_until: None,
+        last_lux_report: std::time::Instant::now(),
+        music_hold: None,
+        music_skip: None,
+        digits: Default::default(),
+        prev_digits: Default::default(),
+        flip_at: None,
+        weather_refreshed: std::time::Instant::now(),
+        dev_screens: false,
+        dnd: None,
+        dev_config: None,
+        temp_page: None,
+        alarm_edit: None,
+        alarm_minute: 0,
+        screen_off: false,
+        weather_key: String::new(),
+        wx_cond: String::new(),
+        island_seen: Vec::new(),
+        island_urgent: Vec::new(),
+        vol_before_mute: 0,
+        dev_wx: None,
+    }
+}
+
+/// The app with these pages (none of them a timers page), on page `at`.
+fn pager(kinds: &[&str], at: i32) -> AppWindow {
+    let (ui, _window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    let slots: Vec<crate::PageSlot> = kinds.iter().map(|k| crate::pages::plain_slot(k, 0)).collect();
+    ui.set_pages(ModelRc::new(VecModel::from(slots)));
+    ui.set_page(at);
+    run(50);
+    ui
+}
+
+fn kinds(ui: &AppWindow) -> Vec<String> {
+    ui.get_pages().iter().map(|p| p.kind.to_string()).collect()
+}
+
+/// A timer rings: the ringing screen is the timers page's (a temporary one here).
+fn ring(ui: &AppWindow) {
+    crate::with_state(|s| s.ringing = Some(std::time::Instant::now()));
+    ui.set_timers_ringing(true);
+    crate::visit_page(ui, "timers", crate::visit::Hold::Ring);
+    run(100);
+}
+
+#[test]
+fn after_a_ring_on_a_temporary_page_stop_goes_back_and_the_page_goes() {
+    let ui = pager(&["home", "music", "weather"], 1);
+    ring(&ui);
+    assert_eq!(kinds(&ui), ["home", "music", "timers", "weather"]);
+    assert_eq!(ui.get_page(), 2);
+    assert!(ui.get_dots_hidden());
+    // a menu opened on the ringing page
+    ui.set_timers_settings(true);
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    assert_eq!(ui.get_page(), 1);
+    assert_eq!(kinds(&ui), ["home", "music", "weather"]);
+    assert!(!ui.get_dots_hidden());
+    assert!(!ui.get_timers_settings());
+    assert!(crate::with_state(|s| s.temp_page.is_none()));
+}
+
+#[test]
+fn after_a_ring_from_the_only_page_stop_goes_back_and_the_page_goes() {
+    let ui = pager(&["home"], 0);
+    ring(&ui);
+    assert_eq!(kinds(&ui), ["home", "timers"]);
+    assert_eq!(ui.get_page(), 1);
+    crate::stop_ringing(&ui, "voice");
+    run(500);
+    assert_eq!(ui.get_page(), 0);
+    assert_eq!(kinds(&ui), ["home"]);
+    assert!(!ui.get_dots_hidden());
+}
+
+#[test]
+fn a_page_swiped_to_during_a_ring_stays_after_stop() {
+    let ui = pager(&["home", "music", "weather"], 0);
+    ring(&ui);
+    assert_eq!(ui.get_page(), 1);
+    // a swipe to the weather (its handler: the temporary page goes once off screen)
+    ui.set_page(3);
+    crate::leave_temporary_page(&ui, 3);
+    run(500);
+    assert_eq!(kinds(&ui), ["home", "music", "weather"]);
+    assert_eq!(ui.get_page(), 2);
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    assert_eq!(ui.get_page(), 2);
+    assert_eq!(kinds(&ui), ["home", "music", "weather"]);
+}
+
+#[test]
+fn a_temporary_ring_page_the_panel_left_without_a_swipe_goes_at_stop() {
+    let ui = pager(&["home", "music"], 1);
+    ring(&ui);
+    assert_eq!(kinds(&ui), ["home", "music", "timers"]);
+    // the panel shows another page without a swipe (no page-changed): the visit counts it as paged
+    ui.set_page(0);
+    run(50);
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    assert_eq!(ui.get_page(), 0);
+    assert_eq!(kinds(&ui), ["home", "music"]);
+    assert!(!ui.get_dots_hidden());
+}
+
+#[test]
+fn a_settings_change_during_a_ring_keeps_the_last_temporary_page_on_screen() {
+    let (ui, _window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    crate::with_state(|s| s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "music" }] })));
+    crate::apply_panel_config(&ui);
+    ui.set_page(1);
+    run(50);
+    ring(&ui);
+    assert_eq!(kinds(&ui), ["home", "music", "timers"]);
+    assert_eq!(ui.get_page(), 2);
+    crate::apply_panel_config(&ui);
+    run(50);
+    assert_eq!(ui.get_page(), 2);
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    assert_eq!(ui.get_page(), 1);
+    assert_eq!(kinds(&ui), ["home", "music"]);
+}
