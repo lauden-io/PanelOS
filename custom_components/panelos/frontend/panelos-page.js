@@ -3447,7 +3447,16 @@ class PanelOSPage extends HTMLElement {
       }, this._picture(p)),
       // a page arrow on each side of the screen, on the frame
       ...(arrows && this._pageArrows(p) ? [["previous", "chevron-left", "Previous page", gx / 2], ["next", "chevron-right", "Next page", W - gx / 2]].map(([dir, ic, label, x]) =>
-        h("button", { class: "ib pgarrow", "aria-label": label, style: { left: `${x - 20}px`, top: `${H / 2 - 20}px` }, onclick: () => this._stepPage(p, dir) }, icon(ic))) : []));
+        this._pageArrow(ic, label, x, H / 2, gx, () => this._stepPage(p, dir))) : []));
+  }
+
+  // An arrow centred on the frame beside the screen: the icon button, smaller on a frame narrower than it (its circle
+  // stays on the frame).
+  _pageArrow(ic, label, x, y, room, onclick) {
+    const d = Math.min(40, Math.floor(room));
+    const glyph = icon(ic);
+    if (d < 40) glyph.style.setProperty("--mdc-icon-size", `${Math.round(d * 0.55)}px`);
+    return h("button", { class: "ib pgarrow", "aria-label": label, style: { left: `${x - d / 2}px`, top: `${y - d / 2}px`, width: `${d}px`, height: `${d}px` }, onclick }, glyph);
   }
 
   // The live preview pages the panel with its arrows, one page on or back as a swipe (the panel's app from 0.1.0 on):
