@@ -224,9 +224,11 @@ async def test_github_release_install(hass, hass_ws_client, hass_client, aioclie
         await hass.async_block_till_done()
         state = hass.states.get(eid)
         assert state.attributes["in_progress"] is True and state.attributes["update_percentage"] == 40
-        # ready: installed by hand with automatic updates off, so it restarts at the next quiet moment
+        # ready: installed by hand with automatic updates off, so the panel's countdown card at a quiet moment
         await panel.report(**report(state="ready_to_restart", target="0.1.1", progress=100))
-        assert await panel.show() == {"action": "restart", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/", "when": "quiet"}
+        assert await panel.show() == {
+            "action": "restart", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/", "when": "quiet", "card": "countdown",
+        }
         await panel.report(**report(installed="0.1.1", slots={"recovery": "0.1.1", "boot": "0.1.0"}, state="installed"))
         await hass.async_block_till_done()
         state = hass.states.get(eid)
@@ -415,7 +417,7 @@ async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_m
     assert (await panel.show())["action"] == "stage"
     await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
     show = await panel.show()
-    assert show["action"] == "restart" and show["when"] == "quiet" and 0 < show["within"] <= 3600
+    assert show["action"] == "restart" and show["when"] == "quiet" and 0 < show["within"] <= 3600 and show["card"] == "countdown"
     # once per window (the minute's look, two minutes on)
     hass.data["panelos"]["updates"]._tick(dt_util.utcnow() + timedelta(minutes=2))
     await hass.async_block_till_done()
@@ -423,38 +425,125 @@ async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_m
     assert panel.no_show()
 
 
-async def test_auto_update_ask_and_time(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+def history(hass: HomeAssistant) -> list[str]:
+    """The panel's update history, oldest first (the texts)."""
+    entry = hass.config_entries.async_entries("panelos")[0]
+    return [e["text"] for e in hass.data["panelos"]["updates"].page_panel(entry.runtime_data)["history"]]
+
+
+async def test_auto_update_at_a_time_i_pick(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+    """"Ask to restart" is gone: a panel set to it counts as "At a time I pick". The panel asks with its card (no
+    notification here); a time picked on the panel is reported and kept; one picked on the page goes to the panel (the
+    panel restarts by itself then); Restart now is at once."""
     aioclient_mock.get(RELEASES, json=[])
     builder, _public = new_key()
     entry = await setup(hass, tmp_path, options={"auto_update": {"mode": "ask"}})
+    updates = hass.data["panelos"]["updates"]
+    assert updates.page_panel(entry.runtime_data)["auto"]["mode"] == "time"
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
     await panel.report(**report())
     assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
     assert (await panel.show())["action"] == "stage"
     await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
-    await hass.async_block_till_done()
+    show = await panel.show()
+    assert show["action"] == "restart" and show["card"] == "ask" and "at" not in show and "within" not in show
     page = Sim(await hass_ws_client(hass))
     notes = (await page.call(type="persistent_notification/get"))["result"]
-    assert any("is ready on Test panel" in n["title"] for n in notes)
+    assert not [n for n in notes if n["notification_id"].startswith("panelos_update_")]
+    # the panel says it asks: a reconnect sends nothing again
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"card": "ask"}))
     await panel.call(type="panelos/alive", panel_id=PANEL)
     assert panel.no_show()
-    # "Restart now" on the page
+    # a day and a time picked on the panel
+    at = int((dt_util.utcnow() + timedelta(days=2)).timestamp())
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"at": at, "picked": "panel"},
+                                choice={"id": 1, "what": "set", "card": "ask", "at": at, "time": at - 172800}))
+    await hass.async_block_till_done()
+    kept = updates.page_panel(entry.runtime_data)
+    assert kept["restart_at"]["by"] == "panel"
+    assert dt_util.parse_datetime(kept["restart_at"]["at"]).timestamp() == at
+    when = mod("updates").local_when(dt_util.utc_from_timestamp(at))
+    assert history(hass)[-1] == f"Asked on the panel: restart set for {when}."
+    # the same report again (a reconnect): logged once
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"at": at, "picked": "panel"},
+                                choice={"id": 1, "what": "set", "card": "ask", "at": at, "time": at - 172800}, free_bytes=7))
+    assert history(hass).count(f"Asked on the panel: restart set for {when}.") == 1
+    # a time picked on the page: the later pick, sent to the panel
+    hhmm = (dt_util.now() + timedelta(minutes=30)).strftime("%H:%M")
+    assert (await page.call(type="panelos/page/update", action="restart_at", entry_id=entry.entry_id, time=hhmm))["success"]
+    show = await panel.show()
+    assert show["action"] == "restart" and show["when"] == "quiet" and isinstance(show["at"], int) and "card" not in show
+    assert dt_util.as_local(dt_util.utc_from_timestamp(show["at"])).strftime("%H:%M") == hhmm
+    assert history(hass)[-1].startswith("Restart time changed in Home Assistant to ")
+    # Restart now on the page: at once
     assert (await page.call(type="panelos/page/update", action="restart", entry_id=entry.entry_id))["success"]
     show = await panel.show()
-    assert show["action"] == "restart" and show["when"] == "now"
-    # at a time picked for this update
-    hass.config_entries.async_update_entry(entry, options={"auto_update": {"mode": "time"}})
+    assert show["action"] == "restart" and show["when"] == "now" and "card" not in show
+    assert history(hass)[-1] == "Restarted from Home Assistant."
+    assert history(hass)[:2] == ["Downloaded automatically.", "Ready on the panel, waiting for its restart."]
+    # the panel's state reported again after Home Assistant's restart (no report before it): not logged twice
+    hass.data["panelos"]["updates"].reported(entry.runtime_data, None)
+    assert history(hass).count("Ready on the panel, waiting for its restart.") == 1
+
+
+async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+    """The update history: an install started here (Off), the countdown postponed on the panel, Restart now, a start the
+    update did not ask for, installed; then a window: postponed to the next window, no quiet moment; a failure."""
+    aioclient_mock.get(RELEASES, json=[])
+    builder, _public = new_key()
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    page = Sim(await hass_ws_client(hass))
+    assert (await page.call(type="panelos/page/update", action="install", entry_id=entry.entry_id, version="0.2.0-dev.1"))["success"]
+    assert (await panel.show())["action"] == "stage"
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    assert (await panel.show())["card"] == "countdown"
+    # "later" on the countdown card: postponed, only Restart now here restarts it
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"postponed": "off"},
+                                choice={"id": 1, "what": "later", "card": "countdown", "time": 1_800_000_000}))
     await hass.async_block_till_done()
-    at = (dt_util.now() + timedelta(minutes=30)).strftime("%H:%M")
-    assert (await page.call(type="panelos/page/update", action="restart_at", entry_id=entry.entry_id, time=at))["success"]
-    await panel.call(type="panelos/alive", panel_id=PANEL)
-    assert panel.no_show()
-    # the minute's look at that time (Home Assistant passes it the time of the look)
-    hass.data["panelos"]["updates"]._tick(dt_util.utcnow() + timedelta(minutes=32))
+    data = hass.data["panelos"]["updates"].page_panel(entry.runtime_data)
+    assert data["report"]["restart"] == {"card": None, "at": None, "picked": None, "postponed": "off"}
+    assert history(hass) == [
+        "Download started from Home Assistant.",
+        "Ready on the panel, waiting for its restart.",
+        "Countdown on the panel: postponed. It restarts only from Home Assistant.",
+    ]
+    # weeks later a power cut: the panel goes straight on into the new version and reports it from there
+    await panel.report(**report(installed="0.2.0-dev.1", state="testing", target="0.2.0-dev.1",
+                                choice={"id": 2, "what": "unasked", "time": 1_800_000_100}))
+    await panel.report(**report(installed="0.2.0-dev.1", state="installed", target="0.2.0-dev.1",
+                                choice={"id": 2, "what": "unasked", "time": 1_800_000_100}))
     await hass.async_block_till_done()
-    show = await panel.show()
-    assert show["action"] == "restart" and show["when"] == "quiet"
+    assert history(hass)[-2:] == [
+        "The panel restarted on its own (power cut or other) and went straight on to PanelOS 0.2.0-dev.1.",
+        "Installed. The health check passed.",
+    ]
+
+    # a window: the countdown card in it; "later" waits for the next window; no quiet moment in one; a failure
+    hass.config_entries.async_update_entry(entry, options={"auto_update": {"mode": "window", "from": "01:00", "to": "03:00"}})
+    await hass.async_block_till_done()
+    rep = report(installed="0.2.0-dev.1", state="ready_to_restart", target="0.2.0-dev.2")
+    await panel.report(**rep)
+    await panel.report(**{**rep, "restart": {"postponed": "window"}, "choice": {"id": 1, "what": "later", "card": "countdown", "time": 1_800_000_200}})
+    await panel.report(**{**rep, "error": "No quiet moment came before the time window ended, so the panel did not restart; PanelOS 0.2.0-dev.2 stays ready for the next window."})
+    await panel.report(**{**rep, "state": "failed", "error": "PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1."})
+    await hass.async_block_till_done()
+    assert history(hass)[-4:] == [
+        "Ready on the panel, waiting for its restart.",
+        "Countdown on the panel in the 01:00\u201303:00 window: postponed to the next window.",
+        "No quiet moment in the 01:00\u201303:00 window; waiting for the next one.",
+        "Failed: PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1. Still running PanelOS 0.2.0-dev.1.",
+    ]
+    # the last 100 kept
+    updates = hass.data["panelos"]["updates"]
+    for i in range(120):
+        updates._log(entry.runtime_data, f"Entry {i}.")
+    assert len(history(hass)) == 100 and history(hass)[-1] == "Entry 119."
 
 
 async def test_rollback_cancel(hass, hass_ws_client, tmp_path):

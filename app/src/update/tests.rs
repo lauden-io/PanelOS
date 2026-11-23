@@ -24,6 +24,8 @@ struct Fake {
     /// Setting the boot command (to the open system) fails.
     fail_bcb_open: bool,
     locked: RefCell<BTreeSet<PathBuf>>,
+    /// The clock (seconds since the epoch).
+    clock: Cell<u64>,
 }
 
 impl System for Fake {
@@ -88,7 +90,7 @@ impl System for Fake {
         self.boot_id.clone()
     }
     fn now(&self) -> u64 {
-        1_800_000_000
+        self.clock.get()
     }
     fn free_bytes(&self, _path: &Path) -> Option<u64> {
         Some(self.free)
@@ -243,6 +245,7 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
         fail_recovery_writes: 0,
         fail_bcb_open: false,
         locked: RefCell::new(BTreeSet::new()),
+        clock: Cell::new(1_800_000_000),
     };
     Updater::new(fake, ha, paths(d), running.v.into(), leak())
 }
@@ -475,10 +478,14 @@ fn power_cuts_during_the_update() {
     let mut u = panel(&d, &v0, &v0.image(), ha);
     u.startup();
     stage(&mut u, "0.1.1");
-    // a power cut while waiting for the restart: the panel starts boot (BCB clear), still ready
+    // a power cut while waiting for the restart: the panel starts boot (BCB clear) and goes straight on into the new
+    // version with its one-shot test start (S00pending-update does it before the splash; the app for a start that got
+    // past it)
     let mut n = after_restart(u, &v0, "boot-2");
     assert_eq!(n.status.slot, Some(Slot::Boot));
-    assert_eq!(n.status.state, State::ReadyToRestart);
+    assert_eq!(n.sys.restarts, vec![true]);
+    assert_eq!(n.status.state, State::Restarting);
+    assert_eq!(note(&n).unwrap().phase, "unasked");
     assert_eq!(note(&n).unwrap().boot_id, "boot-2");
     // a power cut while writing: reported, nothing to retry automatically
     let mut w = note(&n).unwrap();
@@ -493,7 +500,7 @@ fn power_cuts_during_the_update() {
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut u = panel(&d2, &v0, &v0.image(), ha);
-    write_json(&u.paths.notes.join("trying.json"), &Note { version: "0.1.1".into(), from: "0.1.0".into(), id: v1.id(), phase: "writing".into(), boot_id: "boot-1".into(), time: 0, android_kept: false, bundles_later: false }).unwrap();
+    write_json(&u.paths.notes.join("trying.json"), &Note { version: "0.1.1".into(), from: "0.1.0".into(), id: v1.id(), phase: "writing".into(), boot_id: "boot-1".into(), time: 0, android_kept: false, bundles_later: false, plan: Plan::default(), choice: None }).unwrap();
     u.startup();
     assert_eq!(u.status.state, State::Failed);
     assert!(u.status.error.as_ref().unwrap().contains("app ended"));
@@ -735,7 +742,7 @@ fn with_the_stock_android_kept() {
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
     assert_eq!(u.sys.boot, android, "Android stays in boot");
     assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..], "written over the running version");
-    assert!(!u.sys.bcb, "the one-shot test start: a failure ends in Android");
+    assert!(u.sys.bcb, "the only PanelOS left: every start brings it up (S41testboot clears it when its check fails)");
     let n0 = note(&u).unwrap();
     assert!(n0.android_kept && !n0.bundles_later, "the changed bundle fitted beside");
     // written: the running version's set and the bundle from before the sets are gone (the new set took the
@@ -748,9 +755,10 @@ fn with_the_stock_android_kept() {
     assert!(!u.status.rollback_available);
     u.command(Command::Restart { now: true, within: None });
     u.tick(false);
-    assert_eq!(u.sys.restarts, vec![true], "the one-shot test start");
+    assert_eq!(u.sys.restarts, vec![false], "a plain restart: recovery is the default already");
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
+    assert_eq!(n.status.choice, None, "the update's own restart");
     n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
     assert_eq!(n.status.state, State::Testing, "the bundles are part of the check when they came with the update");
     n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
@@ -1060,7 +1068,7 @@ fn with_the_stock_android_kept_the_bundles_come_after_the_health_check() {
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
     assert_eq!(u.sys.boot, android);
     assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..]);
-    assert!(!u.sys.bcb);
+    assert!(u.sys.bcb);
     assert!(note(&u).unwrap().bundles_later);
     // nothing of the bundles fetched yet; the new set holds the manifest only; the old bundles are gone
     assert!(!u.fetch.requests.borrow().iter().any(|(f, _)| f.ends_with(".squashfs")), "{:?}", u.fetch.requests.borrow());
@@ -1070,15 +1078,15 @@ fn with_the_stock_android_kept_the_bundles_come_after_the_health_check() {
     assert!(u.paths.old_bundles.iter().all(|f| !f.exists()));
     assert!(!u.paths.staging("0.1.1").exists());
 
-    // written over the running version: no cancel (the next start would be the stock Android)
+    // written over the running version: no cancel (nothing to go back to)
     u.command(Command::Cancel);
     assert_eq!(u.status.state, State::ReadyToRestart);
     assert!(u.status.error.as_deref().unwrap_or_default().contains("cannot be cancelled"), "{:?}", u.status.error);
-    assert!(note(&u).is_some() && !u.sys.bcb);
+    assert!(note(&u).is_some() && u.sys.bcb);
     u.command(Command::Restart { now: true, within: None });
     assert_eq!(u.status.error, None);
     u.tick(false);
-    assert_eq!(u.sys.restarts, vec![true]);
+    assert_eq!(u.sys.restarts, vec![false]);
 
     // the new version starts without bundles (the system image's app): Wi-Fi, Home Assistant and the screen pass it
     let mut ha = FakeHa::default();
@@ -1194,4 +1202,233 @@ fn with_the_stock_android_kept_a_failed_write_says_android_comes_next() {
     assert_eq!(u.status.state, State::Failed);
     let err = u.status.error.clone().unwrap();
     assert!(err.contains("starts the stock Android") && err.contains("command-line tools"), "{err}");
+}
+
+// ---------------------------------------------------------------- the restart's card, its plan and the choices
+
+/// A panel with 0.1.1 written and waiting for its restart (A/B: 0.1.0 from recovery, copied to boot).
+fn ready(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
+    let d = temp(name);
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    (d, u, v0, v1)
+}
+
+#[test]
+fn restart_commands_with_a_card_or_a_time() {
+    assert_eq!(
+        command_of(&json!({"update": {"action": "restart", "when": "quiet", "card": "countdown", "within": 600}})),
+        Some(Command::Ask { card: Card::Countdown, within: Some(600) })
+    );
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "card": "ask"}})), Some(Command::Ask { card: Card::Ask, within: None }));
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "at": 1_800_003_600u64}})), Some(Command::RestartAt { at: 1_800_003_600 }));
+    // Home Assistant's Restart now wins over anything else in it
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "when": "now", "card": "ask"}})), Some(Command::Restart { now: true, within: None }));
+    // a card this panel does not know: the plain restart at a quiet moment
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "card": "fanfare"}})), Some(Command::Restart { now: false, within: None }));
+}
+
+#[test]
+fn off_the_countdown_card_restarts_by_itself_or_never_asks_again() {
+    let (_d, mut u, v0, v1) = ready("card-off");
+    let r = u.status.to_json();
+    assert_eq!((r["restart"]["card"].clone(), r["choice"].clone()), (Value::Null, Value::Null));
+    // "Off", after an install started in Home Assistant: the countdown card, no window
+    u.command(Command::Ask { card: Card::Countdown, within: None });
+    assert_eq!(u.card_wanted(), Some(Card::Countdown));
+    assert_eq!(u.status.to_json()["restart"]["card"], "countdown");
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty(), "the card restarts, not the quiet moment");
+    // no answer: the countdown ran out
+    u.command(Command::Answer(Answer::Timeout));
+    assert_eq!(u.sys.restarts, vec![true]);
+    assert_eq!(u.status.state, State::Restarting);
+    let c = u.status.choice.clone().unwrap();
+    assert_eq!((c.id, c.what.as_str(), c.card), (1, "timeout", Some(Card::Countdown)));
+    assert_eq!(note(&u).unwrap().choice.unwrap().what, "timeout");
+    // the new version reports it too (the report may not have reached Home Assistant before the restart)
+    let n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    assert_eq!(n.status.choice.as_ref().map(|c| (c.id, c.what.as_str())), Some((1, "timeout")));
+
+    // later: no card again, an app restart neither; only Home Assistant's Restart now restarts it
+    let (_d, mut u, _, _) = ready("card-off-later");
+    u.command(Command::Ask { card: Card::Countdown, within: None });
+    u.command(Command::Answer(Answer::Later));
+    assert_eq!(u.card_wanted(), None);
+    assert_eq!(u.status.to_json()["restart"]["postponed"], "off");
+    assert_eq!(u.status.choice.as_ref().unwrap().what, "later");
+    u.tick(true);
+    let mut u = after_restart(u, &v0, "boot-1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert_eq!(u.card_wanted(), None);
+    assert_eq!(u.status.to_json()["restart"]["postponed"], "off");
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty());
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true], "Home Assistant's Restart now: at once, no quiet moment");
+}
+
+#[test]
+fn in_a_time_window_the_countdown_card_or_the_next_window() {
+    let (_d, mut u, _, _) = ready("card-window");
+    u.command(Command::Ask { card: Card::Countdown, within: Some(3600) });
+    assert_eq!(u.card_wanted(), Some(Card::Countdown));
+    u.command(Command::Answer(Answer::Later));
+    assert_eq!(u.status.to_json()["restart"]["postponed"], "window");
+    assert_eq!(u.card_wanted(), None);
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty());
+    // the next window: the card again; the restart now chosen
+    u.command(Command::Ask { card: Card::Countdown, within: Some(3600) });
+    assert_eq!(u.status.to_json()["restart"]["postponed"], Value::Null);
+    assert_eq!(u.card_wanted(), Some(Card::Countdown));
+    u.command(Command::Answer(Answer::Now));
+    assert_eq!(u.sys.restarts, vec![true]);
+    let c = u.status.choice.clone().unwrap();
+    assert_eq!((c.id, c.what.as_str()), (2, "now"));
+
+    // the window ends before the card could show: no restart, the reason given; a card on the screen runs to its end
+    let (_d, mut u, _, _) = ready("card-window-end");
+    u.command(Command::Ask { card: Card::Countdown, within: Some(0) });
+    u.card_up = || true;
+    u.tick(false);
+    assert_eq!(u.card_wanted(), Some(Card::Countdown), "on the screen: it runs to its end");
+    u.card_up = || false;
+    u.tick(false);
+    assert_eq!(u.card_wanted(), None);
+    assert!(u.status.error.as_deref().unwrap_or_default().contains("No quiet moment"), "{:?}", u.status.error);
+    assert!(u.sys.restarts.is_empty());
+    // an answer that comes too late does nothing
+    u.command(Command::Answer(Answer::Timeout));
+    assert!(u.sys.restarts.is_empty());
+}
+
+#[test]
+fn at_a_time_i_pick_the_question_and_the_time_picked() {
+    let (_d, mut u, v0, _) = ready("card-ask");
+    u.command(Command::Ask { card: Card::Ask, within: None });
+    assert_eq!(u.card_wanted(), Some(Card::Ask));
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty(), "it waits for the answer");
+    // the question stays until answered, an app restart too
+    let mut u = after_restart(u, &v0, "boot-1");
+    assert_eq!(u.card_wanted(), Some(Card::Ask));
+    // (its normal button opens the picker on the panel: no answer of its own)
+    u.command(Command::Answer(Answer::Later));
+    assert_eq!(u.card_wanted(), Some(Card::Ask));
+    // a time picked on the panel: no card any more, the restart at the first quiet moment from then
+    let at = u.sys.now() + 3600;
+    u.command(Command::Answer(Answer::Set(at)));
+    assert_eq!(u.card_wanted(), None);
+    let r = u.status.to_json();
+    assert_eq!((r["restart"]["at"].as_u64(), r["restart"]["picked"].as_str()), (Some(at), Some("panel")));
+    assert_eq!((r["choice"]["what"].as_str(), r["choice"]["at"].as_u64(), r["choice"]["card"].as_str()), (Some("set"), Some(at), Some("ask")));
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty(), "not yet");
+    let mut u = after_restart(u, &v0, "boot-1");
+    assert_eq!(u.status.to_json()["restart"]["at"].as_u64(), Some(at), "kept across an app restart");
+    u.sys.clock.set(at + 60);
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty(), "at a quiet moment");
+    u.tick(true);
+    assert_eq!(u.sys.restarts, vec![true]);
+    assert_eq!(u.status.choice.as_ref().map(|c| c.what.as_str()), Some("time"));
+
+    // Home Assistant's pick replaces the panel's (the later pick wins)
+    let (_d, mut u, _, _) = ready("card-ask-ha");
+    u.command(Command::Ask { card: Card::Ask, within: None });
+    let at = u.sys.now() + 3600;
+    u.command(Command::Answer(Answer::Set(at)));
+    let ha_at = u.sys.now() + 7200;
+    u.command(Command::RestartAt { at: ha_at });
+    let r = u.status.to_json();
+    assert_eq!((r["restart"]["at"].as_u64(), r["restart"]["picked"].as_str()), (Some(ha_at), Some("ha")));
+    // and the restart now from the question
+    let (_d, mut u, _, _) = ready("card-ask-now");
+    u.command(Command::Ask { card: Card::Ask, within: None });
+    u.command(Command::Answer(Answer::Now));
+    assert_eq!(u.sys.restarts, vec![true]);
+    assert_eq!(u.status.choice.as_ref().map(|c| c.what.as_str()), Some("now"));
+}
+
+#[test]
+fn home_assistants_restart_now_comes_at_once_without_a_card() {
+    let (_d, mut u, _, _) = ready("card-ha-now");
+    u.command(Command::Ask { card: Card::Ask, within: None });
+    u.command(Command::Restart { now: true, within: None });
+    assert_eq!(u.card_wanted(), None);
+    u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true]);
+}
+
+#[test]
+fn a_start_the_update_did_not_ask_for_goes_straight_on() {
+    let (_d, mut u, v0, v1) = ready("unasked");
+    u.command(Command::Ask { card: Card::Countdown, within: None });
+    u.command(Command::Answer(Answer::Later));
+    // a power cut: boot (0.1.0) comes up, finds the update waiting and goes on with the one-shot start
+    let n = after_restart(u, &v0, "boot-2");
+    assert_eq!(n.sys.restarts, vec![true]);
+    assert_eq!(note(&n).unwrap().phase, "unasked");
+    // the new version's test start: the postponement gone, the start told for the history
+    let mut v = after_restart(n, &v1, "boot-3");
+    assert_eq!(v.status.state, State::Testing);
+    let c = v.status.choice.clone().unwrap();
+    assert_eq!((c.id, c.what.as_str()), (2, "unasked"));
+    assert_eq!(v.status.plan, None);
+    assert_eq!(v.status.to_json()["choice"]["what"], "unasked");
+    v.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(v.status.state, State::Installed);
+    assert!(v.sys.bcb && note(&v).is_none());
+
+    // S00pending-update went on before the splash (the note says so): the same; a failed test start is reported by
+    // the version in boot and does not go on again
+    let (_d, u, v0, v1) = ready("unasked-early");
+    let mut w = note(&u).unwrap();
+    w.phase = "unasked".into();
+    write_json(&u.paths.notes.join("trying.json"), &w).unwrap();
+    let v = after_restart(u, &v1, "boot-2");
+    assert_eq!(v.status.choice.as_ref().map(|c| (c.id, c.what.as_str())), Some((1, "unasked")));
+    let back = after_restart(v, &v0, "boot-3");
+    assert!(back.sys.restarts.is_empty());
+    assert_eq!(back.status.state, State::Failed);
+    assert!(back.status.error.as_deref().unwrap_or_default().contains("went back to 0.1.0"), "{:?}", back.status.error);
+}
+
+#[test]
+fn with_the_stock_android_kept_a_power_cut_while_ready_starts_the_new_version() {
+    let d = temp("android-cut");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert!(u.sys.bcb);
+    // the boot command says recovery: U-Boot starts the new version, as its test start
+    let mut n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    assert_eq!(n.status.choice.as_ref().map(|c| c.what.as_str()), Some("unasked"));
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    // the boot command not set after the write: a restart is the one-shot test start, as before
+    let d = temp("android-cut-nobcb");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.startup();
+    u.sys.fail_bcb_open = true;
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert!(!u.sys.bcb);
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true]);
 }

@@ -239,8 +239,39 @@ component CalDrum inherits Rectangle {
     }
 }
 
+// The edit form's day row (‹ › step a day), also the restart card's day: a 48 px raised row, the label at the left, the
+// day between two 44 px arrow cells at the right, in the look's letters and colours.
+export component DayRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <length> radius: 14px;
+    in property <color> ground;
+    in property <string> label-font;
+    in property <length> label-size: 15px;
+    in property <int> label-weight: 500;
+    in property <bool> caps;
+    in property <color> label-color;
+    in property <string> value-font;
+    in property <length> value-size: 15px;
+    in property <int> value-weight: 600;
+    in property <color> value-color;
+    in property <length> value-min: 96px;
+    in property <color> arrows;
+    callback step(int);
+    height: 48px; border-radius: root.radius; background: root.ground;
+    Text { x: 14px; y: 0; height: parent.height; text: root.label; font-family: root.label-font; font-size: root.label-size; font-weight: root.label-weight;
+        letter-spacing: root.caps ? 1.4px : 0px; color: root.label-color; vertical-alignment: center; }
+    HorizontalLayout { x: parent.width - 8px - self.width; width: self.preferred-width; height: parent.height; alignment: end;
+        Rectangle { width: 44px; Icon { text: "\u{F0141}"; font-size: 22px; color: root.arrows; }
+            TouchArea { clicked => { root.step(-1); } } }
+        Text { min-width: root.value-min; text: root.value; font-family: root.value-font; font-size: root.value-size; font-weight: root.value-weight; color: root.value-color;
+            horizontal-alignment: center; vertical-alignment: center; }
+        Rectangle { width: 44px; Icon { text: "\u{F0142}"; font-size: 22px; color: root.arrows; }
+            TouchArea { clicked => { root.step(1); } } } }
+}
+
 // The drum block under a time row: hours, minutes in 5-minute steps (12-hour: hours 1–12 and an AM / PM drum).
-component CalTimeDrums inherits Rectangle {
+export component CalTimeDrums inherits Rectangle {
     in property <int> minutes;             // the time shown, minutes from the day's midnight (may pass 24 h)
     in property <color> ink;
     in property <string> font;
@@ -316,16 +347,11 @@ component CalEditForm inherits VerticalLayout {
         TouchArea { clicked => { Act.act("cal.title", ""); } }
     }
     // the day: ‹ › step a day
-    Rectangle { height: 48px; border-radius: Math.min(14px, root.sk.radius); background: root.sk.raised;
-        Text { x: 14px; y: 0; height: parent.height; text: root.labels[0]; font-family: root.sk.label-font; font-size: root.sk.label-size; font-weight: root.sk.label-weight;
-            letter-spacing: root.sk.caps ? 1.4px : 0px; color: root.sk.label-color; vertical-alignment: center; }
-        HorizontalLayout { x: parent.width - 8px - self.width; width: self.preferred-width; height: parent.height; alignment: end;
-            Rectangle { width: 44px; Icon { text: "\u{F0141}"; font-size: 22px; color: root.sk.text; }
-                TouchArea { clicked => { Act.act("cal.edit-day", "-1"); } } }
-            Text { min-width: root.vfont == "Caveat" ? 112px : 96px; text: root.day; font-family: root.vfont; font-size: root.vsize; font-weight: root.vweight; color: root.pen;
-                horizontal-alignment: center; vertical-alignment: center; }
-            Rectangle { width: 44px; Icon { text: "\u{F0142}"; font-size: 22px; color: root.sk.text; }
-                TouchArea { clicked => { Act.act("cal.edit-day", "1"); } } } } }
+    DayRow { label: root.labels[0]; value: root.day; radius: Math.min(14px, root.sk.radius); ground: root.sk.raised;
+        label-font: root.sk.label-font; label-size: root.sk.label-size; label-weight: root.sk.label-weight; caps: root.sk.caps; label-color: root.sk.label-color;
+        value-font: root.vfont; value-size: root.vsize; value-weight: root.vweight; value-color: root.pen; value-min: root.vfont == "Caveat" ? 112px : 96px;
+        arrows: root.sk.text;
+        step(d) => { Act.act("cal.edit-day", d > 0 ? "1" : "-1"); } }
     // all day (it hides the times)
     Rectangle { height: 48px; border-radius: Math.min(14px, root.sk.radius); background: root.sk.raised;
         Text { x: 14px; y: 0; height: parent.height; text: root.labels[1]; font-family: root.sk.label-font; font-size: root.sk.label-size; font-weight: root.sk.label-weight;

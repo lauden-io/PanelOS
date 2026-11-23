@@ -16,10 +16,18 @@ more goes: kept are each panel's running and previous version, the version it is
 offered to it, and the newest package of each source.
 
 The panels fetch the parts with ``GET /api/panelos/update/<version>/<file>`` (their own login; Range requests resume).
-Each panel reports ``update`` in ``panelos/report`` (its slots, state, progress, error, the keys it trusts); the
-commands go on its subscription as ``{"update": {"action": "stage" | "restart" | "rollback" | "cancel", "version": …,
-"files_url": "/api/panelos/update/<version>/", "when": "now" | "quiet"}}`` (a restart in a time window also carries
-``within``: the seconds left of the window).
+Each panel reports ``update`` in ``panelos/report`` (its slots, state, progress, error, the keys it trusts, how the
+update that waits restarts and the latest choice on its card); the commands go on its subscription as
+``{"update": {"action": "stage" | "restart" | "rollback" | "cancel", "version": …, "files_url":
+"/api/panelos/update/<version>/", "when": "now" | "quiet"}}``. A restart may carry ``card`` ("countdown": the panel's
+15 s countdown card at a quiet moment, then the restart by itself; "ask": its question, whose "later" picks a day and a
+time), ``within`` (the seconds left of a time window) or ``at`` (a restart time picked here, seconds since the epoch).
+Home Assistant's Restart now is ``when: "now"``: at once, no card.
+
+Automatic updates per panel: off (an install started here restarts after the countdown card; its "later" leaves the
+restart to Restart now here), at a time picked (downloaded by itself, then the panel asks), in a time window
+(downloaded by itself, the countdown card at a quiet moment in the window; "later" waits for the next window). Each
+panel's update history keeps what was offered, installed, chosen on the panel, restarted and failed (the last 100).
 """
 
 from __future__ import annotations
@@ -79,6 +87,8 @@ REFUSED_KEPT = 10
 REQUEST_GRACE = 30.0
 # an automatic update that did not start is tried again after this long
 AUTO_RETRY = 6 * 3600
+# the entries of a panel's update history kept
+HISTORY_KEPT = 100
 _CHUNK = 1024 * 1024
 
 BUSY_STATES = frozenset({"downloading", "verifying", "writing", "restarting", "testing", "repairing"})
@@ -110,8 +120,10 @@ def auto_update_config(stored: Any) -> dict[str, str]:
     def hhmm(value: Any, default: str) -> str:
         return value if isinstance(value, str) and len(value) == 5 and value[2] == ":" else default
 
+    # "ask" (the restart asked for), an earlier choice, is the closest one now: the panel asks with its card
+    mode = "time" if s.get("mode") == "ask" else s.get("mode")
     return {
-        "mode": s["mode"] if s.get("mode") in AUTO_UPDATE_MODES else DEFAULT_AUTO_UPDATE["mode"],
+        "mode": mode if mode in AUTO_UPDATE_MODES else DEFAULT_AUTO_UPDATE["mode"],
         "from": hhmm(s.get("from"), DEFAULT_AUTO_UPDATE["from"]),
         "to": hhmm(s.get("to"), DEFAULT_AUTO_UPDATE["to"]),
     }
@@ -140,6 +152,12 @@ def next_time(now: datetime, hhmm: str) -> datetime:
     h, m = (int(x) for x in hhmm.split(":"))
     at = now.replace(hour=h, minute=m, second=0, microsecond=0)
     return at if at > now else at + timedelta(days=1)
+
+
+def local_when(at: datetime) -> str:
+    """A time in Home Assistant's time zone as the history writes it: "Wed 26 Nov, 03:00"."""
+    d = dt_util.as_local(at)
+    return f"{d:%a} {d.day} {d:%b}, {d:%H:%M}"
 
 
 def is_panel_user(hass: HomeAssistant, user: Any) -> bool:
@@ -815,8 +833,10 @@ class Updates:
                 pdata["failed"].remove(version)
             pdata.pop("restart_at", None)
             pdata.pop("sent", None)
+            pdata.pop("choice", None)
             self._save()
             self._send(panel, "stage", version)
+            self._log(panel, "Download started from Home Assistant." if manual else "Downloaded automatically.", version)
             self._requested[entry_id] = (version, time.monotonic())
             self.errors.pop(entry_id, None)
         finally:
@@ -824,6 +844,7 @@ class Updates:
             self._changed(panel)
 
     async def async_restart(self, panel: Panel, when: str = "now", within: int | None = None) -> None:
+        """Restart now (`when` "now": at once, without a quiet moment or a card on the panel)."""
         rep = panel.update
         if rep is None or rep["state"] != "ready_to_restart":
             raise HomeAssistantError(f"No update waits for its restart on {self._name(panel)}.")
@@ -831,6 +852,8 @@ class Updates:
         if within is not None:
             extra["within"] = within
         self._send(panel, "restart", rep.get("target"), **extra)
+        if when == "now":
+            self._log(panel, "Restarted from Home Assistant.", rep.get("target"))
 
     async def async_rollback(self, panel: Panel) -> None:
         rep = panel.update
@@ -839,7 +862,11 @@ class Updates:
         if self.progress(panel)[0]:
             raise HomeAssistantError(f"{self._name(panel)} is busy with an update.")
         other = "boot" if rep.get("slot") == "recovery" else "recovery"
-        self._send(panel, "rollback", (rep.get("slots") or {}).get(other))
+        back = (rep.get("slots") or {}).get(other)
+        self._send(panel, "rollback", back)
+        if back:
+            self._pdata(panel.entry.entry_id)["rollback"] = back
+            self._save()
 
     async def async_cancel(self, panel: Panel) -> None:
         rep = panel.update
@@ -856,22 +883,30 @@ class Updates:
         pdata.pop("manual", None)
         self._save()
         self._send(panel, "cancel", rep.get("target"))
+        self._log(panel, "Cancelled from Home Assistant.", rep.get("target"))
         self._dismiss(panel)
 
     async def async_set_restart_at(self, panel: Panel, hhmm: str | None) -> None:
-        """The time an update that waits for its restart restarts (None: not set)."""
+        """The time an update that waits for its restart restarts (the next `hhmm`; None: not set, the panel asks
+        again). The same value as a time picked on the panel: the later pick wins. The panel restarts by itself then,
+        at the first quiet moment."""
         rep = panel.update
+        if rep is None or rep["state"] != "ready_to_restart":
+            raise HomeAssistantError(f"No update waits for its restart on {self._name(panel)}.")
+        version = rep.get("target")
         pdata = self._pdata(panel.entry.entry_id)
         if hhmm is None:
             pdata.pop("restart_at", None)
+            self._send(panel, "restart", version, when="quiet", card="ask")
+            self._log(panel, "Restart time cleared in Home Assistant; the panel asks again.", version)
         else:
-            if rep is None or rep["state"] != "ready_to_restart":
-                raise HomeAssistantError(f"No update waits for its restart on {self._name(panel)}.")
-            pdata["restart_at"] = {"version": rep.get("target"), "at": next_time(dt_util.now(), hhmm).isoformat()}
-        pdata.pop("sent", None)
+            at = next_time(dt_util.now(), hhmm)
+            self._send(panel, "restart", version, when="quiet", at=int(at.timestamp()))
+            pdata["restart_at"] = {"version": version, "at": at.isoformat(), "by": "ha"}
+            self._log(panel, f"Restart time changed in Home Assistant to {local_when(at)}.", version)
+        pdata["sent"] = {"version": version, "key": "picked"}
         self._save()
         self._changed(panel)
-        self._timed_restart(panel, dt_util.now())
 
     # -- the panel's reports --------------------------------------------------------------------
 
@@ -904,6 +939,8 @@ class Updates:
                 pdata.pop("manual", None)
                 pdata.pop("restart_at", None)
                 self._save()
+                still = f" Still running PanelOS {new['installed']}." if new.get("installed") else ""
+                self._log(panel, f"Failed: {error.rstrip('.')}.{still}", new.get("target"))
                 runs = f" It runs PanelOS {new['installed']}." if new.get("installed") else ""
                 self._notify(
                     panel,
@@ -916,11 +953,24 @@ class Updates:
             if not (last.get("ok") and last.get("version") == new.get("installed")):
                 pdata["result"] = {"version": new.get("installed"), "ok": True, "error": None, "at": dt_util.utcnow().isoformat()}
                 self._dismiss(panel)
+                self._log_choice(panel, new)
+                self._log(panel, "Installed. The health check passed.", new.get("installed"))
             for key in ("manual", "restart_at", "sent"):
                 pdata.pop(key, None)
             self._save()
         elif state == "ready_to_restart" and (was != "ready_to_restart" or (old or {}).get("target") != new.get("target")):
+            self._log(panel, "Ready on the panel, waiting for its restart.", new.get("target"), once=True)
             self._ready(panel)
+        # the update history: the choices on the panel's card (and what it did by itself)
+        self._log_choice(panel, new)
+        error = new.get("error") or ""
+        if state == "ready_to_restart" and error.startswith("No quiet moment") and error != ((old or {}).get("error") or ""):
+            mode = self._mode(panel)
+            self._log(panel, f"No quiet moment in the {mode['from']}–{mode['to']} window; waiting for the next one.", new.get("target"), once=True)
+        back = pdata.get("rollback")
+        if back and new.get("installed") == back and (old or {}).get("installed") != back:
+            pdata.pop("rollback", None)
+            self._log(panel, f"Rolled back to PanelOS {back}.", back)
         if old is None or old.get("keys") != new.get("keys"):
             if new.get("keys"):
                 self.hass.async_create_task(self._async_reverify(), eager_start=False)
@@ -941,33 +991,91 @@ class Updates:
         return auto_update_config({**panel.entry.data, **panel.entry.options}.get(CONF_AUTO_UPDATE))
 
     @callback
+    def _log(self, panel: Panel, text: str, version: str | None = None, once: bool = False) -> None:
+        """An entry of the panel's update history (the last HISTORY_KEPT kept). `once`: not again while it is among the
+        last few entries (a state the panel reports again after Home Assistant's restart)."""
+        history = self._pdata(panel.entry.entry_id).setdefault("history", [])
+        if once and any(e.get("text") == text and e.get("version") == version for e in history[-5:]):
+            return
+        history.append({"at": dt_util.utcnow().isoformat(), "version": version, "text": text})
+        del history[:-HISTORY_KEPT]
+        self._save()
+        self._changed(panel)
+
+    @callback
+    def _log_choice(self, panel: Panel, rep: dict[str, Any]) -> None:
+        """The latest choice on the panel's card into the history, once (numbered per update; the new version reports
+        the last one again after its restart). A time picked on the panel is the update's restart time from then on."""
+        choice = rep.get("choice")
+        version = rep.get("target") or rep.get("installed")
+        if not choice or not version:
+            return
+        pdata = self._pdata(panel.entry.entry_id)
+        key = {"version": version, "id": choice["id"]}
+        if pdata.get("choice") == key:
+            return
+        pdata["choice"] = key
+        what, card, at = choice["what"], choice.get("card"), choice.get("at")
+        if what == "set" and at:
+            pdata["restart_at"] = {"version": version, "at": dt_util.utc_from_timestamp(at).isoformat(), "by": "panel"}
+        mode = self._mode(panel)
+        in_window = str((pdata.get("sent") or {}).get("key", "")).startswith("window:") or (rep.get("restart") or {}).get("postponed") == "window"
+        head = f"Countdown on the panel in the {mode['from']}–{mode['to']} window" if in_window else "Countdown on the panel"
+        text = None
+        if what == "unasked":
+            text = f"The panel restarted on its own (power cut or other) and went straight on to PanelOS {version}."
+        elif what == "time":
+            text = "Restarted at the time picked."
+        elif card == "ask":
+            if what == "now":
+                text = "Asked on the panel: restart now chosen."
+            elif what == "set" and at:
+                text = f"Asked on the panel: restart set for {local_when(dt_util.utc_from_timestamp(at))}."
+        elif what == "now":
+            text = f"{head}: restart now chosen."
+        elif what == "timeout":
+            text = f"{head}: no answer, restarted."
+        elif what == "later":
+            text = f"{head}: postponed to the next window." if in_window else f"{head}: postponed. It restarts only from Home Assistant."
+        if text:
+            self._log(panel, text, version)
+        else:
+            self._save()
+
+    @callback
     def _ready(self, panel: Panel) -> None:
-        """An update waits for its restart: restarted, scheduled or asked for, as the panel's setting says."""
+        """An update waits for its restart, as the panel's setting says: Off (an install started here): the panel's
+        countdown card; at a time picked: the time picked here, else the panel asks with its card; in a time window: the
+        countdown card in the window (_timed_restart). Nothing when the panel has its plan already (a reconnect)."""
         rep = panel.update or {}
         version = rep.get("target")
+        if not version:
+            return
+        plan = rep.get("restart") or {}
+        if plan.get("card") or plan.get("at") or plan.get("postponed"):
+            return
         pdata = self._pdata(panel.entry.entry_id)
         mode = self._mode(panel)["mode"]
         if mode == "off":
-            if version and pdata.get("manual") == version:
-                self._restart_once(panel, version, "manual", "quiet")
+            if pdata.get("manual") == version:
+                self._restart_once(panel, version, "manual", "quiet", card="countdown")
             return
         if mode == "window":
             self._timed_restart(panel, dt_util.now())
             return
-        how = (
-            "Pick its restart time on the PanelOS page, or restart it now there"
-            if mode == "time"
-            else "Restart it with Restart now on the PanelOS page, or with Install on its update entity"
-        )
-        self._notify(
-            panel,
-            f"PanelOS {version or 'update'} is ready on {self._name(panel)}",
-            f"The update installs when the panel restarts. {how}: [Open PanelOS]({self._page_link(panel)})",
-        )
+        picked = pdata.get("restart_at") or {}
+        at = dt_util.parse_datetime(picked.get("at") or "") if picked.get("version") == version and picked.get("by") == "ha" else None
+        if at is not None and at > dt_util.utcnow():
+            self._restart_once(panel, version, f"at:{picked['at']}", "quiet", at=int(at.timestamp()))
+        else:
+            self._restart_once(panel, version, "ask", "quiet", card="ask")
 
     @callback
-    def _restart_once(self, panel: Panel, version: str, key: str, when: str, within: int | None = None) -> None:
-        """Sends the restart for this version and reason once (a reason: manual, a window's start, a picked time)."""
+    def _restart_once(
+        self, panel: Panel, version: str, key: str, when: str, within: int | None = None, card: str | None = None, at: int | None = None
+    ) -> None:
+        """Sends the restart for this version and reason once (a reason: manual, a window's start, the question, a picked
+        time), with the panel's card or the time."""
         pdata = self._pdata(panel.entry.entry_id)
         sent = {"version": version, "key": key}
         if pdata.get("sent") == sent or not panel.connected:
@@ -975,6 +1083,10 @@ class Updates:
         extra: dict[str, Any] = {"when": when}
         if within is not None:
             extra["within"] = within
+        if card is not None:
+            extra["card"] = card
+        if at is not None:
+            extra["at"] = at
         try:
             self._send(panel, "restart", version, **extra)
         except HomeAssistantError:
@@ -989,16 +1101,14 @@ class Updates:
             return
         version = rep["target"]
         mode = self._mode(panel)
-        pdata = self._pdata(panel.entry.entry_id)
+        # in a time window: the panel's countdown card at a quiet moment in it, once per window (a "later" there waits for
+        # the next one); a picked time is the panel's own (it restarts by itself then)
         if mode["mode"] == "window":
             window = window_now(now, mode["from"], mode["to"])
             if window is not None:
-                self._restart_once(panel, version, f"window:{window[0].isoformat()}", "quiet", int((window[1] - now).total_seconds()))
-        elif mode["mode"] == "time":
-            picked = pdata.get("restart_at") or {}
-            at = dt_util.parse_datetime(picked.get("at") or "") if picked.get("version") == version else None
-            if at is not None and at <= now:
-                self._restart_once(panel, version, f"time:{picked['at']}", "quiet")
+                self._restart_once(
+                    panel, version, f"window:{window[0].isoformat()}", "quiet", int((window[1] - now).total_seconds()), card="countdown"
+                )
 
     @callback
     def _auto(self, panel: Panel) -> None:
@@ -1154,6 +1264,8 @@ class Updates:
             "restart_at": pdata.get("restart_at"),
             "error": self.errors.get(entry_id),
             "auto": self._mode(panel),
+            # the update history, oldest first
+            "history": list(pdata.get("history") or []),
         }
 
     def release_notes_of(self, candidate: dict[str, Any]) -> str:

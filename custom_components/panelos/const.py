@@ -115,11 +115,12 @@ CONF_WAKE_DISTANCE = "wake_distance"
 WAKE_DISTANCES = ("near", "medium", "far")
 DEFAULT_WAKE_DISTANCE = "medium"
 
-# Updates of the panel's system from Home Assistant (updates.py), per panel: off (by hand only), or the update
-# downloaded by itself and then the restart asked for (a notification and the PanelOS page), at a time picked for each
-# update, or by itself within a time window (from - to). The panel itself waits for a quiet moment to restart.
+# Updates of the panel's system from Home Assistant (updates.py), per panel: off (by hand only: after an install the
+# panel restarts after its 15 s countdown card), or the update downloaded by itself and then restarted at a time picked
+# on the panel (it asks with its card) or on the PanelOS page, or within a time window (from - to, after the countdown
+# card). The panel itself waits for a quiet moment to restart. ("ask", an earlier choice, counts as "time".)
 CONF_AUTO_UPDATE = "auto_update"
-AUTO_UPDATE_MODES = ("off", "ask", "time", "window")
+AUTO_UPDATE_MODES = ("off", "time", "window")
 DEFAULT_AUTO_UPDATE = {"mode": "off", "from": "02:00", "to": "05:00"}
 
 # Do not disturb: off, on, or on a schedule; what still comes through

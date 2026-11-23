@@ -497,3 +497,170 @@ fn a_settings_change_during_a_ring_keeps_the_last_temporary_page_on_screen() {
     assert_eq!(ui.get_page(), 1);
     assert_eq!(kinds(&ui), ["home", "music"]);
 }
+
+// ---------------------------------------------------------------- the restart card (an update waits for its restart)
+
+/// The card's ground (#1e1e22 at 97 % over the dimmed screen).
+fn card_ground(p: &Rgb8Pixel) -> bool {
+    (24..=42).contains(&p.r) && (24..=42).contains(&p.g) && p.b >= p.r && p.b <= p.r + 8
+}
+
+/// The card's first and last row (at x 60: inside it, left of every text and button).
+fn card_rows(buffer: &[Rgb8Pixel]) -> (usize, usize) {
+    let rows: Vec<usize> = (0..480).filter(|&y| card_ground(&buffer[y * 480 + 60])).collect();
+    (*rows.first().expect("no card"), *rows.last().unwrap())
+}
+
+/// Pixels of the title's white (and the icon's) between two rows, and the leftmost and rightmost column they reach.
+fn white_span(buffer: &[Rgb8Pixel], y0: usize, y1: usize) -> Option<(usize, usize)> {
+    let xs: Vec<usize> = (y0..y1).flat_map(|y| (0..480).map(move |x| (x, y))).filter(|&(x, y)| {
+        let p = buffer[y * 480 + x];
+        p.r > 225 && p.g > 225 && p.b > 225
+    }).map(|(x, _)| x).collect();
+    Some((*xs.iter().min()?, *xs.iter().max()?))
+}
+
+fn tap(ui: &AppWindow, x: f32, y: f32) {
+    down(ui, x, y);
+    run(60);
+    up(ui, x, y);
+    run(60);
+}
+
+#[test]
+fn the_restart_card_as_designed_and_answered() {
+    let (ui, window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    // the card's buttons and countdown reach the app as in main.rs
+    let weak = ui.as_weak();
+    ui.global::<crate::Act>().on_act(move |what, value| {
+        if let Some(ui) = weak.upgrade() {
+            if what.starts_with("restart.") {
+                crate::restart_card::act(&ui, what.as_str(), value.as_str());
+            }
+        }
+    });
+    run(50);
+    // every text set as the card shows it: the lock card's box (400 wide at x 40), centred at y 263 under the status bar,
+    // 307 px with a two-line title and 277 with one (as the design's frames measure); every title line inside its box
+    let titles = crate::texts::list("restart.title");
+    for (i, t) in titles.iter().enumerate() {
+        let title = t.replace("{new}", "0.10.12").replace("{old}", "0.10.11");
+        ui.set_restart_title(title.as_str().into());
+        ui.set_restart_now(crate::texts::nth("restart.now", i).into());
+        ui.set_restart_later(crate::texts::nth("restart.later", i).into());
+        ui.set_restart_fact("PanelOS 0.10.12 is ready.".into());
+        ui.set_restart_countdown(false);
+        ui.set_restart_step(0);
+        ui.set_restart_on(true);
+        run(1100);
+        let f = frame(&window);
+        keep(&f, &format!("restart-{:02}", i + 1));
+        let (top, bottom) = card_rows(&f);
+        let h = bottom + 1 - top;
+        let lines = title.lines().count();
+        let want = if lines == 2 { 307 } else { 277 };
+        assert!(h.abs_diff(want) <= 3, "set {}: the card is {h} px high, not {want}", i + 1);
+        assert!(((top + bottom + 1) as f32 / 2.0 - 263.0).abs() <= 1.5, "set {}: centred at {}", i + 1, (top + bottom + 1) / 2);
+        assert!(card_ground(&f[(top + 30) * 480 + 41]) && !card_ground(&f[(top + 30) * 480 + 38]), "set {}: not at x 40", i + 1);
+        assert!(card_ground(&f[(top + 30) * 480 + 438]) && !card_ground(&f[(top + 30) * 480 + 442]), "set {}: not 400 wide", i + 1);
+        // the title's lines (from 130 px into the card, two lines of 22 px): inside the box x 48 … 432, about centred
+        let (l, r) = white_span(&f, top + 130, top + 130 + 30 * lines).expect("no title");
+        assert!(l >= 48 && r <= 432, "set {}: the title reaches {l} … {r}", i + 1);
+        assert!(((l + r) as f32 / 2.0 - 240.0).abs() <= 3.0, "set {}: the title's centre at {}", i + 1, (l + r) / 2);
+        ui.set_restart_on(false);
+        run(300);
+    }
+
+    // the countdown card: its line (Signal at 65 %) 8 px over the card's bottom, shrinking from the right
+    ui.set_restart_title("Mind if I take\na quick power nap?".into());
+    ui.set_restart_now("Nap away".into());
+    ui.set_restart_later("Stay awake".into());
+    ui.set_restart_countdown(true);
+    ui.set_restart_on(true);
+    run(1100);
+    let f = frame(&window);
+    keep(&f, "restart-countdown");
+    let (top, bottom) = card_rows(&f);
+    let signal = |p: &Rgb8Pixel| p.r > 150 && p.g < 90 && p.b < 70;
+    let line_y = bottom - 9;
+    let line: Vec<usize> = (40..440).filter(|&x| signal(&f[line_y * 480 + x])).collect();
+    assert!(!line.is_empty(), "no countdown line at y {line_y}");
+    assert!(line[0] <= 67 && line[0] >= 65, "the line starts at {}", line[0]);
+    // about 14 of 15 s left after the 1.1 s run: 348 px × 0.93
+    let len = line.last().unwrap() - line[0];
+    assert!((300..=340).contains(&len), "the line is {len} px long");
+    let _ = top;
+    ui.set_restart_on(false);
+    run(300);
+
+    // the picker: the same card grows to 338 px (the day row and the drums; 337 in the design's frame)
+    ui.set_restart_countdown(false);
+    ui.set_restart_day("Tomorrow".into());
+    ui.set_restart_minutes(180);
+    ui.set_restart_on(true);
+    run(1100);
+    ui.set_restart_step(1);
+    run(400);
+    let f = frame(&window);
+    keep(&f, "restart-picker");
+    let (top, bottom) = card_rows(&f);
+    assert!((bottom + 1 - top).abs_diff(338) <= 3, "the picker card is {} px high", bottom + 1 - top);
+    ui.set_restart_on(false);
+    ui.set_restart_step(0);
+    run(300);
+
+    // answered on the panel, as a finger does it: the question opens when the panel is in use (no ring, no window
+    // over it); "later" turns it into the picker; Set hands the picked time to the updater
+    crate::update::take_commands_for_test();
+    let want = crate::update::CardWant { card: crate::update::Card::Ask, version: Some("0.1.2".into()), running: "0.1.1".into() };
+    // not over a notification window
+    ui.set_pop_on(true);
+    crate::update::set_card_for_test(Some(want.clone()));
+    crate::restart_card::tick(&ui);
+    assert!(!ui.get_restart_on(), "over a notification window");
+    ui.set_pop_on(false);
+    crate::restart_card::tick(&ui);
+    assert!(ui.get_restart_on());
+    assert_eq!(ui.get_restart_fact().as_str(), "PanelOS 0.1.2 is ready.");
+    run(1100);
+    let f = frame(&window);
+    keep(&f, "restart-ask");
+    let (_top, bottom) = card_rows(&f);
+    let row_y = (bottom - 24 - 24) as f32;
+    tap(&ui, 100.0, row_y);
+    assert!(crate::update::take_commands_for_test().is_empty(), "the question's later is the picker, no answer");
+    assert_eq!(ui.get_restart_step(), 1);
+    run(400);
+    let f = frame(&window);
+    keep(&f, "restart-ask-picker");
+    let (top, bottom) = card_rows(&f);
+    // a day on with the right arrow of the day row (70 px into the card, 48 high; its last 44 px before an 8 px edge)
+    let day_before = ui.get_restart_day().to_string();
+    tap(&ui, 386.0, (top + 70 + 24) as f32);
+    assert_ne!(ui.get_restart_day().to_string(), day_before);
+    tap(&ui, 380.0, (bottom - 24 - 24) as f32);
+    let commands = crate::update::take_commands_for_test();
+    assert!(matches!(commands.as_slice(), [crate::update::Command::Answer(crate::update::Answer::Set(_))]), "{commands:?}");
+    assert!(!ui.get_restart_on(), "the card closes");
+    // the updater took it: the card is not wanted any more
+    crate::update::set_card_for_test(None);
+    run(300);
+    crate::restart_card::tick(&ui);
+    assert!(!ui.get_restart_on());
+
+    // the accent button: the restart now, the screen fades to black after the card's close
+    crate::update::set_card_for_test(Some(want));
+    crate::restart_card::tick(&ui);
+    run(1100);
+    let (_top, bottom) = card_rows(&frame(&window));
+    tap(&ui, 380.0, (bottom - 24 - 24) as f32);
+    let commands = crate::update::take_commands_for_test();
+    assert!(matches!(commands.as_slice(), [crate::update::Command::Answer(crate::update::Answer::Now)]), "{commands:?}");
+    run(500);
+    assert!(ui.get_restart_fade());
+    let f = frame(&window);
+    keep(&f, "restart-black");
+    assert!(f.iter().all(|p| p.r < 8 && p.g < 8 && p.b < 8), "not black");
+    crate::update::set_card_for_test(None);
+}

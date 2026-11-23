@@ -910,6 +910,11 @@ export component TextButton inherits Rectangle {
     in property <color> tint: Theme.text;
     in property <bool> danger: false;
     in property <bool> primary: false;
+    // an optional glyph before the label (20 px, 8 px before it; on the primary its icon is Signal, 28.7)
+    in property <string> icon;
+    in property <color> icon-color: #FF4A1C;
+    // the label's width with the glyph (a row that shares its room by the labels)
+    out property <length> content-width: lbl.preferred-width + (root.icon != "" ? 28px : 0px);
     callback clicked;
     // the look's colours (spec 32.0 tokens); the defaults are the plain look's
     in property <color> tk-raised: Theme.surface-raised;
@@ -929,13 +934,20 @@ export component TextButton inherits Rectangle {
         x: root.width * (1 - root.sq) / 2; y: root.height * (1 - root.sq) / 2; width: root.width * root.sq; height: root.height * root.sq;
         border-radius: root.tk-radius >= 0px ? root.tk-radius : self.height / 2;
         background: root.primary ? (touch.pressed ? root.tk-text.with-alpha(0.8) : root.tk-text) : (touch.pressed ? root.tk-pressed : root.tk-raised);
-        Text {
+        // with a glyph the two are centred together
+        if root.icon != "": Icon {
+            x: (parent.width - root.content-width) / 2; width: 20px; height: parent.height;
+            text: root.icon; font-size: 20px; color: root.icon-color;
+        }
+        lbl := Text {
+            x: root.icon != "" ? (parent.width - root.content-width) / 2 + 28px : 0px;
+            width: root.icon != "" ? self.preferred-width : parent.width;
             text: root.tk-caps ? root.text.to-uppercase() : root.text;
             font-family: root.tk-font;
             font-size: root.tk-font-size;
             font-weight: root.tk-font-weight;
             color: root.primary ? root.tk-on-text : root.danger ? (Theme.dark ? #FF6A4D : #C7361B) : root.tint;
-            horizontal-alignment: center;
+            horizontal-alignment: root.icon != "" ? left : center;
             vertical-alignment: center;
         }
     }

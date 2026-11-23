@@ -371,6 +371,46 @@ def clean_report(value: dict) -> dict:
         "free_bytes": int(free) if isinstance(free, (int, float)) and not isinstance(free, bool) and free >= 0 else None,
         # the public keys the panel trusts (optional): a package built by its user is checked against them
         "keys": keys[:_KEYS_MAX],
+        # how the update that waits restarts, and the latest choice on the panel (optional, PanelOS 0.1.0 and later)
+        "restart": _restart(value.get("restart")),
+        "choice": _choice(value.get("choice")),
+    }
+
+
+CARDS = ("countdown", "ask")
+CHOICES = ("now", "later", "timeout", "set", "time", "unasked")
+
+
+def _epoch(value: object) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 2**40 else None
+
+
+def _restart(value: object) -> dict | None:
+    """The panel's plan for the restart: its card, a picked time (seconds since the epoch, and where it was picked), a
+    postponement ("off": only Home Assistant restarts it; "window": the next window)."""
+    if not isinstance(value, dict):
+        return None
+    return {
+        "card": value.get("card") if value.get("card") in CARDS else None,
+        "at": _epoch(value.get("at")),
+        "picked": value.get("picked") if value.get("picked") in ("panel", "ha") else None,
+        "postponed": value.get("postponed") if value.get("postponed") in ("off", "window") else None,
+    }
+
+
+def _choice(value: object) -> dict | None:
+    """The latest choice on the panel (numbered per update), for the update history."""
+    if not isinstance(value, dict) or value.get("what") not in CHOICES:
+        return None
+    number = value.get("id")
+    if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+        return None
+    return {
+        "id": number,
+        "what": value["what"],
+        "card": value.get("card") if value.get("card") in CARDS else None,
+        "at": _epoch(value.get("at")),
+        "time": _epoch(value.get("time")),
     }
 
 
