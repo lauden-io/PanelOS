@@ -267,7 +267,8 @@ impl Slots {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Stage { version: String, files_url: String },
-    Restart { now: bool },
+    /// `within`: seconds left of the time window it came in (a quiet moment only until then).
+    Restart { now: bool, within: Option<u64> },
     Rollback,
     Cancel,
 }
@@ -298,7 +299,7 @@ pub fn command_of(event: &Value) -> Option<Command> {
             };
             Some(Command::Stage { version, files_url })
         }
-        "restart" => Some(Command::Restart { now: u["when"] == "now" }),
+        "restart" => Some(Command::Restart { now: u["when"] == "now", within: u["within"].as_u64() }),
         "rollback" => Some(Command::Rollback),
         "cancel" => Some(Command::Cancel),
         _ => None,
@@ -362,6 +363,17 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hex(&h.finalize()))
 }
 
+/// A restart Home Assistant asked for: at once, or at a quiet moment (with `until`, only a quiet moment before it:
+/// the end of the time window it came in).
+#[derive(Clone, Copy, Debug)]
+struct RestartAsked {
+    now: bool,
+    until: Option<Instant>,
+}
+
+/// The longest `within` taken (a time window is shorter than a day).
+const WITHIN_MOST: u64 = 24 * 3600;
+
 pub struct Updater<S: System, F: Fetch> {
     pub sys: S,
     fetch: F,
@@ -371,8 +383,8 @@ pub struct Updater<S: System, F: Fetch> {
     pub status: Status,
     /// Set by a `cancel` from Home Assistant while a download runs.
     cancel: &'static AtomicBool,
-    /// A restart asked for: at once (true) or at a quiet moment.
-    restart_asked: Option<bool>,
+    /// A restart asked for.
+    restart_asked: Option<RestartAsked>,
     /// The test boot's note while its health check runs.
     testing: Option<Note>,
     health_seen: HealthSeen,
@@ -499,12 +511,17 @@ impl<S: System, F: Fetch> Updater<S, F> {
     }
 
     fn fail_now(&mut self, version: &str, error: String) {
+        self.fail_with("Update failed", version, error);
+    }
+
+    /// State `failed` with the reason (kept across restarts until the next stage or cancel) and a notice on the screen.
+    fn fail_with(&mut self, title: &str, version: &str, error: String) {
         eprintln!("nspanel-app: update to {version}: {error}");
         let last = Last { result: "failed".into(), version: version.into(), from: self.running.clone(), error: Some(error.clone()), time: self.sys.now() };
         let _ = write_json(&self.paths.notes.join("last.json"), &last);
         self.status.target = Some(version.into());
         self.status.error = Some(error.clone());
-        self.notice = Some(("Update failed".into(), error));
+        self.notice = Some((title.into(), error));
         self.set_state(State::Failed, None);
     }
 
@@ -676,9 +693,14 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     Err(Stop::Error(e)) => self.fail_now(&version, e),
                 }
             }
-            Command::Restart { now } => {
+            Command::Restart { now, within } => {
                 if self.status.state == State::ReadyToRestart {
-                    self.restart_asked = Some(now || self.restart_asked == Some(true));
+                    let now = now || self.restart_asked.is_some_and(|a| a.now);
+                    // in a time window: a quiet moment only until the window ends
+                    let until = within.map(|s| Instant::now() + Duration::from_secs(s.min(WITHIN_MOST)));
+                    self.restart_asked = Some(RestartAsked { now, until });
+                    // (a window missed before is done with)
+                    self.status.error = None;
                 } else {
                     eprintln!("nspanel-app: update: restart asked while {}", self.status.state.name());
                 }
@@ -690,6 +712,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     self.forget_note();
                     self.restart_asked = None;
                     self.status.target = None;
+                    self.status.error = None;
                     self.set_state(State::Idle, None);
                 }
                 State::Failed | State::Installed | State::Idle => {
@@ -713,6 +736,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             return;
         }
         let back = self.status.slots.as_ref().and_then(|s| s.1.clone()).unwrap_or_default();
+        let was_open = self.sys.bcb_open();
         if let Err(e) = self.sys.set_bcb_open(false).and_then(|_| match self.sys.bcb_open()? {
             false => Ok(()),
             true => Err("the boot command did not clear".into()),
@@ -725,7 +749,15 @@ impl<S: System, F: Fetch> Updater<S, F> {
         let _ = std::fs::remove_file(self.paths.notes.join("last.json"));
         self.set_state(State::Restarting, None);
         if let Err(e) = self.sys.restart(false) {
-            self.status.error = Some(format!("The restart failed: {e}"));
+            // no restart: the boot command goes back as it was, so the panel stays on the version it runs
+            let stays = matches!(was_open, Ok(true))
+                && self.sys.set_bcb_open(true).and_then(|_| self.sys.bcb_open()).is_ok_and(|open| open);
+            let then = if stays {
+                format!("It still runs {}; Roll back tries again.", self.running)
+            } else {
+                format!("It starts {back} at its next restart.")
+            };
+            self.fail_with("Roll back failed", &back, format!("Going back to {back} failed: the panel could not restart ({e}). {then}"));
         }
     }
 
@@ -734,11 +766,25 @@ impl<S: System, F: Fetch> Updater<S, F> {
         if self.status.state != State::ReadyToRestart {
             return;
         }
-        let Some(now) = self.restart_asked else { return };
-        if !(now || quiet) {
-            return;
+        let Some(asked) = self.restart_asked else { return };
+        if !asked.now {
+            if asked.until.is_some_and(|t| Instant::now() >= t) {
+                // the time window ended without a quiet moment: no restart; Home Assistant asks again in the next one
+                self.restart_asked = None;
+                let version = self.status.target.clone().unwrap_or_default();
+                eprintln!("nspanel-app: update: no quiet moment in the restart's time window; PanelOS {version} stays ready");
+                self.status.error = Some(format!(
+                    "No quiet moment came before the time window ended, so the panel did not restart; PanelOS {version} stays ready for the next window."
+                ));
+                self.set_state(State::ReadyToRestart, None);
+                return;
+            }
+            if !quiet {
+                return;
+            }
         }
         self.restart_asked = None;
+        self.status.error = None;
         let Some(mut note) = read_json::<Note>(&self.paths.notes.join("trying.json")) else {
             self.fail_now(&self.status.target.clone().unwrap_or_default(), "The update's note is gone; install it again.".into());
             return;
@@ -785,7 +831,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
     fn manifest(&self, base: &str, version: &str) -> Result<(Manifest, Vec<u8>, Vec<u8>, String), String> {
         let bytes = self.fetch_small(base, "manifest.json").map_err(|e| format!("Fetching the package from Home Assistant failed: {e}"))?;
         let sig = self.fetch_small(base, "manifest.sig").map_err(|e| format!("Fetching the package's signature failed: {e}"))?;
-        let key = update_pkg::verify(&bytes, &sig, &self.keys)?.name.clone();
+        let key = update_pkg::verify(&bytes, &sig, &self.keys).map(|k| format!("'{}' key ({})", k.name, k.id()))?;
         let m = update_pkg::parse(&bytes)?;
         if m.version != version {
             return Err(format!("Home Assistant offered {version}, but the package is {}.", m.version));
@@ -820,7 +866,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         eprintln!("nspanel-app: update: staging PanelOS {version} from {base}");
         self.set_state(State::Downloading, Some(0));
         let (m, bytes, sig, key) = self.manifest(base, version)?;
-        eprintln!("nspanel-app: update: {version} signed by the '{key}' key");
+        eprintln!("nspanel-app: update: {version} signed by the {key}");
         let slots = self.slots();
         let Some(running) = slots.running else {
             return Err(Stop::Error("This panel cannot tell which partition it runs from (its system was not built with the update support), so it cannot update itself.".into()));
@@ -857,6 +903,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             fetch.push((p.clone(), have));
         }
         let to_fetch: u64 = fetch.iter().map(|(p, have)| p.size - have).sum();
+        eprintln!("nspanel-app: update: PanelOS {version}: {} in the package, {} to fetch", mb(m.total()), mb(to_fetch));
         let free = self.free_bytes().unwrap_or(0);
         if to_fetch + MARGIN > free {
             let mut why = format!("Not enough space on the panel for PanelOS {version}: it needs {} more, {} is free.", mb(to_fetch + MARGIN), mb(free));

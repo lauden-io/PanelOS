@@ -17,6 +17,8 @@ struct Fake {
     boot_id: String,
     free: u64,
     restarts: Vec<bool>,
+    /// The restart command does not start.
+    fail_restart: bool,
     /// Writes to recovery that fail (counted down).
     fail_recovery_writes: u32,
     locked: RefCell<BTreeSet<PathBuf>>,
@@ -68,6 +70,9 @@ impl System for Fake {
         Ok(())
     }
     fn restart(&mut self, one_shot_recovery: bool) -> Result<(), String> {
+        if self.fail_restart {
+            return Err("setsid: not found".into());
+        }
         self.restarts.push(one_shot_recovery);
         Ok(())
     }
@@ -228,6 +233,7 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
         boot_id: "boot-1".into(),
         free: 1 << 30,
         restarts: vec![],
+        fail_restart: false,
         fail_recovery_writes: 0,
         locked: RefCell::new(BTreeSet::new()),
     };
@@ -294,7 +300,7 @@ fn update_test_boot_and_commit() {
     assert_eq!(u.status.slots, Some((Some("0.1.1".into()), Some("0.1.0".into()))));
 
     // the restart waits for a quiet moment
-    u.command(Command::Restart { now: false });
+    u.command(Command::Restart { now: false, within: None });
     u.tick(false);
     assert!(u.sys.restarts.is_empty());
     u.tick(true);
@@ -342,7 +348,7 @@ fn a_failed_test_boot_is_reported_by_the_previous_version() {
     let mut u = panel(&d, &v0, &v0.image(), ha);
     u.startup();
     stage(&mut u, "0.1.1");
-    u.command(Command::Restart { now: true });
+    u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     assert_eq!(u.sys.restarts, vec![true]);
     // the new system came up, saw Wi-Fi, never Home Assistant; S41testboot restarted it; boot = 0.1.0
@@ -373,7 +379,7 @@ fn a_test_boot_that_never_ran() {
     let mut u = panel(&d, &v0, &v0.image(), ha);
     u.startup();
     stage(&mut u, "0.1.1");
-    u.command(Command::Restart { now: true });
+    u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     // the new kernel never got as far as the app: the fallback starts boot
     u.sys.bcb = false;
@@ -644,7 +650,7 @@ fn with_the_stock_android_kept() {
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
     assert_eq!(u.sys.boot, android, "Android stays in boot");
     assert!(note(&u).unwrap().android_kept);
-    u.command(Command::Restart { now: true });
+    u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     let mut n = after_restart(u, &v1, "boot-2");
     n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
@@ -734,7 +740,7 @@ fn the_cpu_clock_is_held_while_the_updater_works() {
     stage(&mut u, "0.1.1");
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
     assert!(!u.status.state.holds_clock(), "waiting for the restart holds nothing");
-    u.command(Command::Restart { now: true });
+    u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     // every step from the download to the restart holds it, as it starts
     let seen = SEEN.with(|v| v.borrow().clone());
@@ -752,14 +758,85 @@ fn the_cpu_clock_is_held_while_the_updater_works() {
 }
 
 #[test]
+fn a_restart_in_a_time_window_waits_only_until_it_ends() {
+    let d = temp("window");
+    let (v0, v1) = (version("0.1.0", b"ui 0.1.0"), version("0.1.1", b"ui 0.1.1"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    // the window ends before a quiet moment came: no restart, still ready, and the report says why
+    u.command(Command::Restart { now: false, within: Some(0) });
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty());
+    assert_eq!(u.status.to_json()["state"], "ready_to_restart");
+    let error = u.status.error.clone().unwrap_or_default();
+    assert!(error.contains("No quiet moment") && error.contains("0.1.1 stays ready"), "{error}");
+    assert_eq!(note(&u).unwrap().phase, "ready");
+    // a quiet moment after the window no longer restarts it
+    u.tick(true);
+    assert!(u.sys.restarts.is_empty());
+    // the next window: waits for a quiet moment in it, then restarts
+    u.command(Command::Restart { now: false, within: Some(3 * 3600) });
+    assert_eq!(u.status.error, None);
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty());
+    u.tick(true);
+    assert_eq!(u.sys.restarts, vec![true]);
+    assert_eq!(u.status.state, State::Restarting);
+}
+
+#[test]
+fn a_roll_back_whose_restart_fails() {
+    let d = temp("rollback-fails");
+    let (v0, v1) = (version("0.1.0", b"ui 0.1.0"), version("0.1.1", b"ui 0.1.1"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let mut n = after_restart(u, &v1, "boot-2");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(n.status.rollback_available);
+
+    // the restart does not start: failed with the reason, the boot command back as it was, no clock held
+    n.sys.fail_restart = true;
+    n.command(Command::Rollback);
+    assert!(n.sys.restarts.is_empty());
+    assert_eq!(n.status.state, State::Failed);
+    assert!(!n.status.state.holds_clock());
+    assert!(n.sys.bcb, "the panel stays on the version it runs");
+    let error = n.status.error.clone().unwrap_or_default();
+    assert!(error.contains("Going back to 0.1.0 failed") && error.contains("could not restart") && error.contains("still runs 0.1.1"), "{error}");
+    assert_eq!(n.notice.as_ref().map(|(title, _)| title.as_str()), Some("Roll back failed"));
+    assert_eq!(read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().result, "failed");
+    // tried again, it goes back
+    n.sys.fail_restart = false;
+    assert!(n.status.rollback_available);
+    n.command(Command::Rollback);
+    assert!(!n.sys.bcb);
+    assert_eq!(n.sys.restarts, vec![false]);
+    assert_eq!(n.status.state, State::Restarting);
+}
+
+#[test]
 fn commands_from_home_assistant() {
     let ev = json!({"update": {"action": "stage", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/"}});
     assert_eq!(command_of(&ev), Some(Command::Stage { version: "0.1.1".into(), files_url: "/api/panelos/update/0.1.1/".into() }));
     // the flat form, no files_url
     let flat = json!({"type": "update", "action": "stage", "version": "0.1.1"});
     assert_eq!(command_of(&flat), Some(Command::Stage { version: "0.1.1".into(), files_url: "/api/panelos/update/0.1.1/".into() }));
-    assert_eq!(command_of(&json!({"update": {"action": "restart", "when": "now"}})), Some(Command::Restart { now: true }));
-    assert_eq!(command_of(&json!({"update": {"action": "restart"}})), Some(Command::Restart { now: false }));
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "when": "now"}})), Some(Command::Restart { now: true, within: None }));
+    assert_eq!(command_of(&json!({"update": {"action": "restart"}})), Some(Command::Restart { now: false, within: None }));
+    assert_eq!(
+        command_of(&json!({"update": {"action": "restart", "when": "quiet", "within": 5400}})),
+        Some(Command::Restart { now: false, within: Some(5400) })
+    );
     assert_eq!(command_of(&json!({"update": {"action": "rollback"}})), Some(Command::Rollback));
     assert_eq!(command_of(&json!({"type": "update", "action": "cancel"})), Some(Command::Cancel));
     for bad in [
