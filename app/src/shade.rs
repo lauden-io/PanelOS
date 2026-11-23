@@ -399,6 +399,8 @@ fn storage(ui: &AppWindow) {
             .filter(|(n, _, _)| matches!(n.as_str(), "system" | "vendor" | "oem" | "stback" | "backup"))
             .map(|(_, _, size)| size)
             .sum();
+        // the stock table still has the old Android partitions; the PanelOS table keeps only one spare partition
+        let old_android = blocks.iter().any(|(n, _, _)| n == "system");
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             let dark = ui.global::<Theme>().get_dark();
@@ -462,7 +464,7 @@ fn storage(ui: &AppWindow) {
                     size: size_text(unused).into(),
                     segs: ModelRc::new(VecModel::from(Vec::<SetSeg>::new())),
                     rows: ModelRc::new(VecModel::from(Vec::<SetBar>::new())),
-                    note: "Old Android partitions: system, vendor, oem, backups".into(),
+                    note: if old_android { "Old Android partitions: system, vendor, oem, backups" } else { "Reserved for future use" }.into(),
                 });
             }
             ui.set_set_used(if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 });
