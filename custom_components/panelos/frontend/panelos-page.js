@@ -102,9 +102,9 @@ const TIMER_FUNCTIONS = [["timer", "Timers"], ["alarm", "Alarms"], ["stopwatch",
 const SW_LOOKS = [[0, "Plain"], [1, "Chronograph"], [2, "Timing tower"], [3, "LCD watch"], [4, "Nixie"]];
 const ALARM_LOOKS = [[0, "Plain"], [1, "Twin-bell"], [2, "Sunrise"], [3, "Clock radio"], [4, "24-hour dial"]];
 const VOICE_LOOKS = ["Plain", "Terminal", "Comic", "Oscilloscope"];
-// Automatic updates (updates.py): off (by hand), or downloaded by itself and then the restart asked for, at a time picked
-// for each update, or within a time window.
-const AUTO_UPDATES = [["off", "Off"], ["ask", "Ask to restart"], ["time", "At a time I pick"], ["window", "In a time window"]];
+// Automatic updates (updates.py): off (by hand), or downloaded by itself and then restarted at a time picked for each
+// update (the panel asks), or within a time window.
+const AUTO_UPDATES = [["off", "Off"], ["time", "At a time I pick"], ["window", "In a time window"]];
 // What an update on its way is doing (its step in updates.py and in the panel's report)
 const UPDATE_STEPS = {
   fetching: "Downloading to Home Assistant", requested: "Sent to the panel", downloading: "Downloading", verifying: "Checking",
@@ -4941,6 +4941,45 @@ class PanelOSPage extends HTMLElement {
     return w ? (w.day ? `${w.day}, ${w.time}` : w.time) : "";
   }
 
+  // A time in Home Assistant's time zone with its weekday: { day: "Wed 26 Nov", time: "03:00", key: "2026-11-26" }.
+  _dayTime(d) {
+    if (!d || Number.isNaN(d.getTime())) return null;
+    const tz = this._hass?.config?.time_zone || undefined;
+    const parts = (o) => {
+      let f;
+      try { f = new Intl.DateTimeFormat("en-GB", { ...o, timeZone: tz }); } catch (_e) { f = new Intl.DateTimeFormat("en-GB", o); }
+      return Object.fromEntries(f.formatToParts(d).map((x) => [x.type, x.value]));
+    };
+    const a = parts({ weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return { day: `${a.weekday} ${a.day} ${a.month}`, time: `${a.hour}:${a.minute}`, key: `${a.year}-${a.month}-${a.day}` };
+  }
+
+  // What waits for an update's restart, as one sentence (the panel's plan: postponed there, or a restart time picked
+  // there or here); null when nothing is postponed or picked.
+  _restartPlan(p) {
+    const u = p.update || {};
+    const rep = u.report || {};
+    const plan = rep.restart || {};
+    const au = u.auto || {};
+    if (plan.postponed === "off") return "Restart postponed on the panel. It restarts only from here.";
+    if (plan.postponed === "window") {
+      const now = new Date();
+      const [fh, fm] = String(au.from || "02:00").split(":").map(Number);
+      // the window's next start: today when still to come, else tomorrow (Home Assistant's day)
+      const today = this._dayTime(now);
+      const tomorrow = this._dayTime(new Date(now.getTime() + 86400000));
+      const nowParts = today ? today.time.split(":").map(Number) : [0, 0];
+      const laterToday = nowParts[0] * 60 + nowParts[1] < fh * 60 + fm;
+      const which = laterToday ? "today's window" : tomorrow ? "tomorrow's window" : "the next window";
+      return `Postponed on the panel to ${which}, ${au.from}\u2013${au.to}.`;
+    }
+    if (plan.at) {
+      const w = this._dayTime(new Date(plan.at * 1000));
+      if (w) return `Restarts on ${w.day} at ${w.time} (picked ${plan.picked === "panel" ? "on the panel" : "here"}).`;
+    }
+    return null;
+  }
+
   _mb(bytes) {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   }
@@ -5007,14 +5046,16 @@ class PanelOSPage extends HTMLElement {
       bar = h("div", { class: `ubar${pct == null ? " ind" : ""}`, role: "progressbar", "aria-label": "Update progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct != null ? String(pct) : null },
         h("i", { style: { width: pct != null ? `${pct}%` : null } }));
     } else if (ready) {
-      status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: "It installs when the panel restarts" });
+      status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: this._restartPlan(p) || "It installs when the panel restarts" });
     }
-    const picked = this._whenParts(u.restart_at && u.restart_at.version === rep.target ? u.restart_at.at : null);
+    const planAt = rep.restart && rep.restart.at ? new Date(rep.restart.at * 1000).toISOString() : null;
+    const picked = this._whenParts(planAt || (u.restart_at && u.restart_at.version === rep.target ? u.restart_at.at : null));
     const restartAt = ready && au.mode === "time"
       ? this._row("Restart at", this._text(picked ? picked.time : "", (v) => this._update(p, "restart_at", { time: v || null }), { type: "time", cls: "time", label: "Restart at" }),
         { sub: picked ? (picked.day ? `On ${picked.day}` : "Today") : null })
       : null;
     const res = u.result;
+    const history = u.history || [];
     const resWhen = res ? [res.version ? `PanelOS ${res.version}` : null, this._when(res.at)].filter(Boolean).join(", ") : "";
     const result = res
       ? (res.ok
@@ -5047,8 +5088,10 @@ class PanelOSPage extends HTMLElement {
     u.error && !u.busy ? this._row("Automatic update not started", null, { sub: u.error }) : null,
     result,
     acts.length ? h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", padding: "10px 0 14px" } }, acts) : null,
+    u.supported || history.length ? this._row("Update history", this._btn("Show", () => this._openSheet({ kind: "history", panel: p.entry_id }), { cls: "small", icon: "history" }),
+      { sub: history.length ? `Last entry ${this._when(history[history.length - 1].at)}` : "Nothing yet" }) : null,
     u.supported ? this._row("Automatic updates", this._dropdown(AUTO_UPDATES, au.mode, (v) => setAuto({ mode: v }), { label: "Automatic updates" }),
-      { info: "Off: an update installs only when you start it. The others download a new version by themselves and install it; the panel restarts into it after you agree (Ask to restart), at the time you pick for that update, or within the time window, always at a quiet moment: nobody touching it for two minutes, no ring, no voice, nothing playing. An update you start yourself restarts the same way; with Off, at the next quiet moment." }) : null,
+      { info: "Off: an update installs only when you start it here; once it is ready, the panel shows a 15 second countdown and restarts into it, unless you choose later there: then it restarts only with Restart now here. At a time I pick: a new version downloads by itself, and the panel asks when to restart (now, or a day and time you pick there or here). In a time window: a new version downloads by itself, and inside the window the panel shows the countdown at a quiet moment (nobody touching it for two minutes, no ring, no voice, nothing playing) and then restarts; later there waits for the next day's window. Restart now here restarts at once." }) : null,
     u.supported && au.mode === "window" ? this._row("Time window", this._times(au.from, au.to, (f, t) => setAuto({ from: f, to: t }))) : null,
     this._more(`upd:${p.entry_id}`,
       this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
@@ -5121,6 +5164,18 @@ class PanelOSPage extends HTMLElement {
     return this._sheetFrame(`PanelOS ${sh.version}`, blocks.length ? h("div", { class: "sec" }, blocks) : h("p", { class: "muted notes" }, "No release notes."),
       [c?.url ? this._btn("On GitHub", () => window.open(c.url, "_blank", "noopener"), { icon: "open-in-new" }) : null, h("span", { class: "grow" }),
         this._btn("Done", () => this._closeSheet(), { cls: "primary" })]);
+  }
+
+  // A panel's update history, newest first: when and which version, then what happened.
+  _sheet_history(sh, p) {
+    const list = [...(p?.update?.history || [])].reverse();
+    const rows = list.map((e, i) => {
+      const w = this._dayTime(new Date(e.at));
+      const when = [w ? `${w.day} ${w.time}` : null, e.version ? `PanelOS ${e.version}` : null].filter(Boolean).join(" \u00b7 ");
+      return h("div", { class: `row${i === 0 ? " first" : ""}` }, h("div", { class: "lw" }, h("div", { class: "label" }, h("small", null, when), h("span", null, e.text))));
+    });
+    return this._sheetFrame("Update history", rows.length ? h("div", { class: "sec" }, rows) : h("p", { class: "muted notes" }, "Nothing yet."),
+      [h("span", { class: "grow" }), this._btn("Done", () => this._closeSheet(), { cls: "primary" })]);
   }
 
   // -- all panels ---------------------------------------------------------------------------

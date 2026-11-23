@@ -461,7 +461,7 @@ def _page_data(hass: HomeAssistant) -> dict[str, Any]:
                     **panel_config(entry),
                     "skip_unused": bool(entry.options.get(CONF_SKIP_UNUSED, True)),
                     "keep_resources": list(entry.options.get(CONF_KEEP_RESOURCES, [])),
-                    # automatic updates: off, ask, time or window, with the window's from - to
+                    # automatic updates: off, time or window, with the window's from - to
                     "auto_update": auto_update_config(options.get(CONF_AUTO_UPDATE)),
                     # every page with its settings, the hidden ones too
                     "all_pages": [dict(page) for page in options.get(CONF_PAGES, DEFAULT_PAGES)],
