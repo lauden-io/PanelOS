@@ -694,10 +694,9 @@ component Key inherits Rectangle {
     in property <bool> has-variants;     // a long press shows its accented forms
     callback pressed-key(string);
     callback held(string, length, length);   // long press: the key's value, its centre x and top y (window)
-    callback slide(length);                  // the finger's x (window) while held
-    callback let-go();
+    callback slide(length, bool);            // the finger's x (window) while held, and whether it is still on the key
+    callback let-go(bool);                   // the long press ends: lifted (true) or taken away (false)
     property <bool> long;
-    property <bool> swallow;             // the release after a long press types nothing more
     height: Theme.key-height;
     preferred-width: 10px;
     border-radius: 10px;
@@ -712,22 +711,25 @@ component Key inherits Rectangle {
             root.held(root.value, root.absolute-position.x + root.width / 2, root.absolute-position.y);
         }
     }
+    // A lift calls `clicked` before `pointer-event(up)`: a long press is still on then, so only the keyboard's release
+    // types (the form picked, or the plain letter).
     t := TouchArea {
         pointer-event(e) => {
             if e.kind == PointerEventKind.down {
-                root.swallow = false;
                 root.long = false;
             }
             if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && root.long {
                 root.long = false;
-                root.swallow = true;
-                root.let-go();
+                root.let-go(e.kind == PointerEventKind.up);
             }
         }
-        moved => { if root.long { root.slide(root.absolute-position.x + self.mouse-x); } }
-        clicked => {
-            if root.swallow { root.swallow = false; } else { root.pressed-key(root.value); }
+        moved => {
+            if root.long {
+                root.slide(root.absolute-position.x + self.mouse-x,
+                    self.mouse-x >= 0 && self.mouse-x < root.width && self.mouse-y >= 0 && self.mouse-y < root.height);
+            }
         }
+        clicked => { if !root.long { root.pressed-key(root.value); } }
     }
     if root.label != "": Text {
         text: root.label;
@@ -772,26 +774,28 @@ export component Keyboard inherits Rectangle {
             : k == "е" ? ["ё"] : k == "Е" ? ["Ё"] : k == "ь" ? ["ъ"] : k == "Ь" ? ["Ъ"]
             : [];
     }
-    // the held key, its forms, where they show and which one the finger is on
+    // the held key, its forms, where they show and which one the finger is on (-1: still on the key, none picked)
     property <string> h-key;
     property <[string]> h-opts: root.variants(root.h-key);
     property <length> h-x;
     property <length> h-y;
-    property <int> h-sel;
+    property <int> h-sel: -1;
     function hold(v: string, cx: length, top: length) {
         root.h-key = v;
         root.h-x = Math.max(0px, Math.min(root.width - (root.h-opts.length * 42px + 8px), cx - root.absolute-position.x - (root.h-opts.length * 42px + 8px) / 2));
         root.h-y = top - root.absolute-position.y - 58px;
-        root.h-sel = 0;
+        root.h-sel = -1;
     }
-    function slide-to(fx: length) {
-        root.h-sel = Math.max(0, Math.min(root.h-opts.length - 1, Math.floor((fx - root.absolute-position.x - root.h-x - 4px) / 42px)));
+    function slide-to(fx: length, on-key: bool) {
+        root.h-sel = on-key ? -1 : Math.max(0, Math.min(root.h-opts.length - 1, Math.floor((fx - root.absolute-position.x - root.h-x - 4px) / 42px)));
     }
-    function release() {
-        if root.h-key != "" && root.h-sel >= 0 && root.h-sel < root.h-opts.length {
-            root.key(root.h-opts[root.h-sel]);
+    // lifted: the form the finger is on, or the plain letter on the key itself; taken away (a second finger): nothing
+    function release(lifted: bool) {
+        if lifted && root.h-key != "" {
+            root.key(root.h-sel >= 0 && root.h-sel < root.h-opts.length ? root.h-opts[root.h-sel] : root.h-key);
         }
         root.h-key = "";
+        root.h-sel = -1;
     }
     property <[string]> pop-opts: root.h-key != "" ? root.h-opts : root.popup-options;
     property <[string]> row1: root.layer == 3 ? ["[", "]", "{", "}", "<", ">", "^", "~", "`", "|"]
@@ -816,13 +820,13 @@ export component Keyboard inherits Rectangle {
         HorizontalLayout {
             spacing: 5px;
             for k in root.row1: Key { horizontal-stretch: 1; label: k; active: k == root.held-key || k == root.h-key; has-variants: root.variants(k).length > 0;
-                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x) => { root.slide-to(x); } let-go => { root.release(); } }
+                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x, on) => { root.slide-to(x, on); } let-go(up) => { root.release(up); } }
         }
         HorizontalLayout {
             spacing: 5px;
             if root.indent: Rectangle { horizontal-stretch: 0.5; preferred-width: 1px; }
             for k in root.row2: Key { horizontal-stretch: 1; label: k; active: k == root.held-key || k == root.h-key; has-variants: root.variants(k).length > 0;
-                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x) => { root.slide-to(x); } let-go => { root.release(); } }
+                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x, on) => { root.slide-to(x, on); } let-go(up) => { root.release(up); } }
             if root.indent: Rectangle { horizontal-stretch: 0.5; preferred-width: 1px; }
         }
         HorizontalLayout {
@@ -837,7 +841,7 @@ export component Keyboard inherits Rectangle {
                 pressed-key(v) => { root.key(v); }
             }
             for k in root.row3: Key { horizontal-stretch: 1; label: k; active: k == root.held-key || k == root.h-key; has-variants: root.variants(k).length > 0;
-                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x) => { root.slide-to(x); } let-go => { root.release(); } }
+                pressed-key(v) => { root.key(v); } held(v, x, y) => { root.hold(v, x, y); } slide(x, on) => { root.slide-to(x, on); } let-go(up) => { root.release(up); } }
             Key { horizontal-stretch: 1.5; icon: "\u{F0B5C}"; value: "back"; pressed-key(v) => { root.key(v); } }
         }
         HorizontalLayout {

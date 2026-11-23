@@ -57,6 +57,8 @@ mod thermo;
 mod timezone;
 mod todo;
 mod touch;
+#[cfg(test)]
+mod ui_tests;
 mod visit;
 mod voice;
 mod warp;
