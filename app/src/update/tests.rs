@@ -716,6 +716,39 @@ fn a_damaged_bundle_is_fetched_again() {
     u.check_set();
     assert_eq!(u.status.state, State::Repairing);
     assert!(u.status.error.as_ref().unwrap().contains("retrying in 10 minutes"));
+    // between its tries a repair does not keep the CPU's top clock
+    assert!(!u.check_set_due() && !u.status.state.holds_clock());
+}
+
+#[test]
+fn the_cpu_clock_is_held_while_the_updater_works() {
+    thread_local!(static SEEN: RefCell<Vec<State>> = const { RefCell::new(Vec::new()) });
+    let d = temp("clock");
+    let (v0, v1) = (version("0.1.0", b"ui 0.1.0"), version("0.1.1", b"ui 0.1.1"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.on_status = |s| SEEN.with(|v| v.borrow_mut().push(s.state));
+    u.startup();
+    assert!(!u.status.state.holds_clock());
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    assert!(!u.status.state.holds_clock(), "waiting for the restart holds nothing");
+    u.command(Command::Restart { now: true });
+    u.tick(false);
+    // every step from the download to the restart holds it, as it starts
+    let seen = SEEN.with(|v| v.borrow().clone());
+    for s in [State::Downloading, State::Verifying, State::Writing, State::Restarting] {
+        assert!(seen.contains(&s) && s.holds_clock(), "{s:?} in {seen:?}");
+    }
+    // the new version's health check holds it until the commit
+    let mut n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    assert!(n.status.state.holds_clock());
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(!n.status.state.holds_clock());
+    assert!(!State::Failed.holds_clock() && !State::Idle.holds_clock());
 }
 
 #[test]

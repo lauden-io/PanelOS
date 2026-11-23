@@ -2,14 +2,14 @@
 //! schedutil follows the busiest core: one core kept busy by the screensaver held all four at the top clock and its
 //! top voltage (1.35 V). While nothing needs the speed the panel caps the top clock (`scaling_max_freq`; schedutil
 //! still picks the clock below it), and it lifts the cap at once for a touch, voice, sound or music, a ringing timer,
-//! the web view loading, or work that holds it (`hold`: an update being written …).
+//! the web view loading, or work that holds it (`hold`: an update).
 //!
 //! The cap of each state is in `POLICY`. A guard keeps any cap from starving the panel: every half second it reads how
 //! busy the busiest core and the UI thread were and at what clock, and raises the cap at once when that load would
 //! go over `RAISE_AT` under it (animated pages get the top clock, the moving screensaver clock what it needs); it
 //! lowers the cap again only when the load has fitted under `LOWER_AT` of a lower one for `LOWER_AFTER`. Every change
-//! of the cap is logged. Development: while `/tmp/nspanel-cpu-free` exists the panel leaves the clock alone (the top
-//! clock is given back at once).
+//! of the cap is logged. Development (`dev.rs`, not in a release build): while `/tmp/nspanel-cpu-free` exists the panel
+//! leaves the clock alone (the top clock is given back at once).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -177,8 +177,8 @@ pub fn lift() {
     }
 }
 
-/// The top clock while `reason` holds (an update being written …).
-#[allow(dead_code)]
+/// The top clock while `reason` holds (an update: its download, checks, writing, restart and the new version's
+/// health check, `update.rs`).
 pub fn hold(reason: &'static str, on: bool) {
     let Some(inputs) = INPUTS.get() else { return };
     let mut holds = inputs.holds.lock().unwrap();
@@ -320,7 +320,7 @@ fn run(steps: Vec<u32>, full_khz: u64, ui_tid: libc::pid_t) {
             }
             *woken = false;
         }
-        if std::path::Path::new(FREE_FILE).exists() {
+        if crate::dev::file(FREE_FILE) {
             if !free {
                 free = true;
                 eprintln!("nspanel-app: cpu clock: {FREE_FILE}: left alone");

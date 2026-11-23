@@ -90,6 +90,13 @@ impl State {
             State::Repairing => "repairing",
         }
     }
+
+    /// A step during which the CPU keeps its top clock (`cpuclock::hold`): the download, the checks, writing, the
+    /// restart and the new version's health check. (A repair holds it only while `check_set` runs: between its tries
+    /// it waits for minutes.)
+    pub fn holds_clock(self) -> bool {
+        matches!(self, State::Downloading | State::Verifying | State::Writing | State::Restarting | State::Testing)
+    }
 }
 
 /// What the panel tells Home Assistant (`update` in `panelos/report`, spec section 4).
@@ -1248,12 +1255,17 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.refresh();
     }
 
+    /// Whether `check_set` has its work to do now.
+    pub fn check_set_due(&self) -> bool {
+        self.check_set_at.is_some_and(|at| Instant::now() >= at)
+            && matches!(self.status.state, State::Idle | State::Installed | State::Repairing)
+    }
+
     /// Checks the running version's set against its manifest (once after the start, and again while a repair is
     /// due): a missing or damaged bundle is fetched again from Home Assistant. The app meanwhile runs with what it
     /// has (the bundle it mounted at boot).
     pub fn check_set(&mut self) {
-        let Some(at) = self.check_set_at else { return };
-        if Instant::now() < at || !matches!(self.status.state, State::Idle | State::Installed | State::Repairing) {
+        if !self.check_set_due() {
             return;
         }
         self.check_set_at = None;
@@ -1389,7 +1401,13 @@ pub fn spawn() {
             // below the UI: hashing and writing hundreds of megabytes must not hold up a frame
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
             let mut u = Updater::new(sys, panel::HaFetch, paths, running_version(), &CANCEL);
-            u.on_status = |s| *STATUS.lock().unwrap() = Some(s.to_json());
+            u.on_status = |s| {
+                *STATUS.lock().unwrap() = Some(s.to_json());
+                // a step that needs the CPU's top clock starts: at once (the loop below lets it go after the step)
+                if s.state.holds_clock() {
+                    crate::cpuclock::hold("update", true);
+                }
+            };
             u.startup();
             loop {
                 *STATUS.lock().unwrap() = Some(u.status.to_json());
@@ -1399,6 +1417,7 @@ pub fn spawn() {
                 let next = COMMANDS.lock().unwrap().pop_front();
                 if let Some(cmd) = next {
                     u.command(cmd);
+                    crate::cpuclock::hold("update", u.status.state.holds_clock());
                     continue;
                 }
                 if u.testing() {
@@ -1406,8 +1425,15 @@ pub fn spawn() {
                     u.health(panel::health(&u.paths, &u.running));
                 } else {
                     u.tick(QUIET.load(Ordering::Relaxed));
+                    if u.check_set_due() {
+                        // the running set's checksums, and a damaged bundle fetched again
+                        crate::cpuclock::hold("update", true);
+                    }
                     u.check_set();
                 }
+                // the top clock while a step runs or its end is awaited (the restart, the new version's health check);
+                // set at every turn, because the clock control starts after the updater
+                crate::cpuclock::hold("update", u.status.state.holds_clock());
                 std::thread::sleep(Duration::from_secs(1));
             }
         })
