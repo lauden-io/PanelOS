@@ -733,6 +733,12 @@ button { cursor: pointer; }
 .state { display: inline-flex; align-items: center; gap: 7px; }
 .state b { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .state.on b { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+/* the same dot in Signal: something waits in a panel's Software card (by Device, and by the panel in the lists) */
+.state.wait b { background: var(--signal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
+.state.wait.in { margin-left: 8px; vertical-align: middle; }
+.links button .state.wait { margin-left: auto; }
+.bnav button { position: relative; }
+.bnav button .state.wait { position: absolute; top: 7px; left: calc(50% + 13px); }
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 6px 22px 10px; box-shadow: var(--shadow); position: relative; min-width: 0; }
 :host([size=narrow]) .card { padding: 4px 16px 8px; border-radius: 16px; }
@@ -2240,7 +2246,8 @@ class PanelOSPage extends HTMLElement {
         this._switcher(p, all),
         all ? null : h("div", { class: "links" }, secs.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s), "aria-current": s.id === section ? "page" : null },
           icon(s.icon), s.long || s.name,
-          s.id === "pages" ? h("span", { class: "badge" }, this._pages(p).filter((x, i) => i === 0 || !x.hidden).length) : null)))),
+          s.id === "pages" ? h("span", { class: "badge" }, this._pages(p).filter((x, i) => i === 0 || !x.hidden).length) : null,
+          s.id === "device" ? this._waitDot(p) : null)))),
       h("div", { class: "nav-foot links" },
         h("button", { class: all ? "on" : "", onclick: () => this._go("/all") }, icon("view-grid-outline"), "All panels", h("span", { class: "badge" }, this._panels.length)),
         h("button", { onclick: () => this._startAdd() }, icon("plus"), "Add a panel")));
@@ -2250,7 +2257,8 @@ class PanelOSPage extends HTMLElement {
         this.hasAttribute("ha-narrow") ? h("button", { class: "ib", "aria-label": "Home Assistant menu", onclick: () => this._toggleHaMenu() }, icon("menu")) : null,
         this._switcher(p, all),
         h("button", { class: "ib", "aria-label": "More", "aria-haspopup": "menu", onclick: (e) => { e.stopPropagation(); this._moreMenu(e.currentTarget); } }, icon("dots-vertical"))),
-      all ? null : h("div", { class: "tabs" }, secs.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s) }, icon(s.icon), s.name))));
+      all ? null : h("div", { class: "tabs" }, secs.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s) }, icon(s.icon), s.name,
+        s.id === "device" ? this._waitDot(p) : null))));
 
     const content = h("div", { class: `content${all ? " wide" : ""}` }, this._view(p, r));
     const narrow = this.getAttribute("size") === "narrow";
@@ -2262,7 +2270,9 @@ class PanelOSPage extends HTMLElement {
       bnav = h("nav", { class: "bnav", "aria-label": "Sections" },
         all ? [h("button", { class: "on" }, icon("view-grid-outline"), "Panels"), h("button", { onclick: () => this._startAdd() }, icon("plus"), "Add")]
           : [...items.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s) }, icon(s.icon), s.name)),
-            h("button", { class: inMore ? "on" : "", onclick: () => this._openSheet({ kind: "more" }) }, icon("dots-horizontal"), inMore ? (secs.find((s) => s.id === section) || {}).name || "More" : "More")]);
+            // (Device is behind More here)
+            h("button", { class: inMore ? "on" : "", onclick: () => this._openSheet({ kind: "more" }) }, icon("dots-horizontal"), inMore ? (secs.find((s) => s.id === section) || {}).name || "More" : "More",
+              secs.some((s) => s.id === "device") && !items.some((s) => s.id === "device") ? this._waitDot(p) : null)]);
     }
     const fab = narrow && !all && ["page", "display", "voice", "alerts", "pages"].includes(r.view)
       ? h("button", { class: "fab", "aria-label": "Show the panel's screen", onclick: () => this._openSheet({ kind: "preview", panel: p.entry_id }) }, this._picture(p, { placeholder: false }))
@@ -2380,10 +2390,12 @@ class PanelOSPage extends HTMLElement {
       return;
     }
     const r = this._route();
+    const several = this._panels.length > 1;
     this._openMenu(anchor, [
       ...this._panels.map((x) => ({
         icon: x.connected ? "monitor-dashboard" : "monitor-off",
         label: this._pname(x),
+        extra: several ? this._waitDot(x) : null,
         run: () => this._go(this._panelPath(x, r.view !== "all" && r.view !== "page" && this._sections(x).some((s) => s.id === r.view) ? r.view : "")),
       })),
       "-",
@@ -3340,7 +3352,7 @@ class PanelOSPage extends HTMLElement {
   _openMenu(anchor, items) {
     this._closeMenu(true);
     const m = h("div", { class: "menu", role: "menu" }, items.filter(Boolean).map((it) => (it === "-" ? h("hr") :
-      h("button", { role: "menuitem", class: it.danger ? "danger" : "", disabled: Boolean(it.disabled), title: it.title || null, onclick: (e) => { e.stopPropagation(); this._closeMenu(); it.run(); } }, icon(it.icon || "chevron-right"), it.label))));
+      h("button", { role: "menuitem", class: it.danger ? "danger" : "", disabled: Boolean(it.disabled), title: it.title || null, onclick: (e) => { e.stopPropagation(); this._closeMenu(); it.run(); } }, icon(it.icon || "chevron-right"), it.label, it.extra || null))));
     this.shadowRoot.append(m);
     const r = anchor.getBoundingClientRect();
     const mw = m.offsetWidth;
@@ -4929,6 +4941,24 @@ class PanelOSPage extends HTMLElement {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   }
 
+  // What waits in the panel's Software card, as a short sentence (null: nothing): an update it may install, one ready
+  // for its restart, a failed one, an automatic update that did not start. Not while an update is under way.
+  _updWait(p) {
+    const u = p?.update;
+    if (!u || u.busy) return null;
+    const rep = u.report || {};
+    if (rep.state === "ready_to_restart" && rep.target) return `PanelOS ${rep.target} is ready to restart`;
+    if (rep.state === "failed") return "The last update failed";
+    if (u.error) return "An automatic update did not start";
+    return u.offer ? `PanelOS ${u.offer.version} is available` : null;
+  }
+
+  // The dot that says so (inline: beside a name in running text)
+  _waitDot(p, { inline = false } = {}) {
+    const why = this._updWait(p);
+    return why ? h("span", { class: `state wait${inline ? " in" : ""}`, role: "img", "aria-label": why, title: why }, h("b")) : null;
+  }
+
   _updateCard(p) {
     const u = p.update;
     if (!u) return null;
@@ -5088,7 +5118,7 @@ class PanelOSPage extends HTMLElement {
         const version = x.states?.app_version || x.device?.sw_version;
         return h("div", { class: "pcard", role: "button", tabindex: "0", onclick: () => this._go(this._panelPath(x)), onkeydown: (e) => { if (e.key === "Enter") this._go(this._panelPath(x)); } },
           h("div", { class: "stage" }, this._deviceNode(x, 164)),
-          h("div", { class: "name" }, h("b", null, this._pname(x)), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
+          h("div", { class: "name" }, h("b", null, this._pname(x), panels.length > 1 ? this._waitDot(x, { inline: true }) : null), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
           h("div", { class: "meta" }, h("span", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · ")), version ? h("span", null, `Version ${version}`) : null,
             h("span", null, plural(this._pages(x).filter((pg, k) => k === 0 || !pg.hidden).length, "page", "pages"))));
       }), h("button", { class: "pcard add", onclick: () => this._startAdd() }, h("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } }, icon("plus"), "Add a panel"))),
@@ -5137,9 +5167,10 @@ class PanelOSPage extends HTMLElement {
 
   _sheet_more(sh, p) {
     const secs = this._sections(p).filter((s) => !["overview", "pages", "alerts", "display"].includes(s.id));
-    const item = (ic, label, run, sub) => h("button", { onclick: run }, h("span", { class: "lead" }, icon(ic)), h("span", { class: "t" }, h("span", null, label), sub ? h("small", null, sub) : null), icon("chevron-right"));
+    const item = (ic, label, run, sub, dot) => h("button", { onclick: run }, h("span", { class: "lead" }, icon(ic)), h("span", { class: "t" }, h("span", null, label, dot || null), sub ? h("small", null, sub) : null), icon("chevron-right"));
     return this._sheetFrame("More", h("div", { class: "picker-list", style: { maxHeight: "none" } },
-      secs.map((s) => item(s.icon, s.long || s.name, () => { this._ui.sheet = null; this._go(this._panelPath(p, s.id)); }, this._pname(p))),
+      secs.map((s) => item(s.icon, s.long || s.name, () => { this._ui.sheet = null; this._go(this._panelPath(p, s.id)); }, this._pname(p),
+        s.id === "device" ? this._waitDot(p, { inline: true }) : null)),
       this._panels.length > 1 ? item("content-copy", "Copy settings to other panels", () => this._openCopy(p)) : null,
       p.device_id ? item("pencil-outline", `Rename ${this._pname(p)}`, () => this._openSheet({ kind: "rename", panel: p.entry_id })) : null,
       item("view-grid-outline", "All panels", () => { this._ui.sheet = null; this._go("/all"); }),
@@ -5151,7 +5182,7 @@ class PanelOSPage extends HTMLElement {
     return this._sheetFrame("Panels", h("div", { class: "picker-list", style: { maxHeight: "none" } },
       this._panels.map((x) => h("button", { class: x.entry_id === r.panel && r.view !== "all" ? "on" : "", onclick: () => { this._ui.sheet = null; this._go(this._panelPath(x)); } },
         h("span", { class: "thumb" }, this._picture(x, { placeholder: false })),
-        h("span", { class: "t" }, h("span", null, this._pname(x)), h("small", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · "))),
+        h("span", { class: "t" }, h("span", null, this._pname(x), this._panels.length > 1 ? this._waitDot(x, { inline: true }) : null), h("small", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · "))),
         h("span", { class: `state${x.connected ? " on" : ""}` }, h("b")))),
       h("button", { onclick: () => { this._ui.sheet = null; this._go("/all"); } }, h("span", { class: "lead" }, icon("view-grid-outline")), h("span", { class: "t" }, h("span", null, "All panels")), icon("chevron-right")),
       h("button", { onclick: () => this._startAdd() }, h("span", { class: "lead" }, icon("plus")), h("span", { class: "t" }, h("span", null, "Add a panel")), icon("chevron-right"))), null);

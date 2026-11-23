@@ -244,7 +244,7 @@ Lower values give a finer history and automations that react to smaller changes,
 
 ## Updates
 
-From PanelOS 0.1.0 on, a panel's system is updated from Home Assistant: the image, the UI bundle and the web bundle in one package. Each panel has an update entity (**PanelOS**), so a new version shows under **Settings → Updates** like any other, and the PanelOS page has a **Software** card under Device. A panel with an older system shows its version and the newest one, but installs nothing from here: it gets 0.1.0 once with the command-line tools ([install.md](install.md)).
+From PanelOS 0.1.0 on, a panel's system is updated from Home Assistant: the image, the UI bundle and the web bundle in one package. Each panel has an update entity (**PanelOS**), so a new version shows under **Settings → Updates** like any other, and the PanelOS page has a **Software** card under Device. While something waits there (a version to install, one ready for its restart, a failed update, an automatic update that did not start), a dot marks Device, and with several panels also that panel in the panel list. A panel with an older system shows its version and the newest one, but installs nothing from here: it gets 0.1.0 once with the command-line tools ([install.md](install.md)).
 
 **Where versions come from**
 
