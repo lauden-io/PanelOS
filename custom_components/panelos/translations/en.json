@@ -274,6 +274,11 @@
       "notifications": {
         "name": "Notifications"
       }
+    },
+    "update": {
+      "system": {
+        "name": "PanelOS"
+      }
     }
   }
 }

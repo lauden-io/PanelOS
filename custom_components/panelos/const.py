@@ -115,6 +115,13 @@ CONF_WAKE_DISTANCE = "wake_distance"
 WAKE_DISTANCES = ("near", "medium", "far")
 DEFAULT_WAKE_DISTANCE = "medium"
 
+# Updates of the panel's system from Home Assistant (updates.py), per panel: off (by hand only), or the update
+# downloaded by itself and then the restart asked for (a notification and the PanelOS page), at a time picked for each
+# update, or by itself within a time window (from - to). The panel itself waits for a quiet moment to restart.
+CONF_AUTO_UPDATE = "auto_update"
+AUTO_UPDATE_MODES = ("off", "ask", "time", "window")
+DEFAULT_AUTO_UPDATE = {"mode": "off", "from": "02:00", "to": "05:00"}
+
 # Do not disturb: off, on, or on a schedule; what still comes through
 # (critical alerts always do). Without "voice" the assistant answers on the
 # screen only (no listening chime, the answer not spoken). "calls" is kept
@@ -196,7 +203,7 @@ CONF_PANEL_USER = "panel_user"
 # The panel's own device: its entities are fed by panelos/report and send
 # their commands back through panelos/subscribe. The voice satellite stays
 # on the ESPHome device, which is linked to this one ("Connected via").
-PLATFORMS = ["binary_sensor", "button", "notify", "number", "select", "sensor", "switch"]
+PLATFORMS = ["binary_sensor", "button", "notify", "number", "select", "sensor", "switch", "update"]
 
 # Entity keys per platform, as the panel names them in panelos/report and in
 # the commands it gets back.
@@ -237,3 +244,7 @@ SIGNAL_LINKS = "panelos_links"
 SIGNAL_PANEL_USER = "panelos_panel_user"
 # Something the sidebar page shows changed (a report, a link).
 SIGNAL_PAGE = "panelos_page"
+# The update packages or the releases changed (every panel's update entity looks again).
+SIGNAL_UPDATES = "panelos_updates"
+# An update command for a panel (panel id, command): sent on its subscription as {"update": {...}}.
+SIGNAL_UPDATE_COMMAND = "panelos_update_command"

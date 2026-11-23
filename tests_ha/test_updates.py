@@ -1,0 +1,475 @@
+"""Updates from Home Assistant (custom_components/panelos/updates.py, update.py): the update entity, releases on
+GitHub (mocked), packages built by their user, the files the panels fetch, automatic updates, the PanelOS page's
+commands.
+
+Runs with pytest-homeassistant-custom-component (the integration copied into its testing config). Packages are
+signed with throwaway keys made here; the release keys are patched in for the test only.
+"""
+
+from __future__ import annotations
+
+import base64
+from datetime import timedelta
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+
+import aiohttp
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+import pytest
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+PANEL = "test-panel"
+RELEASES = "https://api.github.com/repos/lauden-io/PanelOS/releases"
+DOWNLOAD = "https://github.com/lauden-io/PanelOS/releases/download/v{v}/panelos-{v}-nspanel-pro-86.tar"
+SIG = "https://github.com/lauden-io/PanelOS/releases/download/v{v}/manifest.sig"
+# the parts as tools/panelos_package.py names them (file: part name)
+# the UI bundle larger than the first bytes read for the manifest (256 KiB), as a real one is
+PARTS = {"kernel.bin": b"K" * 3000, "ramdisk.cpio.xz": b"R" * 1500, "panelos-ui.squashfs": b"U" * 300000, "panelos-web.squashfs": b"W" * 20000}
+NAMES = {"kernel.bin": "kernel", "ramdisk.cpio.xz": "ramdisk", "panelos-ui.squashfs": "ui", "panelos-web.squashfs": "web"}
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+def b64(hex_key: str) -> str:
+    return base64.b64encode(bytes.fromhex(hex_key)).decode()
+
+
+def new_key() -> tuple[Ed25519PrivateKey, str]:
+    private = Ed25519PrivateKey.generate()
+    return private, private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+
+
+def manifest_of(version: str, min_integration: str = "0.0.1", min_from: str = "0.1.0") -> bytes:
+    return json.dumps({
+        "format": 1, "version": version, "model": "nspanel-pro-86", "min_from": min_from, "min_integration": min_integration,
+        "released": "2026-12-01", "boot": {"cmdline": "console=ttyFIQ0 rdinit=/init", "page_size": 2048},
+        "parts": [{"name": NAMES[n], "file": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in PARTS.items()],
+    }, indent=2).encode() + b"\n"
+
+
+def package(private: Ed25519PrivateKey, version: str, *, min_integration: str = "0.0.1", min_from: str = "0.1.0", damaged: bool = False) -> bytes:
+    """A package as tools/panelos_package.py builds and signs it: the manifest first, the signature appended last."""
+    manifest = manifest_of(version, min_integration, min_from)
+    members = [("manifest.json", manifest)]
+    members += [(n, (b"X" * len(b) if damaged and n == "kernel.bin" else b)) for n, b in PARTS.items()]
+    members += [("manifest.sig", private.sign(manifest))]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, body in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
+def release_json(version: str, data: bytes, *, prerelease: bool = False, body: str = "Fixes and new looks.", sig: bool = True) -> dict:
+    release = {
+        "tag_name": f"v{version}", "name": f"PanelOS {version}", "draft": False, "prerelease": prerelease, "body": body,
+        "html_url": f"https://github.com/lauden-io/PanelOS/releases/tag/v{version}", "published_at": "2026-12-01T10:00:00Z",
+        "assets": [
+            {"name": "panelos.zip", "size": 10, "browser_download_url": "https://github.com/lauden-io/PanelOS/releases/download/x/panelos.zip", "digest": None},
+            {"name": f"panelos-{version}-nspanel-pro-86.tar", "size": len(data), "browser_download_url": DOWNLOAD.format(v=version),
+             "digest": "sha256:" + hashlib.sha256(data).hexdigest()},
+        ],
+    }
+    if sig:
+        release["assets"].append({"name": "manifest.sig", "size": 64, "browser_download_url": SIG.format(v=version), "digest": None})
+    return release
+
+
+async def setup(hass: HomeAssistant, tmp_path: Path, options: dict | None = None) -> MockConfigEntry:
+    hass.config.config_dir = str(tmp_path)
+    # a core integration (set up with Home Assistant itself, not in these tests)
+    assert await async_setup_component(hass, "persistent_notification", {})
+    entry = MockConfigEntry(domain="panelos", data={"panel_id": PANEL}, options=options or {}, unique_id=PANEL, title="Test panel")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    return entry
+
+
+def mod(name: str):
+    return sys.modules[f"custom_components.panelos.{name}"]
+
+
+class Sim:
+    """A panel (or the page) on a websocket: commands answered in order, the events kept."""
+
+    def __init__(self, ws) -> None:
+        self.ws = ws
+        self.id = 0
+        self.events: list[dict] = []
+
+    async def call(self, **msg) -> dict:
+        self.id += 1
+        mid = self.id
+        await self.ws.send_json({"id": mid, **msg})
+        while True:
+            answer = await self.ws.receive_json(timeout=10)
+            if answer.get("id") == mid and answer.get("type") == "result":
+                return answer
+            self.events.append(answer)
+
+    async def subscribe(self) -> None:
+        assert (await self.call(type="panelos/subscribe", panel_id=PANEL))["success"]
+
+    async def report(self, **update) -> None:
+        answer = await self.call(type="panelos/report", panel_id=PANEL, update=update)
+        assert answer["success"], answer
+
+    async def show(self) -> dict:
+        """The next update command ({"update": {...}} on the subscription)."""
+        while True:
+            while self.events:
+                command = self.events.pop(0).get("event", {}).get("update")
+                if command:
+                    return command
+            self.events.append(await self.ws.receive_json(timeout=5))
+
+    def no_show(self) -> bool:
+        return not any("update" in e.get("event", {}) for e in self.events)
+
+
+def report(**extra) -> dict:
+    return {"installed": "0.1.0", "slot": "recovery", "slots": {"recovery": "0.1.0", "boot": "0.0.9"}, "android_kept": False,
+            "state": "idle", "target": None, "progress": None, "error": None, "rollback_available": True, "free_bytes": 5_000_000_000, **extra}
+
+
+def entity_id(hass: HomeAssistant) -> str:
+    return er.async_get(hass).async_get_entity_id("update", "panelos", f"{PANEL}-update")
+
+
+async def test_no_update_report(hass, hass_ws_client, tmp_path):
+    """A panel that reports no update (its system is older): the entity shows its version, nothing to install."""
+    await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    assert (await panel.call(type="panelos/report", panel_id=PANEL, states={"app_version": "0.0.9"}))["success"]
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id(hass))
+    assert state.attributes["installed_version"] == "0.0.9"
+    assert state.attributes["latest_version"] == "0.0.9"
+    assert state.attributes["supported_features"] == 16
+    page = Sim(await hass_ws_client(hass))
+    await page.call(type="panelos/page/subscribe")
+    data = (await page.ws.receive_json())["event"] if not page.events else page.events[0]["event"]
+    assert data["panels"][0]["update"]["supported"] is False
+    assert data["updates"]["packages"] == []
+
+
+async def test_github_release_install(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+    private, public = new_key()
+    data = package(private, "0.1.1")
+    aioclient_mock.get(RELEASES, json=[release_json("0.1.1", data), release_json("0.1.2", package(private, "0.1.2"), prerelease=True)])
+    aioclient_mock.get(DOWNLOAD.format(v="0.1.1"), content=data)
+    aioclient_mock.get(SIG.format(v="0.1.1"), content=private.sign(manifest_of("0.1.1")))
+    await setup(hass, tmp_path)
+    mod("updates").RELEASE_KEYS["release"] = public
+    try:
+        panel = Sim(await hass_ws_client(hass))
+        await panel.subscribe()
+        await panel.report(**report())
+        page = Sim(await hass_ws_client(hass))
+        assert (await page.call(type="panelos/page/update", action="check"))["success"]
+        await hass.async_block_till_done()
+        # the pre-release stays out; the manifest was read from the package's first bytes (a Range request)
+        updates = hass.data["panelos"]["updates"]
+        assert [r["version"] for r in updates.data["releases"]] == ["0.1.1"]
+        assert updates.data["releases"][0]["manifest"]["min_from"] == "0.1.0"
+        assert updates.data["releases"][0]["verified"] is True
+        assert any((h or {}).get("Range") == "bytes=0-262143" for _m, _u, _d, h in aioclient_mock.mock_calls)
+        eid = entity_id(hass)
+        state = hass.states.get(eid)
+        assert state.state == "on"
+        assert state.attributes["latest_version"] == "0.1.1"
+        assert state.attributes["release_url"].endswith("/v0.1.1")
+        notes = await page.call(type="update/release_notes", entity_id=eid)
+        assert notes["result"] == "Fixes and new looks."
+
+        await hass.services.async_call("update", "install", {"entity_id": eid}, blocking=True)
+        show = await panel.show()
+        assert show == {"action": "stage", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/"}
+        # unpacked into Home Assistant's cache folder (left out of backups)
+        assert (tmp_path / ".cache" / "panelos" / "updates" / "0.1.1" / "kernel.bin").read_bytes() == PARTS["kernel.bin"]
+        assert not (tmp_path / ".cache" / "panelos" / "downloads").exists() or not os.listdir(tmp_path / ".cache" / "panelos" / "downloads")
+
+        client = await hass_client()
+        resp = await client.get("/api/panelos/update/0.1.1/panelos-ui.squashfs")
+        assert resp.status == 200 and await resp.read() == PARTS["panelos-ui.squashfs"]
+        resp = await client.get("/api/panelos/update/0.1.1/panelos-ui.squashfs", headers={"Range": "bytes=100-199"})
+        assert resp.status == 206 and await resp.read() == PARTS["panelos-ui.squashfs"][100:200]
+        assert (await client.get("/api/panelos/update/0.1.1/manifest.sig")).status == 200
+        assert (await client.get("/api/panelos/update/0.1.1/secrets.yaml")).status == 404
+        assert (await client.get("/api/panelos/update/0.9.9/kernel.bin")).status == 404
+        assert (await client.get("/api/panelos/update/..%2F..%2Fsecrets.yaml/kernel")).status in (400, 404)
+
+        await panel.report(**report(state="downloading", target="0.1.1", progress=40))
+        await hass.async_block_till_done()
+        state = hass.states.get(eid)
+        assert state.attributes["in_progress"] is True and state.attributes["update_percentage"] == 40
+        # ready: installed by hand with automatic updates off, so it restarts at the next quiet moment
+        await panel.report(**report(state="ready_to_restart", target="0.1.1", progress=100))
+        assert await panel.show() == {"action": "restart", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/", "when": "quiet"}
+        await panel.report(**report(installed="0.1.1", slots={"recovery": "0.1.1", "boot": "0.1.0"}, state="installed"))
+        await hass.async_block_till_done()
+        state = hass.states.get(eid)
+        assert state.state == "off" and state.attributes["installed_version"] == "0.1.1"
+        assert updates.result(hass.config_entries.async_entries("panelos")[0].runtime_data)["ok"] is True
+    finally:
+        mod("updates").RELEASE_KEYS.pop("release", None)
+
+
+async def test_release_not_signed_with_release_key(hass, hass_ws_client, aioclient_mock, tmp_path):
+    """The release keys are placeholders: a package from GitHub is refused, and the reason shown."""
+    private, _public = new_key()
+    data = package(private, "0.1.1")
+    aioclient_mock.get(RELEASES, json=[release_json("0.1.1", data, sig=False)])
+    aioclient_mock.get(DOWNLOAD.format(v="0.1.1"), content=data)
+    await setup(hass, tmp_path)
+    assert mod("update_keys").RELEASE_KEYS == {}
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    page = Sim(await hass_ws_client(hass))
+    await page.call(type="panelos/page/update", action="check")
+    await hass.async_block_till_done()
+    # without a signature beside the package it is offered on its manifest, and refused once downloaded
+    assert hass.data["panelos"]["updates"].data["releases"][0]["verified"] is False
+    assert hass.states.get(entity_id(hass)).state == "on"
+    answer = await page.call(type="panelos/page/update", action="install", entry_id=hass.config_entries.async_entries("panelos")[0].entry_id)
+    assert not answer["success"] and "release key" in answer["error"]["message"]
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id(hass))
+    assert state.state == "off"
+    assert "not signed with a PanelOS release key" in state.attributes["release_summary"]
+    assert not (tmp_path / ".cache" / "panelos" / "updates" / "0.1.1").exists()
+
+
+async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mock, tmp_path):
+    private, public = new_key()
+    data = package(private, "0.2.0", min_integration="9.0.0")
+    aioclient_mock.get(RELEASES, json=[release_json("0.2.0", data)])
+    aioclient_mock.get(DOWNLOAD.format(v="0.2.0"), content=data)
+    aioclient_mock.get(SIG.format(v="0.2.0"), content=private.sign(manifest_of("0.2.0", "9.0.0")))
+    await setup(hass, tmp_path)
+    mod("updates").RELEASE_KEYS["release"] = public
+    try:
+        panel = Sim(await hass_ws_client(hass))
+        await panel.subscribe()
+        await panel.report(**report())
+        page = Sim(await hass_ws_client(hass))
+        await page.call(type="panelos/page/update", action="check")
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id(hass))
+        assert state.state == "off"
+        assert "needs the PanelOS integration 9.0.0 or later" in state.attributes["release_summary"]
+        # GitHub's limit for requests without a login: said plainly, the releases kept
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(RELEASES, status=403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893456000"})
+        updates = hass.data["panelos"]["updates"]
+        updates._last_check = 0.0
+        await updates.async_check(force=True)
+        assert "limit for checks without a login" in updates.data["error"]
+        assert [r["version"] for r in updates.data["releases"]] == ["0.2.0"]
+    finally:
+        mod("updates").RELEASE_KEYS.pop("release", None)
+
+
+async def test_failure_notified(hass, hass_ws_client, tmp_path):
+    await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    await panel.report(**report(state="failed", target="0.1.1", error="No health check within 180 s"))
+    await hass.async_block_till_done()
+    page = Sim(await hass_ws_client(hass))
+    notes = (await page.call(type="persistent_notification/get"))["result"]
+    ours = [n for n in notes if n["notification_id"].startswith("panelos_update_")]
+    assert len(ours) == 1 and "No health check within 180 s" in ours[0]["message"]
+    state = hass.states.get(entity_id(hass))
+    assert "failed: No health check within 180 s" in state.attributes["release_summary"]
+    # the same failure reported again (a reconnect) is not notified twice
+    await hass.services.async_call("persistent_notification", "dismiss", {"notification_id": ours[0]["notification_id"]}, blocking=True)
+    await panel.report(**report(state="failed", target="0.1.1", error="No health check within 180 s", free_bytes=1))
+    await hass.async_block_till_done()
+    assert not [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
+
+
+async def upload(client, data: bytes, name: str = "panelos-0.2.0-dev.1-nspanel-pro-86.tar"):
+    form = aiohttp.FormData()
+    form.add_field("file", data, filename=name, content_type="application/x-tar")
+    resp = await client.post("/api/panelos/update/upload", data=form)
+    return resp.status, await resp.json()
+
+
+async def test_own_package(hass, hass_ws_client, hass_client, hass_read_only_access_token, tmp_path):
+    builder, builder_public = new_key()
+    _other, other_public = new_key()
+    await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    client = await hass_client()
+    # administrators only
+    status, _body = await upload(await hass_client(hass_read_only_access_token), package(builder, "0.2.0-dev.1"))
+    assert status == 403
+    # a damaged one is refused with the reason, and listed
+    status, body = await upload(client, package(builder, "0.2.0-dev.1", damaged=True))
+    assert status == 400 and "kernel.bin" in body["reason"] and "damaged" in body["reason"]
+    assert hass.data["panelos"]["updates"].page_global()["refused"][0]["name"] == "panelos-0.2.0-dev.1-nspanel-pro-86.tar"
+    status, body = await upload(client, package(builder, "0.2.0-dev.1"))
+    assert status == 200 and body == {"ok": True, "version": "0.2.0-dev.1", "reason": None}
+    assert hass.data["panelos"]["updates"].page_global()["refused"] == []
+    await hass.async_block_till_done()
+    eid = entity_id(hass)
+    state = hass.states.get(eid)
+    # the panel reports no keys: offered, the panel decides
+    assert state.attributes["latest_version"] == "0.2.0-dev.1"
+    assert state.attributes["release_summary"] == "A package you built."
+    # a panel that trusts other keys: not offered, with the reason
+    await panel.report(**report(keys=[{"name": "release", "ed25519": b64(other_public)}]))
+    await hass.async_block_till_done()
+    state = hass.states.get(eid)
+    assert state.attributes["latest_version"] == "0.1.0"
+    assert "Signed by a key this panel does not trust" in state.attributes["release_summary"]
+    # its builder's key: offered (checked again with the keys it reports now)
+    await panel.report(**report(keys=[{"name": "release", "ed25519": b64(other_public)}, {"name": "builder", "ed25519": b64(builder_public)}]))
+    await hass.async_block_till_done()
+    assert hass.states.get(eid).attributes["latest_version"] == "0.2.0-dev.1"
+    await hass.services.async_call("update", "install", {"entity_id": eid, "version": "0.2.0-dev.1"}, blocking=True)
+    assert (await panel.show())["version"] == "0.2.0-dev.1"
+
+
+async def test_file_view_users(hass, hass_ws_client, hass_client, hass_read_only_access_token, hass_read_only_user, tmp_path):
+    builder, _public = new_key()
+    await setup(hass, tmp_path)
+    client = await hass_client()
+    assert (await upload(client, package(builder, "0.2.0-dev.1")))[0] == 200
+    url = "/api/panelos/update/0.2.0-dev.1/kernel.bin"
+    # a user that is not the panel's: refused
+    assert (await (await hass_client(hass_read_only_access_token)).get(url)).status == 403
+    # the same user once the panel logs in with it (the first one that is not an administrator to subscribe)
+    panel = Sim(await hass_ws_client(hass, hass_read_only_access_token))
+    await panel.subscribe()
+    resp = await (await hass_client(hass_read_only_access_token)).get(url)
+    assert resp.status == 200 and await resp.read() == PARTS["kernel.bin"]
+
+
+async def test_folder_and_prune(hass, hass_ws_client, aioclient_mock, tmp_path):
+    aioclient_mock.get(RELEASES, json=[])
+    builder, _public = new_key()
+    await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    drop = tmp_path / "panelos" / "updates"
+    drop.mkdir(parents=True)
+    (drop / "panelos-0.2.0-dev.1-nspanel-pro-86.tar").write_bytes(package(builder, "0.2.0-dev.1"))
+    (drop / "broken.tar").write_bytes(b"not a tar")
+    updates = hass.data["panelos"]["updates"]
+    await updates.async_check(force=True)
+    assert "0.2.0-dev.1" in updates.data["packages"]
+    # taken in: removed from the folder; the refused one stays, with its reason
+    assert sorted(os.listdir(drop)) == ["broken.tar"]
+    assert updates.page_global()["refused"][0]["name"] == "broken.tar"
+    (drop / "panelos-0.2.0-dev.2-nspanel-pro-86.tar").write_bytes(package(builder, "0.2.0-dev.2"))
+    await updates.async_check(force=True)
+    await updates.async_prune()
+    # the panel needs 0.1.0 and 0.0.9 (not here) and the newest offered: dev.1 goes
+    assert sorted(updates.data["packages"]) == ["0.2.0-dev.2"]
+    assert sorted(os.listdir(tmp_path / ".cache" / "panelos" / "updates")) == ["0.2.0-dev.2"]
+
+
+async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+    aioclient_mock.get(RELEASES, json=[])
+    builder, _public = new_key()
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    await hass.async_block_till_done()
+    assert panel.no_show()
+    now = dt_util.now()
+    window = {"mode": "window", "from": (now - timedelta(hours=1)).strftime("%H:%M"), "to": (now + timedelta(hours=1)).strftime("%H:%M")}
+    page = Sim(await hass_ws_client(hass))
+    assert (await page.call(type="panelos/page/options", entry_id=entry.entry_id, options={"auto_update": window}))["success"]
+    await hass.async_block_till_done()
+    assert (await panel.show())["action"] == "stage"
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    show = await panel.show()
+    assert show["action"] == "restart" and show["when"] == "quiet" and 0 < show["within"] <= 3600
+    # once per window (the minute's look, two minutes on)
+    hass.data["panelos"]["updates"]._tick(dt_util.utcnow() + timedelta(minutes=2))
+    await hass.async_block_till_done()
+    await panel.call(type="panelos/alive", panel_id=PANEL)
+    assert panel.no_show()
+
+
+async def test_auto_update_ask_and_time(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
+    aioclient_mock.get(RELEASES, json=[])
+    builder, _public = new_key()
+    entry = await setup(hass, tmp_path, options={"auto_update": {"mode": "ask"}})
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    assert (await panel.show())["action"] == "stage"
+    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    await hass.async_block_till_done()
+    page = Sim(await hass_ws_client(hass))
+    notes = (await page.call(type="persistent_notification/get"))["result"]
+    assert any("is ready on Test panel" in n["title"] for n in notes)
+    await panel.call(type="panelos/alive", panel_id=PANEL)
+    assert panel.no_show()
+    # "Restart now" on the page
+    assert (await page.call(type="panelos/page/update", action="restart", entry_id=entry.entry_id))["success"]
+    show = await panel.show()
+    assert show["action"] == "restart" and show["when"] == "now"
+    # at a time picked for this update
+    hass.config_entries.async_update_entry(entry, options={"auto_update": {"mode": "time"}})
+    await hass.async_block_till_done()
+    at = (dt_util.now() + timedelta(minutes=30)).strftime("%H:%M")
+    assert (await page.call(type="panelos/page/update", action="restart_at", entry_id=entry.entry_id, time=at))["success"]
+    await panel.call(type="panelos/alive", panel_id=PANEL)
+    assert panel.no_show()
+    # the minute's look at that time (Home Assistant passes it the time of the look)
+    hass.data["panelos"]["updates"]._tick(dt_util.utcnow() + timedelta(minutes=32))
+    await hass.async_block_till_done()
+    show = await panel.show()
+    assert show["action"] == "restart" and show["when"] == "quiet"
+
+
+async def test_rollback_cancel(hass, hass_ws_client, tmp_path):
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    page = Sim(await hass_ws_client(hass))
+    assert (await page.call(type="panelos/page/update", action="rollback", entry_id=entry.entry_id))["success"]
+    assert await panel.show() == {"action": "rollback", "version": "0.0.9", "files_url": "/api/panelos/update/0.0.9/"}
+    answer = await page.call(type="panelos/page/update", action="cancel", entry_id=entry.entry_id)
+    assert not answer["success"] and "Nothing to cancel" in answer["error"]["message"]
+    await panel.report(**report(state="downloading", target="0.1.1", progress=3))
+    assert (await page.call(type="panelos/page/update", action="cancel", entry_id=entry.entry_id))["success"]
+    assert (await panel.show())["action"] == "cancel"
+    # an older integration's report schema refused "update": this one takes it, and an odd one is cleaned
+    answer = await panel.call(type="panelos/report", panel_id=PANEL, update={"state": "??", "progress": "x"})
+    assert answer["success"]

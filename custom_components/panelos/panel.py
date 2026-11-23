@@ -79,6 +79,7 @@ from .const import (
     SIGNAL_SHOW,
 )
 from .resources import async_resource_list
+from .update_package import clean_report
 from .voice_pick import Candidate, kept_mac, pick, plain_mac
 from .wake_words import WakeWordSelects
 
@@ -811,6 +812,9 @@ class Panel:
         # following them.
         self._user_sensors: list[str] = []
         self._unsub_user_sensor: Callable[[], None] | None = None
+        # What the panel reports of its updates (its slots, state, progress; see updates.py), None until it does (a
+        # panel whose system cannot update from Home Assistant never does).
+        self.update: dict[str, Any] | None = None
 
     def unique_id(self, key: str) -> str:
         return f"{self.panel_id}-{key}"
@@ -925,6 +929,7 @@ class Panel:
             "at": time.monotonic(),
             "states": dict(self.states),
             "options": {k: list(v) for k, v in self.options.items()},
+            "update": self.update,
             "ever": self._ever_connected or self.connected,
             "gone_since": None if self.connected else self._gone_since,
         }
@@ -938,6 +943,7 @@ class Panel:
         if old and now - old["at"] < KEPT_FOR_RELOAD:
             self.states.update(old["states"])
             self.options.update(old["options"])
+            self.update = old.get("update")
             self._ever_connected = bool(old["ever"])
             if self._ever_connected and not self.connected:
                 # away during the reload: the grace runs from when it went away (or from the reload)
@@ -1269,6 +1275,11 @@ class Panel:
             self.web_dashboard = dashboard[:_TEXT_MAX]
             self.refresh_skip()
             changed.add("dashboard")
+        if isinstance(update := msg.get("update"), dict) and (clean := clean_report(update)) != self.update:
+            old, self.update = self.update, clean
+            if (updates := self.hass.data.get(DOMAIN, {}).get("updates")) is not None:
+                updates.reported(self, old)
+            changed.add("update")
         if changed:
             async_dispatcher_send(self.hass, self.signal, changed)
             async_dispatcher_send(self.hass, SIGNAL_PAGE)

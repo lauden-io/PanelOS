@@ -22,7 +22,9 @@ For administrators. The page uses these websocket commands:
   shows on the panel);
 * ``panelos/page/forget_user``: forget the panel's Home Assistant user (the
   next user that subscribes for the panel is kept; not for a panel that
-  reports its user).
+  reports its user);
+* ``panelos/page/update`` (``updates.py``): check for updates, install,
+  restart now, roll back, cancel, the restart time, pre-releases.
 
 The panel sends that picture with ``panelos/screen`` when its subscription
 asks for it (command ``screenshot``).
@@ -54,6 +56,8 @@ from homeassistant.loader import async_get_integration
 
 from .config_flow import dashboard_choices
 from .const import (
+    AUTO_UPDATE_MODES,
+    CONF_AUTO_UPDATE,
     CONF_DASHBOARD,
     CONF_DEVICE,
     CONF_MEDIA_PLAYER,
@@ -111,6 +115,7 @@ from .panel import (
 
 _LOGGER = logging.getLogger(__name__)
 from .resources import async_resource_list
+from .updates import auto_update_config
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 STATIC_URL = "/panelos_static"
@@ -316,6 +321,8 @@ DND_SCHEMA = vol.Schema(
 
 THEME_AUTO_SCHEMA = vol.Schema({vol.Optional("by"): vol.In(THEME_AUTO_BY), vol.Optional("from"): _TIME, vol.Optional("to"): _TIME})
 
+AUTO_UPDATE_SCHEMA = vol.Schema({vol.Optional("mode"): vol.In(AUTO_UPDATE_MODES), vol.Optional("from"): _TIME, vol.Optional("to"): _TIME})
+
 POPUPS_SCHEMA = vol.Schema(
     {
         vol.Optional("kind"): vol.In(POPUP_KINDS),
@@ -347,6 +354,7 @@ OPTIONS_SCHEMA = vol.Schema(
         vol.Optional(CONF_THEME_AUTO): THEME_AUTO_SCHEMA,
         vol.Optional(CONF_WIFI_ROAMING): bool,
         vol.Optional(CONF_WAKE_DISTANCE): vol.In(WAKE_DISTANCES),
+        vol.Optional(CONF_AUTO_UPDATE): AUTO_UPDATE_SCHEMA,
         **{
             vol.Optional(key): vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
             for key, (_default, low, high, _step, _unit) in REPORTING.items()
@@ -427,6 +435,7 @@ def _house(hass: HomeAssistant) -> House:
 
 
 def _page_data(hass: HomeAssistant) -> dict[str, Any]:
+    updates = hass.data[DOMAIN].get("updates")
     panels = []
     for entry in hass.config_entries.async_entries(DOMAIN):
         panel: Panel | None = getattr(entry, "runtime_data", None)
@@ -452,6 +461,8 @@ def _page_data(hass: HomeAssistant) -> dict[str, Any]:
                     **panel_config(entry),
                     "skip_unused": bool(entry.options.get(CONF_SKIP_UNUSED, True)),
                     "keep_resources": list(entry.options.get(CONF_KEEP_RESOURCES, [])),
+                    # automatic updates: off, ask, time or window, with the window's from - to
+                    "auto_update": auto_update_config(options.get(CONF_AUTO_UPDATE)),
                     # every page with its settings, the hidden ones too
                     "all_pages": [dict(page) for page in options.get(CONF_PAGES, DEFAULT_PAGES)],
                 },
@@ -462,6 +473,8 @@ def _page_data(hass: HomeAssistant) -> dict[str, Any]:
                 # alarms set here that the panel has not confirmed yet (they go when it is online)
                 "alarms_pending": panel.pending_alarms if panel else None,
                 "resources": list(panel.resources) if panel else [],
+                # its update: installed and available version, progress, the last result, automatic updates
+                "update": updates.page_panel(panel) if updates and panel else None,
             }
         )
     house = _house(hass)
@@ -480,6 +493,8 @@ def _page_data(hass: HomeAssistant) -> dict[str, Any]:
         "house": {**house.data, "active": house.active()},
         "status_cats": list(STATUS_CATS),
         "safety_classes": list(SAFETY_CLASSES),
+        # the releases, the packages kept, the ones refused
+        "updates": updates.page_global() if updates else None,
     }
 
 
@@ -534,7 +549,7 @@ def ws_page_options(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         return
     options = {**entry.options, **changes}
     # The grouped settings change field by field.
-    for key in (CONF_SCREENSAVER, CONF_DND, CONF_POPUPS, CONF_THEME_AUTO):
+    for key in (CONF_SCREENSAVER, CONF_DND, CONF_POPUPS, CONF_THEME_AUTO, CONF_AUTO_UPDATE):
         if key in changes and isinstance(entry.options.get(key), dict):
             merged = {**entry.options[key], **changes[key]}
             if key == CONF_DND and "allow" in changes[key] and isinstance(entry.options[key].get("allow"), dict):

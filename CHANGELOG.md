@@ -9,6 +9,10 @@
 - With the stock Android kept, an update goes to recovery with the same test start, and a failed one ends in Android. An update whose UI and web bundles both changed does not fit there beside the current ones: the panel says so and names the two ways (the command-line install, or removing the stock Android).
 - The panel installs only packages signed with a key built into its system: the project's release key, its backup key, and in a self-built system the builder's own key (`PANELOS_BUILDER_KEY`).
 - Each image carries its version in its header and an id of its kernel and ramdisk on its kernel command line, so the panel knows which partition holds what and which one it was started from.
+- The panel's system updates from Home Assistant (a panel running 0.1.0 or later): an update entity per panel with the version it runs, the newest it may have, release notes, install and progress; the versions come from the project's GitHub releases (looked at every 6 hours, pre-releases only when switched on) or from a package you built, uploaded on the PanelOS page or put into `panelos/updates` in the configuration folder.
+- Packages are checked before a panel gets them (signature, checksums, model, the oldest version they update, the oldest integration that may offer them) and kept unpacked in Home Assistant's cache folder, which backups leave out; only what a panel may still need is kept.
+- Automatic updates per panel, off by default: a new version is downloaded and installed by itself, and the panel restarts into it after you agree, at a time picked for each update, or within a time window, always at a quiet moment.
+- The PanelOS page's Device section has a Software card: installed and available version, release notes, Install, Restart now, Roll back, Cancel, progress, the last update (a failure with its reason), automatic updates, pre-releases and your own packages. A failed update also shows on the update entity and in a notification.
 
 ### Build
 - `tools/panelos_package.py` builds an update package, makes the signing keys (passphrase-protected), signs a package after checking every part, and checks one.
