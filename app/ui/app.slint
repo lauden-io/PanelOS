@@ -231,8 +231,14 @@ export component AppWindow inherits Window {
     in property <int> connect-variant: 0;
     // Nothing to connect to yet: 1 no network, 2 Home Assistant not answering
     in property <int> offline-cause: 0;
-    in property <float> offline-retry-start: 0;
-    in property <float> offline-retry-total: 0;
+    // the next attempt: when its wait started (ms on the screen's clock) and how long it is (0: trying now)
+    property <float> offline-retry-start: 0;
+    property <float> offline-retry-total: 0;
+    public function offline-retry(ms: float) {
+        root.offline-retry-start = (animation-tick() - Clock.base) / 1ms;
+        root.offline-retry-total = ms;
+    }
+    callback offline-try-now();
     in property <int> offline-variant: 0;
     // Assistant mode panels (new design)
     in property <int> panel-variant: 0;
@@ -1830,6 +1836,7 @@ export component AppWindow inherits Window {
         variant: root.offline-variant;
         theme-mode: root.theme-mode;
         theme-changed(m) => { root.theme-mode-changed(m); }
+        try-now => { root.offline-try-now(); }
         change-ha => { root.change-ha(); }
         change-wifi => { root.setup-change-wifi(); }
     }

@@ -97,9 +97,10 @@ component Ring inherits Rectangle {
     property <float> shown: min(root.intro, root.fr-s) * root.grow;
     property <angle> a: min(0.9999, max(0, root.shown)) * 360deg;
     // the arc as drawn: in steps of half a pixel along it, taken only when a step is passed (the glide moves it a
-    // fraction of a pixel per frame; building the arc's path anew every frame cost several ms per ring)
+    // fraction of a pixel per frame; building the arc's path anew every frame cost several ms per ring), never past a
+    // full turn
     property <angle> step: max(0.05deg, 1rad * 0.5 / max(1, root.r));
-    pure function stepped(x: angle) -> angle { Math.round(x / root.step) * root.step }
+    pure function stepped(x: angle) -> angle { Math.min(0.9999 * 360deg, Math.round(x / root.step) * root.step) }
     property <angle> aq;
     changed a => { if Math.abs(root.stepped(root.a) - root.aq) > 0.001deg { root.aq = root.stepped(root.a); } }
     // the last ten seconds: the ring brightens with each second, a soft 300 ms pulse (M18)
@@ -107,12 +108,15 @@ component Ring inherits Rectangle {
     changed left => { if root.left > 0 && root.left <= 10 { root.pulse-t0 = animation-tick(); } }
     property <float> pulse: root.left > 0 && root.left <= 10.5 ? Math.pow(2.71828, -(animation-tick() - root.pulse-t0) / 300ms) : 0;
     Rectangle { border-radius: self.width / 2; border-width: root.stroke; border-color: root.track; }
+    // past half a turn the arc is two arcs, the first to the bottom: a single arc whose ends nearly meet (a nearly full
+    // ring) can be taken around the circle on the other side of its ends, 2 r higher
     if root.shown > 0.001: Path {
         x: -root.stroke / 2; y: -root.stroke / 2; width: root.width + root.stroke; height: root.height + root.stroke;
         viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
         stroke: root.arc.brighter(0.45 * root.pulse); stroke-width: root.stroke;
-        commands: "M " + root.c + " " + (root.c - root.r) + " A " + root.r + " " + root.r + " 0 " + (root.aq > 180deg ? "1" : "0") + " 1 "
-            + (root.c + root.r * Math.sin(root.aq)) + " " + (root.c - root.r * Math.cos(root.aq));
+        commands: "M " + root.c + " " + (root.c - root.r)
+            + (root.aq > 180deg ? " A " + root.r + " " + root.r + " 0 0 1 " + root.c + " " + (root.c + root.r) : "")
+            + " A " + root.r + " " + root.r + " 0 0 1 " + (root.c + root.r * Math.sin(root.aq)) + " " + (root.c - root.r * Math.cos(root.aq));
     }
 }
 
@@ -507,29 +511,60 @@ export component SynthScene inherits Rectangle {
         Seg { stroke: #ffffffb3; stroke-width: 1.4px; x1: star.hx - 40; y1: star.hy - 11; x2: star.hx; y2: star.hy; }
         Rectangle { x: (star.hx - 1.5) * 1px; y: (star.hy - 1.5) * 1px; width: 3px; height: 3px; border-radius: 1.5px; background: #ffffff; }
     }
-    // 25.H4: a tap on the sky sends a shooting star from there (0.6 s); a tap on the road asks for a car in that lane
+    // 25.H4: a tap on the sky sends a shooting star (0.6 s); a tap on the road asks for a car in that lane
     property <float> tap-x;
     property <float> tap-y;
+    property <float> tap-ex;
+    property <float> tap-ey;
+    property <float> tap-line: 330;
     property <bool> tap-star;
     property <duration> tap-t0;
+    property <[float]> sky-0: [266, 269, 276, 284, 293, 297, 297, 298, 301, 308, 313, 330, 330, 330, 330, 330, 330, 330, 304, 304, 302, 290, 275, 261, 250, 242, 237, 236, 231, 233, 227];
+    property <[float]> sky-1: [258, 258, 205, 135, 132, 175, 223, 217, 217, 237, 242, 242, 225, 240, 217, 217, 247, 283, 188, 188, 275, 283, 272, 271, 238, 211, 233, 231, 231, 212, 231];
+    property <[float]> sky-2: [314, 314, 314, 313, 314, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 330, 314, 313, 314, 315, 315];
+    property <[float]> sky-3: [247, 244, 242, 246, 249, 250, 252, 256, 267, 275, 282, 297, 302, 307, 314, 322, 320, 316, 313, 310, 306, 302, 299, 296, 289, 290, 296, 293, 294, 295, 294];
+    pure function sky-at(x: float) -> float {
+        let i = Math.max(0, Math.min(30, Math.round(x / 16)));
+        return root.scene == 1 ? root.sky-1[i] : root.scene == 2 ? root.sky-2[i] : root.scene == 3 ? root.sky-3[i] : root.sky-0[i];
+    }
+    function star-from(x: float, y: float) {
+        let c = Math.max(16, Math.min(464, x + 60));
+        let a = root.sky-at(c - 16);
+        let b = root.sky-at(c);
+        let d = root.sky-at(c + 16);
+        let xc = a <= Math.min(b, d) ? c - 16 : b <= d ? c : c + 16;
+        root.tap-line = Math.min(a, Math.min(b, d));
+        root.tap-y = Math.max(10, Math.min(y - 90, root.tap-line - 120));
+        root.tap-x = xc - (root.tap-line - root.tap-y) * 0.9;
+        root.tap-ex = xc + 54;
+        root.tap-ey = root.tap-line + 60;
+        root.tap-t0 = animation-tick();
+        root.tap-star = true;
+    }
     Timer { interval: 620ms; running: root.tap-star; triggered => { root.tap-star = false; } }
     if root.taps: TouchArea {
         clicked => {
             if self.mouse-y < 330px {
-                root.tap-x = self.mouse-x / 1px; root.tap-y = self.mouse-y / 1px; root.tap-t0 = animation-tick(); root.tap-star = true;
+                root.star-from(self.mouse-x / 1px, self.mouse-y / 1px);
             } else {
                 Act.act("synth.lane", (self.mouse-x / 1px) + ":" + (self.mouse-y / 1px));
             }
         }
     }
-    if root.tap-star: tstar := Rectangle {
-        property <float> p: clamp((animation-tick() - root.tap-t0) / 600ms, 0, 1);
-        property <float> hx: root.tap-x + self.p * 150;
-        property <float> hy: root.tap-y + self.p * 40;
-        opacity: 1 - self.p * self.p;
-        Seg { stroke: #ffffff26; stroke-width: 3px; x1: tstar.hx - 64 * min(1, tstar.p * 4); y1: tstar.hy - 18 * min(1, tstar.p * 4); x2: tstar.hx; y2: tstar.hy; }
-        Seg { stroke: #ffffffb3; stroke-width: 1.4px; x1: tstar.hx - 40 * min(1, tstar.p * 4); y1: tstar.hy - 11 * min(1, tstar.p * 4); x2: tstar.hx; y2: tstar.hy; }
-        Rectangle { x: (tstar.hx - 1.5) * 1px; y: (tstar.hy - 1.5) * 1px; width: 3px; height: 3px; border-radius: 1.5px; background: #ffffff; }
+    if root.tap-star: Rectangle {
+        x: 0; y: 0; width: 480px; height: root.tap-line * 1px; clip: true;
+        tstar := Rectangle {
+            property <float> p: clamp((animation-tick() - root.tap-t0) / 600ms, 0, 1);
+            property <float> dx: root.tap-ex - root.tap-x;
+            property <float> dy: root.tap-ey - root.tap-y;
+            property <float> len: Math.max(1, Math.sqrt(self.dx * self.dx + self.dy * self.dy));
+            property <float> k: min(1, self.p * 4);
+            property <float> hx: root.tap-x + self.p * self.dx;
+            property <float> hy: root.tap-y + self.p * self.dy;
+            Seg { stroke: #ffffff26; stroke-width: 3px; x1: tstar.hx - 66 * tstar.k * tstar.dx / tstar.len; y1: tstar.hy - 66 * tstar.k * tstar.dy / tstar.len; x2: tstar.hx; y2: tstar.hy; }
+            Seg { stroke: #ffffffb3; stroke-width: 1.4px; x1: tstar.hx - 42 * tstar.k * tstar.dx / tstar.len; y1: tstar.hy - 42 * tstar.k * tstar.dy / tstar.len; x2: tstar.hx; y2: tstar.hy; }
+            Rectangle { x: (tstar.hx - 1.5) * 1px; y: (tstar.hy - 1.5) * 1px; width: 3px; height: 3px; border-radius: 1.5px; background: #ffffff; }
+        }
     }
     // the car kinds' layers (paint takes the car's colour; the patrol car's paint is empty: its livery is fixed)
     property <[image]> car-paint: [@image-url("timers/sw/pcar-0-paint.png"), @image-url("timers/sw/pcar-1-paint.png"), @image-url("timers/sw/pcar-2-paint.png"), @image-url("timers/sw/pcar-3-paint.png"), @image-url("timers/sw/pcar-4-paint.png"), @image-url("timers/sw/pcar-5-paint.png")];

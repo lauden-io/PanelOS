@@ -63,6 +63,8 @@ mod thermo;
 mod timezone;
 mod todo;
 mod touch;
+#[cfg(test)]
+mod ui_tests;
 mod update;
 mod update_pkg;
 mod visit;
@@ -1464,7 +1466,8 @@ fn apply_panel_config(ui: &AppWindow) {
             ui.global::<Act>().set_hold_swipe(false);
             rewarm(ui);
         }
-        if current as usize >= slots.len() {
+        // (a temporary page shown counts: the pager has it next to the list's pages)
+        if current as usize >= ui.get_pages().row_count() {
             ui.set_page(0);
         }
         set_dashboard(ui, s.settings.display_mode == "dashboard" && s.web.is_some());
@@ -1667,10 +1670,12 @@ fn end_visit(ui: &AppWindow, ring: bool) {
     let Some(v) = VISIT.with(|c| c.get()) else { return };
     let (left, go) = v.end(ring, ui.get_page(), Instant::now());
     VISIT.with(|c| c.set(left));
-    let Some(page) = go else { return };
-    if page < 0 || page as usize >= ui.get_pages().row_count() {
+    let Some(page) = go.filter(|&p| p >= 0 && (p as usize) < ui.get_pages().row_count()) else {
+        // the panel stays where it is: a temporary page the visit showed goes once it is not on screen (also when
+        // the panel left it without a swipe)
+        leave_temporary_page(ui, ui.get_page());
         return;
-    }
+    };
     close_page_sheets(ui);
     ui.set_page(page);
     // a temporary page the visit showed goes once left
@@ -3299,6 +3304,7 @@ fn handle_event(ui: &AppWindow, event: Event) {
             update_connection_screens(ui);
             refresh_pages(ui);
         }
+        Event::Retry { ms } => ui.invoke_offline_retry(ms as f32),
         Event::NeedPairing => {
             ui.set_paired(false);
             ui.set_connected(false);
@@ -4660,6 +4666,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_change_ha(move || {
             if let Some(ui) = weak.upgrade() {
                 open_ha_setup(&ui);
+            }
+        });
+    }
+    // "Try now" on the offline screen: the next attempt at once (without network the Wi-Fi is asked to connect first)
+    {
+        let weak = ui.as_weak();
+        ui.on_offline_try_now(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            connlog::note("offline screen: Try now");
+            ui.invoke_offline_retry(0.0);
+            if ui.get_offline_cause() == 1 {
+                std::thread::spawn(|| {
+                    wifi::reconnect();
+                    ha::try_now();
+                });
+            } else {
+                ha::try_now();
             }
         });
     }

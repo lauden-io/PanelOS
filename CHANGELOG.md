@@ -17,12 +17,23 @@
 ### Calendar
 - The calendars have their colours from Home Assistant: the Calendar colour in a calendar's settings, or the colour its integration gave it (Google Calendar does), colours its dots, event bars and next event in every view and look, and the next event on the PanelOS page. Calendars without one keep the panel's colours; the wall calendar still writes in its pens (#103).
 
+### Timers
+- A timer's ring at its full time (a new timer, until its first second has passed) stays in its place: rounded to its drawing steps, its arc could end just past its start and was then drawn around a circle one ring higher, over the tabs (seen with a second synthwave timer).
+- Without a timers page in the page list, the temporary timers page a ring opened goes after Stop also when the panel left it without a swipe, and a change of the panel's settings during the ring no longer sends the panel to the first page while the temporary page is the last one (#92).
+
+### Keyboard
+- Holding a letter and letting go types one character: the accented form the finger is on, or the plain letter while it is still on the key. Before, the letter and an accented form were both typed. A second finger ends the hold without typing.
+
 ### Power
 - In Assistant mode the web view no longer runs: the browser and WebKit's processes start when dashboard mode is chosen or Home Assistant shows a dashboard, and end in Assistant mode (60 s after a shown dashboard went). Started, the dashboard loads behind the loading screen, which stays until the page is ready.
 - The pages under the dashboard are no longer drawn and nothing on them runs: an animated page, a clock or a cameras page kept working behind the web view, and a still dashboard kept the app's main thread turning.
 - The renderer no longer draws at every refresh while something moves, only to snap it once it stops: one frame 0.22 s after the last move. The wandering clock asks for a frame only once it has moved 1/8 px (from 7.5 px/s up, its default 20 included, that is still every refresh), and steps with the breathing colon.
 - The app caps the CPU's top clock while nothing needs it (pages 816 MHz, dashboard and screensaver 1008 MHz, dark screen 600 MHz) and lifts it at once for a touch, voice, sound, music, a ring or a loading dashboard; a guard raises a cap the load outgrows. Development: `/tmp/nspanel-cpu-free` turns it off.
 - A microphone buffer that runs over is logged.
+
+### Connection
+- The Wi-Fi list's header stays at the top while the first scan runs; it stood in the middle of the screen over the empty list and jumped up when the networks came.
+- "Try now" on the screen shown while Home Assistant cannot be reached tries at once (without a network the Wi-Fi is asked to connect first), and the screen counts down to the next attempt; before, the button did nothing and the screen always said "trying now…" (#121).
 
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.

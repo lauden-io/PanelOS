@@ -103,6 +103,31 @@ pub enum Event {
     /// Persistent notifications: "current" (all of them), "added",
     /// "updated" or "removed", with the notifications by id.
     Notes { kind: String, notes: Value },
+    /// While Home Assistant is away: the next attempt comes in this many milliseconds (0: it runs now).
+    Retry { ms: u64 },
+}
+
+/// "Try now" on the offline screen: set, and the client's wait before its next attempt ends at once.
+static TRY_NOW: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// The next attempt to reach Home Assistant starts now (the offline screen's "Try now").
+pub fn try_now() {
+    let (asked, wake) = &TRY_NOW;
+    *asked.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    wake.notify_all();
+}
+
+/// Waits `wait` before the next attempt, less when "Try now" comes meanwhile; true when it did.
+fn wait_or_try_now(wait: Duration) -> bool {
+    let (asked, wake) = &TRY_NOW;
+    let guard = asked.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut guard, _) = wake.wait_timeout_while(guard, wait, |asked| !*asked).unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *guard)
+}
+
+/// A "Try now" from before this attempt is spent by it.
+fn clear_try_now() {
+    *TRY_NOW.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
 }
 
 /// Settings the UI thread can change while the client runs.
@@ -804,8 +829,10 @@ fn classify(e: &str) -> Failure {
 /// Retry delays: without network every 0.5 s during the first minute after
 /// the start (Wi-Fi comes up a few seconds after the app, and the first screen
 /// waits for this connection), then every 5 s; while Home Assistant does not
-/// answer 2, 4, 8, then every 10 s. A failure is logged when its cause
+/// answer 2, 4, 8, then every 10 s. "Try now" (`try_now`) ends a wait at once
+/// and starts the delays from 2 s again. A failure is logged when its cause
 /// changes, not on every try, and the recovery with the length of the outage.
+/// While it fails, each wait and each new attempt is reported (`Event::Retry`).
 pub fn spawn(
     ws_url: String,
     shared: Arc<Shared>,
@@ -826,6 +853,10 @@ pub fn spawn(
             if !reloading && failing_since.get().is_none() {
                 emit(Event::Status { text: "Connecting to Home Assistant…".into(), connected: false });
             }
+            if failing_since.get().is_some() {
+                emit(Event::Retry { ms: 0 });
+            }
+            clear_try_now();
             let started = Instant::now();
             let result = session(&ws_url, &shared, &auth, &commands, &|event| {
                 if let Event::Status { connected: true, .. } = event {
@@ -872,14 +903,21 @@ pub fn spawn(
             emit(Event::Status { text, connected: false });
             if failure == Failure::Offline {
                 let wait = if client_started.elapsed() < Duration::from_secs(60) { 500 } else { 5000 };
-                std::thread::sleep(Duration::from_millis(wait));
+                emit(Event::Retry { ms: wait });
+                if wait_or_try_now(Duration::from_millis(wait)) {
+                    delay = 2;
+                }
                 continue;
             }
             if started.elapsed() > Duration::from_secs(60) {
                 delay = 2;
             }
-            std::thread::sleep(Duration::from_secs(delay));
-            delay = (delay * 2).min(10);
+            emit(Event::Retry { ms: delay * 1000 });
+            if wait_or_try_now(Duration::from_secs(delay)) {
+                delay = 2;
+            } else {
+                delay = (delay * 2).min(10);
+            }
         }
     });
 }
@@ -887,6 +925,29 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn try_now_ends_the_wait_before_the_next_attempt() {
+        clear_try_now();
+        let start = Instant::now();
+        assert!(!wait_or_try_now(Duration::from_millis(60)));
+        assert!(start.elapsed() >= Duration::from_millis(60));
+        // a tap during a 10 s wait: the next attempt starts at once
+        let tap = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            try_now();
+        });
+        let start = Instant::now();
+        assert!(wait_or_try_now(Duration::from_secs(10)));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tap.join().unwrap();
+        // spent: the wait after it is a full one again
+        assert!(!wait_or_try_now(Duration::from_millis(10)));
+        // a tap before the attempt started is spent by that attempt
+        try_now();
+        clear_try_now();
+        assert!(!wait_or_try_now(Duration::from_millis(10)));
+    }
 
     #[test]
     fn the_websocket_follows_no_redirect() {
