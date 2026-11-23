@@ -60,6 +60,7 @@ pub struct DeviceState {
     pub lightning: bool,
     /// The time format: true 24-hour, false 12-hour.
     pub time_24h: bool,
+    pub boot_sound: bool,
     pub screen_on: bool,
     pub dashboards: Vec<(String, String)>,
     pub dashboard: String,

@@ -218,6 +218,7 @@ export component SettingsLayer inherits Rectangle {
     in property <[string]> saver-options;     // screensaver after: Never, 30 s, 1 min …
     in property <int> saver-index;
     in property <int> saver-style;            // 0 a clock, 1 screen off
+    in property <bool> boot-sound: true;      // the tone at start-up
     in property <[string]> wake-options;      // the voice satellite's wake words (their phrases)
     in property <int> wake1: -1;              // index in wake-options, -1 none
     in property <[string]> wake-options2;     // the second one's: "None" first
@@ -555,7 +556,7 @@ export component SettingsLayer inherits Rectangle {
     }
 
 
-    // ------------------------------------------------------------------ 6 display: theme, brightness, time format, screensaver
+    // ------------------------------------------------------------------ 6 display: theme, brightness, time format, screensaver, boot
     if root.view == 6: Rectangle {
         background: Brand.bg;
         TouchArea { }
@@ -584,6 +585,11 @@ export component SettingsLayer inherits Rectangle {
                     PageRow { label: "Screensaver"; control-w: 220px;
                         Segmented { x: parent.width - 14px - 220px; y: 10px; width: 220px; options: ["Clock", "Screen off"]; selected: root.saver-style;
                             picked(i) => { Act.act("set.saver.style", i); } } }
+                }
+                // boot
+                PageCard {
+                    PageRow { label: "Boot sound"; first: true; control-w: 56px;
+                        Toggle { x: parent.width - 14px - 56px; y: 14px; on: root.boot-sound; toggled => { Act.act("set.bootsound", ""); } } }
                 }
             }
         }

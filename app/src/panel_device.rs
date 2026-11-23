@@ -101,6 +101,7 @@ pub fn states(s: &DeviceState) -> Map<String, Value> {
     m.insert("child_lock".into(), s.child_lock.into());
     m.insert("rain_on_glass".into(), s.rain_on_glass.into());
     m.insert("lightning".into(), s.lightning.into());
+    m.insert("boot_sound".into(), s.boot_sound.into());
     m.insert("display_mode".into(), label(&DISPLAY_MODES, &s.display_mode));
     m.insert("time_format".into(), label(&TIME_FORMATS, if s.time_24h { "24" } else { "12" }));
     m.insert("illuminance".into(), s.lux.into());
@@ -170,7 +171,7 @@ pub fn command(key: &str, value: &Value, s: &DeviceState) -> Option<Control> {
             .and_then(|i| setting("screensaver_index", i.to_string())),
         "dashboard" => s.dashboards.iter().position(|(_, t)| *t == text).and_then(|i| setting("dashboard_index", i.to_string())),
         "brightness" => value.as_f64().and_then(|v| setting("brightness", format!("{}", v.round().clamp(1.0, 100.0) as i32))),
-        "auto_brightness" | "proximity_wake" | "child_lock" | "rain_on_glass" | "lightning" => value.as_bool().and_then(|v| setting(key, v.to_string())),
+        "auto_brightness" | "proximity_wake" | "child_lock" | "rain_on_glass" | "lightning" | "boot_sound" => value.as_bool().and_then(|v| setting(key, v.to_string())),
         "restart_app" | "reboot" => setting(key, String::new()),
         // (the place of a page among the pages shown, or "next" / "previous": one page on or back, as a swipe)
         "page" => match text {

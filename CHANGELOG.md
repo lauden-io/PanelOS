@@ -40,9 +40,11 @@
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
 - A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
 - A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. With several panels the panel list, the All panels cards and the panel switcher show it too.
+- The panel's boot sound can be switched off in the PanelOS page's Display section (a Boot card) and with the Boot sound switch of the panel's device.
 
 ### Panel app
 - No black screen between the start logo and the start page.
+- A boot sound, at the panel's volume, which can be switched off on the Display page (on by default).
 
 ### Build
 - `tools/panelos_package.py` builds an update package, makes the signing keys (passphrase-protected), signs a package after checking every part, and checks one.
