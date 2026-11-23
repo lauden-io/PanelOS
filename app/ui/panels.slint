@@ -282,7 +282,9 @@ export component TimerIsland inherits Rectangle {
             x: (parent.width - root.rest-w) / 2; y: (parent.height - 28px) / 2; width: root.rest-w; height: 28px;
             opacity: root.body-o;
             spacing: 0;
-            for seg[i] in [root.t0, root.t1]: HorizontalLayout {
+            // two places (a list of the two timers was made anew at every second they count, and both places with it)
+            for k[i] in 2: cell := HorizontalLayout {
+                property <TimerInfo> seg: i == 0 ? root.t0 : root.t1;
                 visible: i < root.timers.length;
                 width: i < root.timers.length ? self.preferred-width : 0px;
                 spacing: 0;
@@ -290,11 +292,11 @@ export component TimerIsland inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 9px; padding-right: 11px; spacing: 6px; alignment: start;
                     VerticalLayout { alignment: center;
-                        IslandRing { fr: seg.fr; paused: seg.paused; bars: root.lab; track: root.track;
-                            arc: seg.urgent ? root.alert : seg.paused ? seg.tint.with-alpha(0.5) : seg.tint; } }
-                    if seg.label != "": Text { text: seg.label; max-width: 92px; font-size: 13px; font-weight: 500; color: root.lab; vertical-alignment: center; overflow: elide; }
-                    Text { text: seg.text; min-width: seg.hours ? probe-h.preferred-width : probe-m.preferred-width; font-size: 15px; font-weight: 600;
-                        color: seg.urgent ? root.alert : seg.paused ? root.lab : root.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        IslandRing { fr: cell.seg.fr; paused: cell.seg.paused; bars: root.lab; track: root.track;
+                            arc: cell.seg.urgent ? root.alert : cell.seg.paused ? cell.seg.tint.with-alpha(0.5) : cell.seg.tint; } }
+                    if cell.seg.label != "": Text { text: cell.seg.label; max-width: 92px; font-size: 13px; font-weight: 500; color: root.lab; vertical-alignment: center; overflow: elide; }
+                    Text { text: cell.seg.text; min-width: cell.seg.hours ? probe-h.preferred-width : probe-m.preferred-width; font-size: 15px; font-weight: 600;
+                        color: cell.seg.urgent ? root.alert : cell.seg.paused ? root.lab : root.ink; horizontal-alignment: right; vertical-alignment: center; }
                 }
             }
             if root.more > 0: VerticalLayout { alignment: center; Rectangle { width: 1px; height: 14px; background: root.track; } }
