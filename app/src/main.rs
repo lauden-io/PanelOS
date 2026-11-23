@@ -24,6 +24,8 @@ mod devlog;
 mod display;
 mod draw;
 mod esphome;
+#[cfg(test)]
+mod frame_tests;
 mod glass;
 #[cfg(feature = "gpu")]
 mod glass_gl;

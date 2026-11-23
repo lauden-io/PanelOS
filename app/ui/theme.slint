@@ -48,6 +48,48 @@ export global Clock {
     in-out property <bool> h24: true;
 }
 
+// Slow movers glide in sub-pixel steps, but a frame at every refresh of the screen (60 a second) is more than a slow
+// drift needs: such a mover asks for a frame only once it has gone `step` pixels. Even a nearly black frame costs the
+// panel about 12 ms of one core (the wandering clock on the screensaver: 70 % of a core at 60 frames a second).
+export global Glide {
+    // the largest step of a slow mover from one frame to the next, px (at 20 px/s, 1/8 px needs every refresh)
+    in-out property <float> step: 0.125;
+}
+
+// The animation clock for something that moves at most `speed` px/s: it advances every `slow-frames` refreshes, as
+// many as keep each step within `Glide.step`, and at every refresh for a faster motion, while `fast` (a bounce, a
+// burst) or while not `running`.
+export component GlideClock {
+    in property <float> speed;
+    in property <bool> fast;
+    in property <bool> running: true;
+    // another timer that draws anyway (a breathing colon) takes the steps (`sample()`): no frames of its own in between
+    in property <bool> driven;
+    public function sample() { root.sampled = animation-tick(); }
+    // refreshes per step (at most 30: two frames a second)
+    out property <int> slow-frames: max(1, min(30, Math.floor(Glide.step * 60 / max(0.01, root.speed))));
+    // the time, for bindings in place of animation-tick()
+    out property <duration> now: root.stepping ? root.sampled : animation-tick();
+    property <duration> sampled;
+    // stepping is switched on only right after a fresh sample (in the change handler), so the clock never goes back to
+    // an old one
+    property <bool> want-steps: root.running && !root.fast && root.slow-frames > 1;
+    property <bool> stepping;
+    init => {
+        root.sampled = animation-tick();
+        root.stepping = root.want-steps;
+    }
+    changed want-steps => {
+        root.sampled = animation-tick();
+        root.stepping = root.want-steps;
+    }
+    Timer {
+        interval: root.slow-frames * 1000ms / 60;
+        running: root.stepping && !root.driven;
+        triggered => { root.sampled = animation-tick(); }
+    }
+}
+
 export global Theme {
     in-out property <bool> dark: true;
     // the palette between light (0) and dark (1): the app's theme switch eases it over 0.4 s, every colour with it
