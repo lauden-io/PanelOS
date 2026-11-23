@@ -34,7 +34,7 @@ fn default_port() -> u16 {
 
 impl AppConfig {
     pub fn load() -> Result<Self, String> {
-        let path = std::env::var("NSPANEL_CONFIG").unwrap_or_else(|_| format!("{PERSIST_DIR}/app.json"));
+        let path = crate::dev::env("NSPANEL_CONFIG").unwrap_or_else(|| format!("{PERSIST_DIR}/app.json"));
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
         let mut cfg: AppConfig = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
         cfg.ha_url = cfg.ha_url.trim_end_matches('/').to_string();

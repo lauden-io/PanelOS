@@ -165,7 +165,7 @@ pub fn set_panel_user(device: &Mutex<DeviceState>, id: &str, name: &str) -> bool
     }
     d.ha_user = id.to_string();
     drop(d);
-    eprintln!("nspanel-app: logged in to Home Assistant as '{name}' (user {id}): reported as the Panel user sensor");
+    eprintln!("nspanel-app: logged in to Home Assistant as '{}' (user {}): reported as the Panel user sensor", crate::dev::private(name), crate::dev::private(id));
     USER_CHANGED.store(true, Ordering::SeqCst);
     true
 }
@@ -374,7 +374,7 @@ fn handle_voice(kind: u32, payload: &[u8], voice: &VoiceLink, stream: &mut Conn,
                     .filter(|(k, _)| k != "tts_output" && k != "token")
                     .map(|(k, v)| format!("{k}={}", v.chars().take(100).collect::<String>()))
                     .collect();
-                eprintln!("nspanel-app: Assist event {} {}", m.event_type, short.join(" "));
+                eprintln!("nspanel-app: Assist event {} {}", m.event_type, crate::dev::private(short.join(" ")));
                 if m.event_type == 99 {
                     let mut rx = TTS_RX.lock().unwrap();
                     if rx.0.is_some() {
@@ -408,7 +408,7 @@ fn handle_voice(kind: u32, payload: &[u8], voice: &VoiceLink, stream: &mut Conn,
             if let Ok(m) = VoiceAssistantTimerEventResponse::decode(payload) {
                 eprintln!(
                     "nspanel-app: timer event {} id={} name='{}' total={} left={} active={}",
-                    m.event_type, m.timer_id, m.name, m.total_seconds, m.seconds_left, m.is_active
+                    m.event_type, m.timer_id, crate::dev::private(&m.name), m.total_seconds, m.seconds_left, m.is_active
                 );
                 control(Control::Timer {
                     kind: m.event_type,
@@ -605,7 +605,7 @@ fn serve(
             return Ok(());
         }
         while let Some((kind, payload)) = stream.take_frame()? {
-            if std::env::var_os("NSPANEL_API_DEBUG").is_some() && kind != 106 {
+            if crate::dev::flag("NSPANEL_API_DEBUG") && kind != 106 {
                 eprintln!("nspanel-app: API rx type {kind} ({} bytes)", payload.len());
             }
             match handle_basic(&mut stream, kind, &payload)? {
@@ -677,7 +677,7 @@ fn connection(
     let mut conn = Conn::accept(stream, device_name(), &mac_plain())?;
     eprintln!(
         "nspanel-app: ESPHome API connection from {} ({})",
-        conn.peer(),
+        crate::dev::private(conn.peer()),
         if conn.keyed {
             "encrypted"
         } else if conn.encrypted() {
@@ -746,13 +746,13 @@ pub fn spawn(
             if !allowed().iter().any(|ip| api_link::same_host(*ip, peer.ip())) {
                 // Logged once a minute per host.
                 if refused.is_none_or(|(ip, t)| ip != peer.ip() || t.elapsed() > Duration::from_secs(60)) {
-                    eprintln!("nspanel-app: ESPHome API connection from {peer} refused (not Home Assistant; app.json api_allow adds hosts)");
+                    eprintln!("nspanel-app: ESPHome API connection from {} refused (not Home Assistant; app.json api_allow adds hosts)", crate::dev::private(&peer));
                     refused = Some((peer.ip(), Instant::now()));
                 }
                 continue;
             }
             if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-                eprintln!("nspanel-app: ESPHome API connection from {peer} refused ({MAX_CONNECTIONS} open)");
+                eprintln!("nspanel-app: ESPHome API connection from {} refused ({MAX_CONNECTIONS} open)", crate::dev::private(&peer));
                 continue;
             }
             active.fetch_add(1, Ordering::SeqCst);
@@ -761,9 +761,9 @@ pub fn spawn(
                 // A malformed message must not take the API down: a panic ends this connection only.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connection(stream, &state, &main, &takeover)));
                 match result {
-                    Ok(Ok(())) => eprintln!("nspanel-app: ESPHome API connection from {peer} ended"),
-                    Ok(Err(e)) => eprintln!("nspanel-app: ESPHome API connection from {peer} ended: {e}"),
-                    Err(_) => eprintln!("nspanel-app: ESPHome API connection from {peer} ended by a panic"),
+                    Ok(Ok(())) => eprintln!("nspanel-app: ESPHome API connection from {} ended", crate::dev::private(&peer)),
+                    Ok(Err(e)) => eprintln!("nspanel-app: ESPHome API connection from {} ended: {e}", crate::dev::private(&peer)),
+                    Err(_) => eprintln!("nspanel-app: ESPHome API connection from {} ended by a panic", crate::dev::private(&peer)),
                 }
                 active.fetch_sub(1, Ordering::SeqCst);
             });

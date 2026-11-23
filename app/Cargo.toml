@@ -41,6 +41,10 @@ snow = "=0.9.6"
 # Sendspin player (Music Assistant): PSK ids, base64url identities
 sha2 = "0.10"
 base64 = "0.22"
+# Updates from Home Assistant: the manifest's ed25519 signature (verify only), and the boot image's SHA-1 id field
+# as mkbootimg writes it (nothing checks that field; it keeps the image byte for byte the build's)
+ed25519-dalek = { version = "2.1", default-features = false }
+sha1 = "0.11"
 # GPU renderer (feature "gpu"): Skia on OpenGL ES through EGL on a GBM surface.
 # The Skia renderer crate is Slint's own (same version as slint, pinned).
 i-slint-renderer-skia = { version = "=1.19.0", default-features = false, features = ["opengl"], optional = true }
@@ -53,7 +57,10 @@ glow = { version = "0.18", optional = true }
 skia-safe = { version = "=0.157.0", default-features = false, features = ["gl"], optional = true }
 
 [features]
-default = []
+default = ["dev-aids"]
+# The development aids (app/src/dev.rs, docs/security.md): the touch FIFO, the test files and switches, the
+# screenshot signal, the development log copies. A release build leaves them out (--no-default-features).
+dev-aids = []
 # The UI on the GPU (Mesa from the web bundle); without it the software renderer draws.
 gpu = ["dep:i-slint-renderer-skia", "dep:gbm", "dep:drm014", "dep:glutin", "dep:raw-window-handle", "dep:glow", "dep:skia-safe"]
 

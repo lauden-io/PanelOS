@@ -35,7 +35,7 @@ pub fn take(most: usize) -> Vec<String> {
 
 /// True on a development install.
 pub fn enabled() -> bool {
-    Path::new("/mnt/data/panelos-ui-dev/bin/nspanel-app").exists()
+    crate::dev::ON && Path::new("/mnt/data/panelos-ui-dev/bin/nspanel-app").exists()
 }
 
 /// Starts the copier (only on a development install).

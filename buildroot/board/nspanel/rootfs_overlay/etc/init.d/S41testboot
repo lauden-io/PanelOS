@@ -1,17 +1,78 @@
 #!/bin/sh
-# Safety net for one-shot test boots. A new image is first booted once with
-# the misc boot command cleared ("nspanel-bootmode android", then
-# "reboot-to recovery"). If such a boot gets no network within 90 s, reboot:
-# the boot partition starts (the stock Android, or once Android is removed the
-# second PanelOS copy) and the previous image can be written back over ADB or
-# SSH without anyone at the panel. Normal boots (default boot = open system)
-# never reboot.
+# Safety net for test boots: a new image is first started once from the
+# recovery partition with the misc boot command cleared, so that any restart
+# brings up the boot partition (the previous PanelOS, or the stock Android
+# while it is there). Normal boots (default boot = open system) never restart.
+#
+# - An update from Home Assistant (app/src/update.rs) leaves a note with the
+#   version it tries. When this system is that version and runs from recovery,
+#   the app checks its health (Wi-Fi, Home Assistant, its screen, its bundles)
+#   and then makes it the default. If that has not happened within 180 s, the
+#   panel restarts into the previous version, which reports the failure.
+# - Started from the boot partition (after a roll back, or after a failed
+#   update) the boot partition is the default: nothing to guard.
+# - A test boot by hand ("nspanel-bootmode android", then "reboot-to
+#   recovery"): restarts when there is no network within 90 s.
+
+NOTE=/mnt/persist/nspanel/update/trying.json
+GUARD=180
 
 log() { echo "<4>nspanel-testboot: $*" > /dev/kmsg; }
+
+find_part() {
+	for d in /sys/class/block/mmcblk0p*; do
+		if grep -qx "PARTNAME=$1" "$d/uevent"; then
+			echo "/dev/$(basename "$d")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# The partition this system was started from: the one whose image header
+# carries the panelos.id of the kernel command line (the header's command
+# line: 512 bytes at offset 64, then 1024 at 608). Recovery is asked first.
+running_slot() {
+	id=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^panelos\.id=//p' | head -1)
+	[ -n "$id" ] || return 1
+	for s in recovery boot; do
+		dev=$(find_part "$s") || continue
+		if dd if="$dev" bs=32 skip=2 count=51 2>/dev/null | tr '\000' ' ' | tr ' ' '\n' | grep -qx "panelos.id=$id"; then
+			echo "$s"
+			return 0
+		fi
+	done
+	return 1
+}
 
 case "$1" in
 start)
 	nspanel-bootmode status 2>/dev/null | grep -q "open system" && exit 0
+	slot=$(running_slot)
+	version=$(cat /etc/panelos-version 2>/dev/null)
+	if [ -f "$NOTE" ]; then
+		tried=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$NOTE")
+		if [ "$slot" != recovery ] || [ -z "$version" ] || [ "$tried" != "$version" ]; then
+			# a note this system did not start as: the app reports the failed update
+			exit 0
+		fi
+		log "test boot of $version (update): restarting into the previous version unless it becomes the default within $GUARD s"
+		(
+			i=0
+			while [ $i -lt $GUARD ]; do
+				nspanel-bootmode status 2>/dev/null | grep -q "open system" && { log "$version is the default now"; exit 0; }
+				sleep 1
+				i=$((i + 1))
+			done
+			log "$version did not pass its health check within $GUARD s, restarting into the boot partition"
+			sync
+			reboot
+		) &
+		exit 0
+	fi
+	if [ "$slot" = boot ]; then
+		exit 0
+	fi
 	log "test boot (default boot is not the open system): rebooting if there is no network within 90 s"
 	(
 		i=0

@@ -43,7 +43,7 @@ pub fn enabled() -> bool {
         0 => false,
         1 => true,
         _ => {
-            let on = std::env::var_os("NSPANEL_WEB_STATS").is_some();
+            let on = crate::dev::flag("NSPANEL_WEB_STATS");
             ENABLED.store(on as u8, Ordering::Relaxed);
             on
         }

@@ -100,7 +100,7 @@ fn spawn(ha_url: String, auth: Arc<Auth>) -> Sender<(String, String)> {
             let px = match fetch(&ha_url, &auth, &url) {
                 Ok(px) => Some(px),
                 Err(e) => {
-                    eprintln!("nspanel-app: profile picture: {e}");
+                    eprintln!("nspanel-app: profile picture: {}", crate::dev::private(&e));
                     None
                 }
             };

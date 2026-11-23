@@ -1,13 +1,19 @@
 #!/bin/sh
 # UI bundle: the panel app built for the GPU together with the pictures and
-# fonts of its pages, a SquashFS image on the data partition (or on the
-# persistent one), mounted at /opt/panelos-ui. It runs with the GPU libraries
-# of the web bundle (/opt/panelos-web). Without both bundles the app in the
-# image draws its system screens with the software renderer.
+# fonts of its pages, a SquashFS image mounted at /opt/panelos-ui. It runs
+# with the GPU libraries of the web bundle (/opt/panelos-web). Without both
+# bundles the app in the image draws its system screens with the software
+# renderer.
 #
 # Development: a directory /mnt/data/panelos-ui-dev with the same layout
-# (bin/nspanel-app, share/...) is used instead of an image when it exists.
+# (bin/nspanel-app, share/...) is used instead of an image when it exists
+# (not in a release image: /etc/panelos-build says which).
+# Otherwise the image of the running version (an update from Home Assistant
+# keeps each version's bundles in panelos/system/<version> on the data
+# partition, or on the persistent one while the stock Android keeps the data
+# partition), else the image tools/install_bundles.sh put on the panel.
 
+VERSION=$(cat /etc/panelos-version 2>/dev/null)
 ROOT=/opt/panelos-ui
 DEV=/mnt/data/panelos-ui-dev
 
@@ -17,19 +23,19 @@ case "$1" in
 start)
 	mkdir -p "$ROOT"
 	mountpoint -q "$ROOT" && exit 0
-	if [ -x "$DEV/bin/nspanel-app" ]; then
+	if [ -x "$DEV/bin/nspanel-app" ] && [ "$(cat /etc/panelos-build 2>/dev/null)" != release ]; then
 		mount --bind "$DEV" "$ROOT" && log "UI from $DEV (development)"
 		exit 0
 	fi
-	for IMG in /mnt/data/panelos-ui.squashfs /mnt/persist/panelos-ui.squashfs; do
-		if [ -f "$IMG" ]; then
-			if mount -t squashfs -o loop,ro "$IMG" "$ROOT"; then
-				log "UI bundle mounted from $IMG"
-			else
-				log "cannot mount $IMG"
-			fi
+	sets=""
+	[ -n "$VERSION" ] && sets="/mnt/data/panelos/system/$VERSION/panelos-ui.squashfs /mnt/persist/panelos/system/$VERSION/panelos-ui.squashfs"
+	for IMG in $sets /mnt/data/panelos-ui.squashfs /mnt/persist/panelos-ui.squashfs; do
+		[ -f "$IMG" ] || continue
+		if mount -t squashfs -o loop,ro "$IMG" "$ROOT"; then
+			log "UI bundle mounted from $IMG"
 			exit 0
 		fi
+		log "cannot mount $IMG"
 	done
 	;;
 stop)

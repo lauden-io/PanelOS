@@ -77,7 +77,7 @@ pub fn spawn(
         match result {
             Ok(frame) => deliver(frame),
             Err(e) => {
-                eprintln!("nspanel-app: camera {entity}: {e}");
+                eprintln!("nspanel-app: camera {entity}: {}", crate::dev::private(&e));
                 std::thread::sleep(Duration::from_secs(3));
             }
         }

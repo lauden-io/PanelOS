@@ -458,7 +458,11 @@ Do steps 1–2, 5–6 and 8–13 for each further panel. Steps 3, 4 and 7 are no
 
 ## Updating later
 
-Until PanelOS can update itself (planned: updates from Home Assistant's Settings → Updates, without a computer), an update is built and written from the computer, the same way as the install.
+From 0.1.0 on, PanelOS updates itself from Home Assistant: the panel shows up under Settings → Updates and on the PanelOS page, and an install there downloads the new version in the background, writes it next to the running one and restarts into it at a quiet moment ([home_assistant.md](home_assistant.md)). The previous version stays in the boot partition: a new version that does not start or does not reach Home Assistant within three minutes is left again by itself, and "Roll back" goes back to it later. This needs the stock Android removed (step 14); with Android kept the update goes to recovery alone, and a failure ends in Android.
+
+The official releases are signed with the project's key, and the panel installs only packages signed with a key in its own system. A system you built yourself trusts the key you give the build (`PANELOS_BUILDER_KEY=/path/to/builder.pem tools/build_image.sh`, the public half of a key made with `tools/panelos_package.py keygen`); install it once with the steps below, and from then on your own packages (`PACKAGE=1 tools/build_image.sh`, signed with `tools/panelos_package.py sign`) install from Home Assistant as a package you add there.
+
+Without Home Assistant, or for a system with another key, an update is built and written from the computer, the same way as the install.
 
 1. In the Ubuntu window, become root (`sudo -i`) and build the new version once. One build serves all your panels:
 

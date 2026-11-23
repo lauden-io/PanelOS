@@ -8,6 +8,7 @@ A panel like this mostly sits on a home network, behind the router, among people
 - every service checks its own clients (there is no firewall to lean on): the ESPHome API by address and key, Sendspin by its Noise handshake, with limits on connections, message sizes and handshake time;
 - in the Home Assistant integration, a user who has not been shown to be the panel's own cannot change which device counts as the panel, and widgets sent from the panel are refused while editing on the panel is switched off;
 - input from the network is bounded before it is held in memory (pictures, sounds);
+- an update from Home Assistant is installed only when it is signed by a key built into the panel's own system, and every part matches the signed manifest;
 - the build takes its dependencies only as locked, and the prebuilt Skia library only when its SHA-256 matches the pinned one.
 
 What is still open, and why, is listed below with the rest.
@@ -20,7 +21,7 @@ The panel listens on:
 |---|---|---|
 | TCP 6053 | ESPHome native API (`app/src/esphome.rs`, `app/src/api_link.rs`) | Home Assistant only, encrypted |
 | TCP 8928 | Sendspin player (`app/src/sendspin.rs`) | a paired Music Assistant; end-to-end encrypted (Noise KKpsk2), no unpaired access |
-| TCP 22 | SSH (dropbear) | the holder of the SSH key in the image |
+| TCP 22 | SSH (dropbear), development images only | the holder of the SSH key in the image |
 | UDP 5353 | mDNS (`app/src/mdns.rs`) | answers only to the panel's own network |
 | TCP 8080 | login callback (`app/src/pairing.rs`) | only until the panel is paired |
 
@@ -126,6 +127,7 @@ wpa_supplicant runs with a copy, `/tmp/wpa_supplicant.conf` (0600). While a netw
 
 ## SSH
 
+- A release image has no SSH server and no key (see "Development aids").
 - Root logs in with the SSH key only; the root password is locked, also on the serial console.
 - The host key is created on the first start and kept in `/mnt/persist/nspanel/dropbear_ed25519_host_key` (`S49sshhostkey`), so it survives reboots and updates. The commands in the guides accept it the first time and check it after (`/root/.ssh/panelos_known_hosts`). If it ever changes on purpose (e.g. after restoring the stock firmware): `ssh-keygen -R <panel IP> -f /root/.ssh/panelos_known_hosts`.
 
@@ -136,9 +138,20 @@ wpa_supplicant runs with a copy, `/tmp/wpa_supplicant.conf` (0600). While a netw
 - Rust crates are pinned with checksums in `app/Cargo.lock`, and the app is built with exactly those (`cargo build --locked`).
 - The GPU app's prebuilt Skia, which skia-bindings would download from GitHub without a checksum, is fetched by `tools/build_app.sh`, checked against `tools/skia-binaries.sha256` and only then handed to skia-bindings. The script works out beforehand which binaries skia-bindings will want and stops before the build when they are not pinned, so skia-bindings never falls back to building Skia from sources it downloads unchecked.
 
+## Updates
+
+Updates come from Home Assistant (`app/src/update.rs`; the integration's side is in [home_assistant.md](home_assistant.md)). A package (`tools/panelos_package.py`) is a manifest, its Ed25519 signature over the manifest's exact bytes, and the parts the manifest lists with their size and SHA-256: the kernel, the ramdisk, the UI bundle and the web bundle. It carries no second stage: that holds each panel's own stock device tree, so the panel takes its own from the image it runs.
+
+- **Which keys count.** The image carries the public keys it trusts in `/etc/panelos/keys`: the project's release key and its offline backup key (`tools/keys/`), and in a system someone built, that builder's own key (`PANELOS_BUILDER_KEY` for `tools/build_image.sh`). A package signed by any other key is refused. So a self-built system goes onto a panel only with the command-line install tools, never through Home Assistant; from then on that panel takes its builder's packages. The panel reports its keys to the integration, which checks a package against them too, only to refuse it early: the panel decides.
+- **What is checked.** Before anything is written: the signature, the model, that the package is the version Home Assistant offered, the oldest version it may update from, and each part's SHA-256 while it arrives (a part that does not match is thrown away). The kernel and the ramdisk are hashed again right before they are written, and every write to a boot partition is read back from the eMMC and compared. The bundles kept for the running and the previous version are locked (immutable attribute) and checked against their signed manifest after each start; a damaged one is fetched again from Home Assistant.
+- **The keys.** The private keys are made and kept on my computer (`tools/panelos_package.py keygen`): PKCS#8, encrypted with a passphrase that is typed in a terminal and never stored, so the release key's file may sit in a synced folder; the backup key stays offline. GitHub Actions builds the packages without any key (`.github/workflows/build-package.yaml`); signing is a step of its own on my computer (`sign`, which checks every part against the manifest first).
+- **What it protects.** The way to the panel: it fetches a package from Home Assistant over plain HTTP on the local network, so without the signature anyone on that network, or a Home Assistant that is not to be trusted, could hand it a system. With it they can only offer a package signed with one of the panel's keys.
+- **No way down.** A version older than the running one is refused before anything is fetched, so an old signed package with a known flaw cannot be put back on a panel through Home Assistant. The way back is Roll back: the previous version in the boot partition, which that panel ran before.
+- **What not.** Root on the panel, or physical access, still means full control: there is no verified boot (below), and the bundles are mounted at start before their check runs. Someone who has the release key and its passphrase can sign anything; a panel trusts the backup key as well, and replacing a key needs a new image.
+
 ## Development aids
 
-These stay on while PanelOS is in development; they make testing and debugging possible without opening the panel. A release image has to leave them out.
+These are in the development build; they make testing and debugging possible without opening the panel. The release build (`RELEASE=1 tools/build_image.sh`, the images and packages of the GitHub releases) leaves them out with one switch: the app without its `dev-aids` feature (`app/src/dev.rs`: no touch FIFO, no test files or switches, no screenshot signal, no development log copies and no UI from `/mnt/data/panelos-ui-dev`), no SSH key and no SSH server, no `S98logforward`, no `evtest`, `aplay` or `speaker-test`, and a kernel without `/dev/mem`, debugfs and magic SysRq (`kernel/configs/release.config`). In a release build's log the private details of the log lines below read "(hidden)": heard speech and answers (the voice pipeline's values, speech over a ring), the Home Assistant user's name and id, timer names, a music page's title, an alarm's music, show requests, the addresses of failed downloads, pictures and announcements, the pairing addresses, the peers of the ESPHome API, mDNS and Sendspin; the connection log's lines stay in its file only. Its app also takes away the web view's `console-log` switch before the helper starts. Both builds still have `i2c-tools` and `amixer` (the system uses `i2cset` and `amixer`) and the kernel's module support (no module is installed).
 
 | Aid | What it does | Risk |
 |---|---|---|
@@ -167,5 +180,5 @@ Switching these on needs root on the panel, which needs the SSH key. The log lin
 
 ## Not covered
 
-- **No verified boot.** The stock U-Boot starts whatever is in the boot partition; physical access (BOOT button and USB) or root on the panel means full control. The UI and web bundles are not signed either.
+- **No verified boot.** The stock U-Boot starts whatever is in the boot partition; physical access (BOOT button and USB) or root on the panel means full control. The UI and web bundles are mounted without a check: the ones an update installed are checked against their signed manifest after the start, the ones `tools/install_bundles.sh` puts on a panel not at all.
 - The panel app runs as root, and so does the web view, without a sandbox (see "Web view").

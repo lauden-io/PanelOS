@@ -4,6 +4,8 @@
 # Run as root in Linux/WSL after tools/build_image.sh has built host-rustc.
 #
 # Usage: tools/build_app.sh            -> $WORK/target/aarch64-unknown-linux-gnu/release/nspanel-app
+#        RELEASE=1 tools/build_app.sh  -> the same without the development aids (docs/security.md);
+#                                         give it its own WORK (tools/build_image.sh RELEASE=1 does)
 #        GPU=1 tools/build_app.sh      -> the same with the UI on the GPU (feature "gpu"):
 #                                         $WORK-gpu/target/.../nspanel-app, links libgbm from the
 #                                         web bundle's Buildroot output (BRWEB, run with its libraries)
@@ -107,6 +109,10 @@ fi
 export PANELOS_UI_DIR="${PANELOS_UI_DIR:-/opt/panelos-ui/share/ui}"
 mkdir -p "$PANELOS_UI_DIR"
 rsync -a --delete "$WORK/src/ui/" "$PANELOS_UI_DIR/"
+# RELEASE=1: the release build, without the development aids (feature "dev-aids", docs/security.md)
+if [ "${RELEASE:-0}" = 1 ]; then
+    FEATURES+=(--no-default-features)
+fi
 cargo build --locked --release --target aarch64-unknown-linux-gnu "${FEATURES[@]}"
 if [ "$GPU" = 1 ]; then
     # skia-bindings' own key is the one worked out above (else the checked archive does not fit its features)

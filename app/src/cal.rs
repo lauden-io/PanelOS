@@ -240,7 +240,7 @@ fn fetch(url: &str, auth: &Arc<crate::auth::Auth>, calendars: &[String]) -> Vec<
         let query = format!("{url}/api/calendars/{cal}?start={}&end={}", enc(&iso(from)), enc(&iso(to)));
         let resp = ureq::get(&query).set("Authorization", &format!("Bearer {token}")).timeout(Duration::from_secs(10)).call();
         let Ok(resp) = resp else {
-            eprintln!("nspanel-app: calendar {cal}: {}", resp.err().map(|e| e.to_string()).unwrap_or_default());
+            eprintln!("nspanel-app: calendar {cal}: {}", crate::dev::private(resp.err().map(|e| e.to_string()).unwrap_or_default()));
             continue;
         };
         let mut body = String::new();

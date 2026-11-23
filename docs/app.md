@@ -173,6 +173,13 @@ Heat: the SoC temperature after eight minutes in each view, one after the other 
 - Recorded sensors are sent only after a set change (`report_device` in `main.rs`, steps in `settings.rs` `Reporting`, set in the integration's options): illuminance by a share of the last value sent (default 15 %, at least 5 lx), SoC temperature (1 °C) and Wi-Fi signal (3 dB) on five-minute averages of once-a-minute readings. Details in [home_assistant.md](home_assistant.md#sensor-reporting).
 - rtw88 does not fill `/proc/net/wireless`; the Wi-Fi signal comes from `iw dev wlan0 link`.
 
+## Updates
+
+- `src/update.rs` runs in its own thread, below the UI's priority: it takes the integration's `update` commands (stage, restart, roll back, cancel) from the subscription and puts its state into the report (`update`). How it works and why: [decisions.md](decisions.md#updates); what the signature protects: [security.md](security.md#updates).
+- `src/update_pkg.rs` reads and checks a package's manifest and its signature (Ed25519, the keys in `/etc/panelos/keys`); `src/bootimg.rs` reads the slots' boot image headers and puts the new image together with the panel's own second stage.
+- The slot logic runs against a `System` (the partitions, the boot command, the restart) and a `Fetch` (the integration's file view), so the tests drive it on a fake panel: updates, test starts that pass or fail, power cuts at each step, cancelled and resumed downloads, a stock Android kept, the bundle sets kept, retired, reused and repaired.
+- The health check of a new version's first start waits for the Wi-Fi, the Home Assistant login (`ha.rs`), the first frame of the app (`main.rs`) and the version's bundles mounted from its own set; the quiet moment for the restart comes from the UI thread (no ring, voice, sound or touch for two minutes).
+
 ## Voice satellite
 
 - The panel is an Assist satellite through the same ESPHome API connection (`VOICE_FEATURES` = voice assistant, speaker, API audio, timers, announcements; Home Assistant only offers the wake word selects when the announce flag is set). Home Assistant shows it as an assist satellite with Assistant / Assistant 2 and Wake word / Wake word 2 selects, like ESPHome voice satellites. The panel reports its wake words to the integration (`wake_words` in `panelos/report`), which keeps those selects and Home Assistant's configuration of the satellite in line with them (`custom_components/panelos/wake_words.py`; Home Assistant itself takes a satellite's wake word into the selects only when it has exactly one, and a select set alone sends the panel only the words the selects show).

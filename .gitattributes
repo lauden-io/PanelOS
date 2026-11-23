@@ -4,3 +4,6 @@ branding/**/*.html linguist-generated
 app/vendor/** linguist-vendored
 # Test store files and expected configs are compared byte for byte.
 tools/wifi_import_test/** -text
+# The boot image and update package test files are compared byte for byte.
+app/src/testdata/bootimg/** -text
+app/src/testdata/update/** -text

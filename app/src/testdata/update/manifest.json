@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "version": "0.1.1",
+  "model": "nspanel-pro-86",
+  "min_from": "0.1.0",
+  "min_integration": "0.1.0",
+  "released": "2026-12-01",
+  "boot": {
+    "cmdline": "console=ttyS2,1500000n8 panic=10 gpt rdinit=/init panelos.id=1d9febd26083270e",
+    "kernel_addr": 268468224,
+    "ramdisk_addr": 285212672,
+    "second_addr": 284164096,
+    "tags_addr": 268435712,
+    "page_size": 2048,
+    "os_version": 268697911
+  },
+  "parts": [
+    {
+      "name": "kernel",
+      "file": "kernel.bin",
+      "size": 16,
+      "sha256": "3dc42f0b7db7ea2bacfbc67ceaff4c4a8f6bc1610f694f5948c59df496c6a7b2"
+    },
+    {
+      "name": "ramdisk",
+      "file": "ramdisk.cpio.xz",
+      "size": 17,
+      "sha256": "71c67cde96d354cc4cd29e7da6bf04c5ec6e60a4ca017ba43cede77ec3884d68"
+    },
+    {
+      "name": "ui",
+      "file": "panelos-ui.squashfs",
+      "size": 12,
+      "sha256": "9850a31ad41e0a78d7f23ee7f0d6be88436b0b385884b663769748af98c562a3"
+    },
+    {
+      "name": "web",
+      "file": "panelos-web.squashfs",
+      "size": 13,
+      "sha256": "1b5c380258d80fb3ff9188b6511f7b4e9cfc2ffa43fb15712f63b1a188248e6d"
+    }
+  ]
+}

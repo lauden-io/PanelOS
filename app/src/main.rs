@@ -11,6 +11,7 @@ mod alerts;
 mod artwork;
 mod auth;
 mod avatars;
+mod bootimg;
 mod cal;
 mod cam;
 // Camera pictures: JPEG decode, frames through Home Assistant's camera proxy.
@@ -19,6 +20,7 @@ mod camera;
 mod clock;
 mod config;
 mod connlog;
+mod dev;
 mod device_options;
 mod devlog;
 mod display;
@@ -57,6 +59,8 @@ mod thermo;
 mod timezone;
 mod todo;
 mod touch;
+mod update;
+mod update_pkg;
 mod visit;
 mod voice;
 mod warp;
@@ -708,7 +712,7 @@ fn update_music(ui: &AppWindow, s: &mut UiState, full: bool) -> Vec<(String, Opt
             thread_local!(static SHOWN: RefCell<String> = const { RefCell::new(String::new()) });
             let shown = format!("{player}: {} \u{b7} {}", music.title, music.artist);
             if SHOWN.with(|v| v.replace(shown.clone())) != shown {
-                eprintln!("nspanel-app: music page shows {shown}");
+                eprintln!("nspanel-app: music page shows {}", dev::private(&shown));
             }
         }
         let art = s.arts.get(&player).cloned().unwrap_or_default();
@@ -1964,6 +1968,19 @@ fn stream_shot() {
 /// The link to Home Assistant is up (for the Wi-Fi link watch, which runs in its own thread).
 static HA_LINKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A quiet moment for an update's restart: no ring, no alert, no voice, no sound playing, nobody near or touching
+/// for two minutes.
+fn update_quiet(ui: &AppWindow) {
+    let quiet = with_state(|s| s.ringing.is_none() && s.critical.is_none())
+        && !ui.get_timers_ringing()
+        && !ui.get_voice_on()
+        && !voice::busy()
+        && !media::flowing()
+        && !sendspin::music_active()
+        && platform::idle_time() >= Duration::from_secs(update::QUIET_SECS);
+    update::set_quiet(quiet);
+}
+
 /// The local hour now (0..23).
 fn local_hour() -> u32 {
     pages::local_format(pages::now(), "%H").parse().unwrap_or(12)
@@ -2013,7 +2030,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         let entity = ma_player_entity(s);
         match value.strip_prefix("ma:") {
             Some(item) if !entity.is_empty() => {
-                eprintln!("nspanel-app: alarm music {item} on {entity}");
+                eprintln!("nspanel-app: alarm music {} on {entity}", dev::private(&item));
                 media::prepare_ramp(0.15, 30.0);
                 call("music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
                 s.music_asked = Some(Instant::now());
@@ -2903,7 +2920,7 @@ fn setup_handlers(ui: &AppWindow, browser: Arc<mdns::Browser>) {
                 }
                 match (found, saved) {
                     (Some(url), Some(Ok(()))) => {
-                        eprintln!("nspanel-app: setup: Home Assistant at {url} saved, restarting");
+                        eprintln!("nspanel-app: setup: Home Assistant at {} saved, restarting", dev::private(&url));
                         ui.set_setup_message(format!("Home Assistant found at {url}. Starting…").into());
                         ui.set_setup_message_kind(2);
                         // The supervisor starts the app again, now with settings.
@@ -2963,7 +2980,7 @@ fn handle_show(ui: &AppWindow, v: &Value) {
         return;
     }
     let seconds = v["seconds"].as_u64().unwrap_or(30);
-    eprintln!("nspanel-app: show request {v}");
+    eprintln!("nspanel-app: show request {}", dev::private(v));
     wake(ui);
     ui.set_set_view(0);
     // with seconds: shown until then, and back to where the panel was; 0: it stays, the screen awake until someone
@@ -3249,7 +3266,7 @@ fn start_pairing(ui: &AppWindow) {
                 format!("Scan with your phone and log in to Home Assistant ({}). The panel connects by itself.", config.ha_url)
                     .into(),
             );
-            eprintln!("nspanel-app: pairing page at {}, login URL {}", p.panel_url, p.authorize_url);
+            eprintln!("nspanel-app: pairing page at {}, login URL {}", dev::private(&p.panel_url), dev::private(&p.authorize_url));
         }
         Err(e) => {
             ui.set_pair_state(2);
@@ -3909,6 +3926,10 @@ fn update_web(ui: &AppWindow, s: &mut UiState) {
 
 /// Runs twice a second: theme, screensaver, proximity wake, backlight target.
 fn tick(ui: &AppWindow) {
+    update_quiet(ui);
+    if let Some((title, message)) = update::take_notice() {
+        popup(ui, "panelos-update", &title, &message);
+    }
     // a view shown for some seconds: its time is up (back to the page before, unless a ring holds the panel)
     if VISIT.with(|v| v.get()).and_then(|v| v.show).is_some_and(|(_, until)| Instant::now() >= until) {
         end_visit(ui, false);
@@ -3944,7 +3965,7 @@ fn tick(ui: &AppWindow) {
         // Proximity test view: on while the file exists. Its first line is
         // the integration time to test (a change of the line learns the
         // resting level anew), the rest a prompt shown above the reading.
-        let content = std::fs::read_to_string(PROXIMITY_TEST_FILE).ok();
+        let content = dev::ON.then(|| std::fs::read_to_string(PROXIMITY_TEST_FILE).ok()).flatten();
         let test = content.as_deref().map(|c| c.lines().next().unwrap_or("").trim().to_string());
         if let Some(c) = content.as_deref() {
             ui.set_prox_test_prompt(c.lines().skip(1).collect::<Vec<_>>().join("\n").into());
@@ -3973,7 +3994,7 @@ fn tick(ui: &AppWindow) {
         if s.touch_test_manual && s.touch_started.is_some_and(|t| t.elapsed() > Duration::from_secs(90)) {
             s.touch_test_manual = false;
         }
-        let touch_test = std::path::Path::new(TOUCH_TEST_FILE).exists() || s.touch_test_manual || s.touch_close_at.is_some();
+        let touch_test = dev::file(TOUCH_TEST_FILE) || s.touch_test_manual || s.touch_close_at.is_some();
         if touch_test != s.touch_test {
             s.touch_test = touch_test;
             s.touch_test_step = 0;
@@ -4474,7 +4495,7 @@ fn handle_act(ui: &AppWindow, what: &str, value: &str) {
             }
             // which control sent what to which player (a volume nobody remembered setting can be traced)
             if what != "music.seek" {
-                eprintln!("nspanel-app: music page: {} {value} on {entity}", what.trim_start_matches("music."));
+                eprintln!("nspanel-app: music page: {} {} on {entity}", what.trim_start_matches("music."), dev::private(&value));
             }
             match what {
                 "music.play" => {
@@ -4528,7 +4549,7 @@ fn handle_act(ui: &AppWindow, what: &str, value: &str) {
 /// The login file. NSPANEL_AUTH: another one (with NSPANEL_CONFIG and NSPANEL_SETTINGS: a second
 /// Home Assistant for tests, the panel's own login untouched).
 fn auth_file() -> PathBuf {
-    PathBuf::from(std::env::var("NSPANEL_AUTH").unwrap_or_else(|_| format!("{PERSIST_DIR}/ha_auth.json")))
+    PathBuf::from(dev::env("NSPANEL_AUTH").unwrap_or_else(|| format!("{PERSIST_DIR}/ha_auth.json")))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -4553,6 +4574,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = Arc::new(ha::Shared::default());
     // development install: the system log kept on the data partition and sent to Home Assistant
     devlog::spawn();
+    // updates from Home Assistant, and the health check of a new version's first start
+    update::spawn();
     let dashboard_name = if !settings.dashboard.is_empty() {
         settings.dashboard.clone()
     } else {
@@ -4723,6 +4746,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         ui.set_intro_visible(false);
+        // the app's own frames are on the screen (an update's health check waits for it)
+        update::FIRST_FRAME.store(true, Ordering::SeqCst);
         if let Some(pid) = splash {
             // SAFETY: plain kill(2).
             unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -4909,7 +4934,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
     // NSPANEL_NO_VOICE: no microphone, wake words or player (measurements).
-    if std::env::var_os("NSPANEL_NO_VOICE").is_none() {
+    if !dev::flag("NSPANEL_NO_VOICE") {
         let weak = ui.as_weak();
         voice::spawn(
             to_api_tx,
@@ -5263,7 +5288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     refresh_pages(&ui);
 
     // NSPANEL_NO_WEB: no web view (measurements).
-    if web::available() && std::env::var_os("NSPANEL_NO_WEB").is_none() {
+    if web::available() && !dev::flag("NSPANEL_NO_WEB") {
         // Only the newest frame matters: one UI job at a time takes it.
         type Latest = Option<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, webstats::FrameTimes)>;
         let latest: Arc<std::sync::Mutex<Latest>> = Arc::default();

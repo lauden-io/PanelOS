@@ -421,7 +421,7 @@ impl Controller {
         Controller {
             glass: Glass::new(SIZE.0, SIZE.1, 7),
             enabled: true,
-            pass: std::env::var("PANELOS_GLASS").map_or(true, |v| v != "0"),
+            pass: crate::dev::env("PANELOS_GLASS").map_or(true, |v| v != "0"),
             level: 0,
             wind: 0.0,
             gust: 0.0,

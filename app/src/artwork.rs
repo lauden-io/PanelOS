@@ -81,7 +81,7 @@ pub fn spawn(
                 match result {
                     Ok(img) => deliver(key, Some(img)),
                     Err(e) => {
-                        eprintln!("nspanel-app: artwork: {e}");
+                        eprintln!("nspanel-app: artwork: {}", crate::dev::private(&e));
                         deliver(key, None);
                     }
                 }

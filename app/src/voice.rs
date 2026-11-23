@@ -606,6 +606,7 @@ fn hear_over_ring(samples: Vec<i16>, tx: &mpsc::Sender<String>) {
             eprintln!("nspanel-app: voice: speech over the ring not recognized");
         } else {
             let heard = texts.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(" / ");
+            let heard = crate::dev::private(heard);
             eprintln!(
                 "nspanel-app: voice: heard over the ring: {heard} ({:.1} s of speech, {} ms)",
                 samples.len() as f32 / 16000.0,
@@ -621,7 +622,7 @@ fn hear_over_ring(samples: Vec<i16>, tx: &mpsc::Sender<String>) {
 /// is also written there (16 kHz mono WAV, the last 20 kept), to compare recognition settings afterwards.
 fn dump_ring_piece(samples: &[i16]) {
     let dir = std::path::Path::new("/tmp/nspanel-ring-dump");
-    if !dir.is_dir() {
+    if !crate::dev::ON || !dir.is_dir() {
         return;
     }
     static N: AtomicU32 = AtomicU32::new(0);
@@ -1181,7 +1182,7 @@ fn announce(media_id: String, ha_url: String, player: Arc<Player>, to_api: Sende
         let url = if media_id.starts_with("http") { media_id } else { format!("{ha_url}{media_id}") };
         let result = fetch_and_play(&url, &ha_url, &player);
         if let Err(e) = &result {
-            eprintln!("nspanel-app: announcement {url}: {e}");
+            eprintln!("nspanel-app: announcement {}: {}", crate::dev::private(&url), crate::dev::private(&e));
         }
         ANNOUNCING.store(false, Ordering::SeqCst);
         let _ = to_api.send(ToApi::AnnounceFinished { success: result.is_ok() });
@@ -1249,7 +1250,7 @@ pub fn spawn(
         // Development: NSPANEL_AEC_DUMP=<file> writes microphone and processed
         // samples (interleaved, 16 kHz, s16le) for checking the echo canceller
         // (nothing while the microphones are muted).
-        let mut aec_dump = std::env::var("NSPANEL_AEC_DUMP").ok().and_then(|p| std::fs::File::create(p).ok());
+        let mut aec_dump = crate::dev::env("NSPANEL_AEC_DUMP").and_then(|p| std::fs::File::create(p).ok());
         let mut state = State::Idle;
         let mut since = Instant::now();
         let mut conversation_id = String::new();
@@ -1328,8 +1329,8 @@ pub fn spawn(
             }
             if warm_check.elapsed() > Duration::from_secs(1) {
                 warm_check = Instant::now();
-                FORCE_WARM.store(std::path::Path::new("/tmp/nspanel-aec-warm").exists(), Ordering::Relaxed);
-                FORCE_COLD.store(std::path::Path::new("/tmp/nspanel-aec-cold").exists(), Ordering::Relaxed);
+                FORCE_WARM.store(crate::dev::file("/tmp/nspanel-aec-warm"), Ordering::Relaxed);
+                FORCE_COLD.store(crate::dev::file("/tmp/nspanel-aec-cold"), Ordering::Relaxed);
             }
             aec.process(&mono[..frames], &player.echo, &mut clean);
             // the first 3 s of a ring: how much of it the canceller takes out, per 100 ms
@@ -1407,14 +1408,14 @@ pub fn spawn(
                                     let text = get("text").unwrap_or_default();
                                     let ringing = control.ringing.load(Ordering::SeqCst);
                                     if ringing {
-                                        eprintln!("nspanel-app: voice: heard while the timer rings: '{text}'");
+                                        eprintln!("nspanel-app: voice: heard while the timer rings: '{}'", crate::dev::private(&text));
                                     }
                                     if ringing && crate::stt::is_only_stop(&text) {
                                         // A timer rang up during the run and the run's whole sentence is a stop
                                         // phrase (the stop words of the check over the ring, a few small words): it
                                         // stops the ring and the run (nothing for the assistant). Any other
                                         // sentence, however short, goes on to the assistant.
-                                        eprintln!("nspanel-app: voice: '{text}' while the timer rings -> stop");
+                                        eprintln!("nspanel-app: voice: '{}' while the timer rings -> stop", crate::dev::private(&text));
                                         control.ringing.store(false, Ordering::SeqCst);
                                         let _ = to_api.send(ToApi::Stop);
                                         state = State::Idle;
@@ -1485,7 +1486,7 @@ pub fn spawn(
                                         let (player, fetching, ha_url) = (player.clone(), fetching.clone(), control.ha_url.clone());
                                         std::thread::spawn(move || {
                                             if let Err(e) = fetch_and_play(&url, &ha_url, &player) {
-                                                eprintln!("nspanel-app: answer audio {url}: {e}");
+                                                eprintln!("nspanel-app: answer audio {}: {}", crate::dev::private(&url), crate::dev::private(&e));
                                             }
                                             fetching.store(false, Ordering::SeqCst);
                                         });
@@ -1579,7 +1580,7 @@ pub fn spawn(
                 tts_hold = None;
             }
 
-            if state == State::Idle && test_audio.is_none() {
+            if crate::dev::ON && state == State::Idle && test_audio.is_none() {
                 const TEST: &str = "/tmp/nspanel-voice-test.wav";
                 if let Ok(bytes) = std::fs::read(TEST) {
                     let _ = std::fs::remove_file(TEST);
@@ -1657,7 +1658,7 @@ pub fn spawn(
                     hear_over_ring(piece, &ring_tx);
                 }
                 // Development: the follow-up test file is also speech over a ringing timer.
-                if let Ok(bytes) = std::fs::read("/tmp/nspanel-voice-followup.wav") {
+                if let Some(bytes) = crate::dev::ON.then(|| std::fs::read("/tmp/nspanel-voice-followup.wav").ok()).flatten() {
                     let _ = std::fs::remove_file("/tmp/nspanel-voice-followup.wav");
                     if let Some((16000, 1, data)) = parse_wav(&bytes) {
                         eprintln!("nspanel-app: voice test (over the ring) with {} bytes", data.len());
@@ -1671,12 +1672,12 @@ pub fn spawn(
             // what the speech recognition heard over the ring: a stop word stops it; nothing goes to the assistant
             while let Ok(text) = ring_rx.try_recv() {
                 if crate::stt::stops_ring(&text) && control.ringing.load(Ordering::SeqCst) {
-                    eprintln!("nspanel-app: voice: '{text}' while the timer rings -> stop");
+                    eprintln!("nspanel-app: voice: '{}' while the timer rings -> stop", crate::dev::private(&text));
                     control.ringing.store(false, Ordering::SeqCst);
                     player.stop();
                     ui(VoiceUi::Stopped);
                 } else if !text.is_empty() {
-                    eprintln!("nspanel-app: voice: '{text}' is not a stop phrase");
+                    eprintln!("nspanel-app: voice: '{}' is not a stop phrase", crate::dev::private(&text));
                 }
             }
             // the voice view's meter, only while the view shows: the microphone's level and trace
@@ -1731,7 +1732,7 @@ pub fn spawn(
                         engine.reset();
                         wake_level = WakeLevel::new();
                         eprintln!("nspanel-app: voice: follow-up listening");
-                        if test_follow_up.is_none() {
+                        if crate::dev::ON && test_follow_up.is_none() {
                             if let Ok(bytes) = std::fs::read("/tmp/nspanel-voice-followup.wav") {
                                 let _ = std::fs::remove_file("/tmp/nspanel-voice-followup.wav");
                                 if let Some((16000, 1, data)) = parse_wav(&bytes) {

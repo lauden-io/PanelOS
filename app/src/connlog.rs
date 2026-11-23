@@ -15,7 +15,10 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 /// One line in the connection log (and in the system log, as before).
 pub fn note(line: &str) {
-    eprintln!("nspanel-app: {line}");
+    // the same line in the system log: a development aid (access points, addresses); the file keeps it either way
+    if crate::dev::ON {
+        eprintln!("nspanel-app: {line}");
+    }
     let _g = LOCK.lock();
     if std::fs::metadata(PATH).is_ok_and(|m| m.len() > MAX) {
         let _ = std::fs::rename(PATH, OLD);

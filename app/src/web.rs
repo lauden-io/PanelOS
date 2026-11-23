@@ -221,6 +221,11 @@ impl WebView {
     fn run_once(&self, auth: &Arc<Auth>, on_frame: Arc<FrameSink>) -> std::io::Result<()> {
         // The bundle's /etc/resolv.conf points to /tmp/resolv.conf.
         let _ = std::fs::copy("/etc/resolv.conf", format!("{BUNDLE_ROOT}/tmp/resolv.conf"));
+        // the page's console messages in the log ("console-log" in the web view's data folder) are a development
+        // aid: a release build takes the switch away before the helper reads it
+        if !crate::dev::ON {
+            let _ = std::fs::remove_file(format!("{BUNDLE_ROOT}/data/console-log"));
+        }
         let (ours, theirs) = UnixStream::pair()?;
         let child_fd = theirs.as_raw_fd();
         let tz = crate::timezone::rule();
@@ -235,7 +240,7 @@ impl WebView {
             .env("TZ", tz)
             .stdin(Stdio::null());
         // Development aid: WebKit's own switches (WEBKIT_*) from the app's environment.
-        for (key, value) in std::env::vars().filter(|(k, _)| k.starts_with("WEBKIT_")) {
+        for (key, value) in std::env::vars().filter(|(k, _)| crate::dev::ON && k.starts_with("WEBKIT_")) {
             cmd.env(key, value);
         }
         // SAFETY: only async-signal-safe calls between fork and exec.
