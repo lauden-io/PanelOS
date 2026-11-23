@@ -210,10 +210,11 @@ pub struct Note {
     pub bundles_later: bool,
 }
 
-/// How far the test boot's health check came (written by the new system as each check passes).
+/// How far the test boot's health check came (written by the new system as each check passes, and as they change).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct HealthSeen {
     pub version: String,
+    /// Each check as passed at least once.
     #[serde(default)]
     pub wifi: bool,
     #[serde(default)]
@@ -222,6 +223,12 @@ pub struct HealthSeen {
     pub frame: bool,
     #[serde(default)]
     pub bundles: bool,
+    /// The checks at the latest look: the commit needs all of them at the same moment.
+    #[serde(default)]
+    pub now: Option<Health>,
+    /// All checks passed together, but the boot command could not be set (its error).
+    #[serde(default)]
+    pub default_failed: Option<String>,
 }
 
 /// The last update's result, kept until the next `stage` or `cancel`.
@@ -239,7 +246,8 @@ pub struct Last {
 }
 
 /// What the app says about its health right now.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Health {
     pub wifi: bool,
     pub ha: bool,
@@ -612,6 +620,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
         let Some(h) = h.filter(|h| h.version == note.version) else {
             return format!("PanelOS {} did not start on this panel; {back}.", note.version);
         };
+        if let Some(e) = &h.default_failed {
+            return format!("PanelOS {} passed its checks but could not make itself the default system ({e}); {back}.", note.version);
+        }
         let mut missing = Vec::new();
         if !h.wifi {
             missing.push("connect to the Wi-Fi");
@@ -626,7 +637,31 @@ impl<S: System, F: Fetch> Updater<S, F> {
             missing.push("mount its UI and web bundles");
         }
         if missing.is_empty() {
-            return format!("PanelOS {} passed its checks but could not make itself the default system; {back}.", note.version);
+            // every check passed at some point, never all at the same moment: the ones off at the latest look were lost
+            let now = h.now.unwrap_or_default();
+            let mut lost = Vec::new();
+            if h.now.is_some() {
+                if !now.wifi {
+                    lost.push("the Wi-Fi");
+                }
+                if !now.ha {
+                    lost.push("its Home Assistant connection");
+                }
+                if !now.frame {
+                    lost.push("its screen");
+                }
+                if !now.bundles {
+                    lost.push("its UI and web bundles");
+                }
+            }
+            if lost.is_empty() {
+                return format!("PanelOS {} started, but its checks never passed all at the same time within {} minutes; {back}.", note.version, GUARD_SECS / 60);
+            }
+            let what = match lost.len() {
+                1 => lost[0].to_string(),
+                n => format!("{} and {}", lost[..n - 1].join(", "), lost[n - 1]),
+            };
+            return format!("PanelOS {} started but lost {what} before all its checks passed; {back}.", note.version);
         }
         let what = match missing.len() {
             1 => missing[0].to_string(),
@@ -655,6 +690,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
             ha: self.health_seen.ha || h.ha,
             frame: self.health_seen.frame || h.frame,
             bundles: self.health_seen.bundles || h.bundles,
+            now: Some(h),
+            default_failed: self.health_seen.default_failed.clone(),
         };
         if seen != self.health_seen {
             self.health_seen = seen;
@@ -667,8 +704,13 @@ impl<S: System, F: Fetch> Updater<S, F> {
             true => Ok(()),
             false => Err("the boot command did not stay set".into()),
         }) {
-            // tried again at the next check; S41testboot restarts into the previous version after its time
+            // tried again at the next check; S41testboot restarts into the previous version after its time, which
+            // then says why
             eprintln!("nspanel-app: update: cannot make {} the default: {e}", note.version);
+            if self.health_seen.default_failed.as_deref() != Some(e.as_str()) {
+                self.health_seen.default_failed = Some(e);
+                let _ = write_json(&self.paths.notes.join("health.json"), &self.health_seen);
+            }
             return;
         }
         let last = Last {

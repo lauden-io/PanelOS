@@ -21,6 +21,8 @@ struct Fake {
     fail_restart: bool,
     /// Writes to recovery that fail (counted down).
     fail_recovery_writes: u32,
+    /// Setting the boot command (to the open system) fails.
+    fail_bcb_open: bool,
     locked: RefCell<BTreeSet<PathBuf>>,
 }
 
@@ -66,6 +68,9 @@ impl System for Fake {
         Ok(self.bcb)
     }
     fn set_bcb_open(&mut self, open: bool) -> Result<(), String> {
+        if open && self.fail_bcb_open {
+            return Err("nspanel-bootmode open: misc not written".into());
+        }
         self.bcb = open;
         Ok(())
     }
@@ -236,6 +241,7 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
         restarts: vec![],
         fail_restart: false,
         fail_recovery_writes: 0,
+        fail_bcb_open: false,
         locked: RefCell::new(BTreeSet::new()),
     };
     Updater::new(fake, ha, paths(d), running.v.into(), leak())
@@ -392,6 +398,72 @@ fn a_test_boot_that_never_ran() {
     let back = after_restart(u, &v0, "boot-2");
     assert_eq!(back.status.state, State::Failed);
     assert!(back.status.error.as_ref().unwrap().contains("did not start on this panel"));
+}
+
+/// The new system of a staged and restarted 0.1.1 on a panel that runs 0.1.0 (its test start).
+fn test_start(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
+    let d = temp(name);
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    (d, n, v0, v1)
+}
+
+#[test]
+fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
+    let (_d, mut n, v0, _) = test_start("lost");
+    // Home Assistant connects while the Wi-Fi is up; 3 s later the Wi-Fi is gone (W6)
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: false, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing, "never all at once: no commit");
+    assert!(!n.sys.bcb);
+    let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
+    assert!(seen.wifi && seen.ha && seen.frame && seen.bundles);
+    assert_eq!(seen.now, Some(Health { wifi: false, ha: true, frame: true, bundles: true }));
+    // S41testboot restarts it: boot = 0.1.0
+    let back = after_restart(n, &v0, "boot-3");
+    assert_eq!(back.status.state, State::Failed);
+    let err = back.status.error.clone().unwrap();
+    assert_eq!(err, "PanelOS 0.1.1 started but lost the Wi-Fi before all its checks passed; the panel went back to 0.1.0.");
+    // two lost at the latest look
+    let (_d, mut n, v0, _) = test_start("lost-two");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: false, ha: false, frame: true, bundles: true });
+    let err = after_restart(n, &v0, "boot-3").status.error.unwrap();
+    assert!(err.contains("lost the Wi-Fi and its Home Assistant connection before all its checks passed"), "{err}");
+    assert!(!err.contains("default system"), "{err}");
+}
+
+#[test]
+fn a_boot_command_that_cannot_be_set_is_the_reason_given() {
+    let (_d, mut n, v0, _) = test_start("bcb-fails");
+    n.sys.fail_bcb_open = true;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing, "not the default: no commit");
+    let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
+    assert_eq!(seen.default_failed.as_deref(), Some("nspanel-bootmode open: misc not written"));
+    let back = after_restart(n, &v0, "boot-3");
+    let err = back.status.error.clone().unwrap();
+    assert_eq!(
+        err,
+        "PanelOS 0.1.1 passed its checks but could not make itself the default system (nspanel-bootmode open: misc not written); the panel went back to 0.1.0."
+    );
+    // set at the next try: committed as usual
+    let (_d, mut n, _, _) = test_start("bcb-later");
+    n.sys.fail_bcb_open = true;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.sys.fail_bcb_open = false;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(n.sys.bcb && !n.paths.notes.join("health.json").exists());
 }
 
 #[test]
