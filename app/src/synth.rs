@@ -4,7 +4,7 @@
 //! The clock, the floor lines, the palms and the cars' motion run in the UI.
 
 use serde_json::Value;
-use slint::{Color, ComponentHandle, ModelRc, VecModel};
+use slint::{Color, ComponentHandle, VecModel};
 
 use crate::{AppWindow, SwCar};
 
@@ -610,7 +610,7 @@ fn set_cars(ui: &AppWindow, next: Vec<SwCar>) {
     use slint::Model;
     let cars = ui.get_home_fl_cars();
     let Some(vec) = cars.as_any().downcast_ref::<VecModel<SwCar>>() else {
-        let model = ModelRc::new(VecModel::from(next));
+        let model = crate::pages::new_model("home_fl_cars", next);
         ui.set_home_fl_cars(model.clone());
         ui.set_timers_sw_cars(model);
         return;
@@ -628,6 +628,7 @@ fn set_cars(ui: &AppWindow, next: Vec<SwCar>) {
     for (k, c) in next.into_iter().enumerate() {
         let here = vec.row_data(k).is_some_and(|r| r.born == c.born && r.line == c.line);
         if !here {
+            crate::dev::rows_added("home_fl_cars", 1);
             vec.insert(k.min(vec.row_count()), c);
         }
     }

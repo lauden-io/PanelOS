@@ -138,7 +138,19 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
     vtable::VRc::borrow(storage).downcast::<SkiaCachedImage>().map(|x| x.image.clone())
 }
 
+// PanelOS: Skia images made from pixels (a picture not in the image cache: converted here and uploaded to the GPU again
+// when drawn) and tinted copies drawn (`colorize`), counted for the app's development frame statistics.
+pub(crate) static PANELOS_MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static PANELOS_TINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// PanelOS: the pictures made from pixels and the tinted copies since the last call; the counts start again.
+pub fn panelos_image_counts() -> (u32, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (PANELOS_MADE.swap(0, Relaxed), PANELOS_TINTED.swap(0, Relaxed))
+}
+
 fn image_buffer_to_skia_image(buffer: &SharedImageBuffer) -> Option<skia_safe::Image> {
+    PANELOS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // PanelOS
     // Report fully opaque images as such to Skia. This allows Skia to skip
     // reading destination pixels back when blending, which is particularly
     // important for the software renderer when it renders directly into

@@ -104,6 +104,18 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
 }
 
+/// A new model for the UI's property (or struct field) `name`. A new model builds every element of its `for` again,
+/// so the development build counts them for the frame statistics: on a still screen none is made.
+pub fn new_model<T: Clone + 'static>(name: &'static str, rows: Vec<T>) -> ModelRc<T> {
+    crate::dev::model_set(name);
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// A row type's own name ("HomeInst"), for the development counts of models given by type.
+fn row_name<T>() -> &'static str {
+    std::any::type_name::<T>().rsplit("::").next().unwrap_or("")
+}
+
 // ---------------------------------------------------------------- pages
 
 /// A page's own background (options.theme 0..9), if it has one.
@@ -252,11 +264,12 @@ pub fn with_inst<T: Clone + Default + PartialEq + 'static>(m: ModelRc<T>, set: i
     let m = if m.as_any().downcast_ref::<VecModel<T>>().is_some() {
         m
     } else {
-        let fresh = ModelRc::new(VecModel::<T>::default());
+        let fresh = new_model(row_name::<T>(), Vec::new());
         set(fresh.clone());
         fresh
     };
     let Some(v) = m.as_any().downcast_ref::<VecModel<T>>() else { return };
+    crate::dev::rows_added(row_name::<T>(), (n + 1).saturating_sub(v.row_count()));
     while v.row_count() <= n {
         v.push(T::default());
     }
@@ -925,7 +938,7 @@ pub fn update_rows<T: Clone + PartialEq + 'static>(current: &ModelRc<T>, rows: V
             return None;
         }
     }
-    Some(ModelRc::new(VecModel::from(rows)))
+    Some(new_model(row_name::<T>(), rows))
 }
 
 /// The timers grids' cells (spec 34.7: the plain and synthwave looks show at most four timers): the four that end
@@ -1204,6 +1217,7 @@ mod tests {
     #[test]
     fn a_rows_change_leaves_the_other_pages_rows_alone() {
         let model: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2]));
+        crate::dev::take_models();
         fn set(_: ModelRc<i32>) {
             panic!("a model of its own already");
         }
@@ -1221,6 +1235,24 @@ mod tests {
         let fresh = std::cell::RefCell::new(None);
         with_inst(ModelRc::<i32>::default(), |m| *fresh.borrow_mut() = Some(m), 0, |v| *v = 5);
         assert_eq!(fresh.borrow().as_ref().map(|m| m.iter().collect::<Vec<_>>()), Some(vec![5]));
+        // the development counts: two rows added, then a model of its own and its row
+        if crate::dev::ON {
+            assert_eq!(crate::dev::take_models(), [("i32", 1, 3)]);
+        }
+    }
+
+    #[test]
+    fn rows_changed_in_place_give_the_ui_no_new_model() {
+        let model: ModelRc<i32> = ModelRc::new(VecModel::from(vec![1, 2]));
+        crate::dev::take_models();
+        assert!(update_rows(&model, vec![1, 3]).is_none());
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 3]);
+        assert!(crate::dev::take_models().is_empty());
+        // another number of rows: a new model, counted
+        assert!(update_rows(&model, vec![1, 2, 3]).is_some());
+        if crate::dev::ON {
+            assert_eq!(crate::dev::take_models(), [("i32", 1, 0)]);
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ mod cached_image;
 mod font_cache;
 mod itemrenderer;
 mod panelos_motion; // PanelOS: moving layers and texts are drawn at their sub-pixel place
+pub use cached_image::panelos_image_counts; // PanelOS: pictures made and tinted, for frame statistics
 
 #[cfg(skia_backend_software)]
 pub mod software_surface;

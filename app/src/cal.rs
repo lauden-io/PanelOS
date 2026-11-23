@@ -719,7 +719,7 @@ fn set_items(cur: &ModelRc<CalItem>, items: Vec<CalItem>) -> Option<ModelRc<CalI
             return None;
         }
     }
-    Some(ModelRc::new(VecModel::from(items)))
+    Some(crate::pages::new_model("CalInst.cals", items))
 }
 
 /// Every calendar page, each from its own calendars, the ones it shows, its view and its look.
@@ -742,7 +742,7 @@ pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
     ensure_started(ui, s);
     let t = now();
     // what every calendar page shows alike: the clocks and dates of the looks, their own lines
-    ui.set_cal_board_clock_cells(ModelRc::new(VecModel::from(flap_cells(&board_hm(t), if crate::clock::h24() { 5 } else { 6 }))));
+    ui.set_cal_board_clock_cells(crate::pages::new_model("cal_board_clock_cells", flap_cells(&board_hm(t), if crate::clock::h24() { 5 } else { 6 })));
     let year = local_format(t, "%Y");
     ui.set_cal_wall_year(year.clone().into());
     let leap = year.parse::<i64>().is_ok_and(|y| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0);
@@ -758,9 +758,9 @@ pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
     let minute = t / 60 * 2 + crate::clock::h24() as i64;
     thread_local!(static SHARED: std::cell::Cell<i64> = const { std::cell::Cell::new(-1) });
     if SHARED.with(|m| m.replace(minute)) != minute {
-        ui.set_cal_month_names(ModelRc::new(VecModel::from(
+        ui.set_cal_month_names(crate::pages::new_model("cal_month_names", 
             ["M", "T", "W", "T", "F", "S", "S"].iter().map(|d| SharedString::from(*d)).collect::<Vec<_>>(),
-        )));
+        ));
         ui.set_cal_board_clock(board_hm(t).into());
         ui.set_cal_board_date(local_format(t, "%a %-d %b").to_uppercase().into());
         // the board's crawl: four lines (never shorter than its strip)
@@ -806,7 +806,7 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
             code: code(nm).into(),
             on: on[i],
             last: on[i] && n_on == 1,
-            cells: ModelRc::new(VecModel::from(flap_cells(&code(nm), 2).into_iter().chain(flap_cells(nm, 9)).collect::<Vec<_>>())),
+            cells: crate::pages::new_model("CalItem.cells", flap_cells(&code(nm), 2).into_iter().chain(flap_cells(nm, 9)).collect::<Vec<_>>()),
         })
         .collect();
     // the start view is the last one used (kept by the integration); an own start view set there wins when it
@@ -885,7 +885,7 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
         agenda.push(CalDay {
             label: day_label(day0, today).into(),
             free: if list.is_empty() { texts::kept("cal.free", 0).into() } else { SharedString::new() },
-            events: ModelRc::new(VecModel::from(list)),
+            events: crate::pages::new_model("CalDay.events", list),
         });
     }
     // day: today on a timeline
@@ -931,8 +931,8 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
                 num: local_format(day0, "%-d").parse().unwrap_or(0),
                 other_month: local_format(day0, "%m") != month,
                 today: day0 == today,
-                labels: ModelRc::new(VecModel::from(evs.iter().take(2).map(|e| SharedString::from(e.title.as_str())).collect::<Vec<_>>())),
-                tints: ModelRc::new(VecModel::from(evs.iter().take(2).map(|e| c.tint(e.cal)).collect::<Vec<_>>())),
+                labels: crate::pages::new_model("CalCell.labels", evs.iter().take(2).map(|e| SharedString::from(e.title.as_str())).collect::<Vec<_>>()),
+                tints: crate::pages::new_model("CalCell.tints", evs.iter().take(2).map(|e| c.tint(e.cal)).collect::<Vec<_>>()),
                 more: evs.len().saturating_sub(2) as i32,
             }
         })
@@ -1010,20 +1010,20 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
         _ => ("Coming up".into(), local_format(t, "%A, %-d %B")),
     };
     crate::pages::with_inst(ui.get_cal_inst(), |m| ui.set_cal_inst(m), n, |d| {
-        d.agenda = ModelRc::new(VecModel::from(agenda));
+        d.agenda = crate::pages::new_model("CalInst.agenda", agenda);
         d.day_free = day_free;
-        d.day_events = ModelRc::new(VecModel::from(timed));
-        d.day_allday = ModelRc::new(VecModel::from(allday));
+        d.day_events = crate::pages::new_model("CalInst.day_events", timed);
+        d.day_allday = crate::pages::new_model("CalInst.day_allday", allday);
         d.day_today = dayv == today;
-        d.week_names = ModelRc::new(VecModel::from(wnames));
-        d.week_nums = ModelRc::new(VecModel::from(nums));
+        d.week_names = crate::pages::new_model("CalInst.week_names", wnames);
+        d.week_nums = crate::pages::new_model("CalInst.week_nums", nums);
         d.week_today = if (0..columns).contains(&today_column) { today_column as i32 } else { -1 };
-        d.week_events = ModelRc::new(VecModel::from(week_events));
-        d.week_allday = ModelRc::new(VecModel::from(week_allday));
-        d.month_cells = ModelRc::new(VecModel::from(cells));
-        d.board_rows = ModelRc::new(VecModel::from(board));
+        d.week_events = crate::pages::new_model("CalInst.week_events", week_events);
+        d.week_allday = crate::pages::new_model("CalInst.week_allday", week_allday);
+        d.month_cells = crate::pages::new_model("CalInst.month_cells", cells);
+        d.board_rows = crate::pages::new_model("CalInst.board_rows", board);
         d.tear_more = tear_more;
-        d.tear_events = ModelRc::new(VecModel::from(todays.into_iter().take(shown_n).collect::<Vec<_>>()));
+        d.tear_events = crate::pages::new_model("CalInst.tear_events", todays.into_iter().take(shown_n).collect::<Vec<_>>());
         d.title = title.into();
         d.sub = sub.into();
     });
@@ -1070,7 +1070,7 @@ fn days_list(s: &crate::UiState, day0: i64, days: i64, caps: bool, skip_empty: b
         out.push(CalDay {
             label: if caps { label.to_uppercase().into() } else { label.into() },
             free: texts::kept("cal.free", 0).into(),
-            events: ModelRc::new(VecModel::from(list)),
+            events: crate::pages::new_model("CalDay.events", list),
         });
     }
     out
@@ -1085,7 +1085,7 @@ fn open_day(ui: &AppWindow, s: &crate::UiState, day0: i64) {
     ui.set_cal_day_sheet_caps(caps.to_uppercase().into());
     ui.set_cal_day_sheet_short(local_format(day0, "%a %-d %b").into());
     ui.set_cal_day_sheet_week(false);
-    ui.set_cal_day_sheet_days(ModelRc::new(VecModel::from(days_list(s, day0, 1, false, false))));
+    ui.set_cal_day_sheet_days(crate::pages::new_model("cal_day_sheet_days", days_list(s, day0, 1, false, false)));
     ui.set_cal_day_sheet_free(texts::kept("cal.free", 0).into());
     ui.set_cal_picker(false);
     ui.set_cal_day_sheet(true);
@@ -1099,7 +1099,7 @@ fn open_week(ui: &AppWindow, s: &crate::UiState) {
     ui.set_cal_day_sheet_caps("TIMETABLE · THIS WEEK".into());
     ui.set_cal_day_sheet_short(SharedString::new());
     ui.set_cal_day_sheet_week(true);
-    ui.set_cal_day_sheet_days(ModelRc::new(VecModel::from(days_list(s, today, 7, true, true))));
+    ui.set_cal_day_sheet_days(crate::pages::new_model("cal_day_sheet_days", days_list(s, today, 7, true, true)));
     ui.set_cal_day_sheet_free(texts::kept("cal.board.empty", 0).into());
     ui.set_cal_picker(false);
     ui.set_cal_day_sheet(true);

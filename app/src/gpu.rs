@@ -145,6 +145,15 @@ fn pct(v: &mut [f32], p: f32) -> f32 {
 thread_local! {
     /// Development: frames drawn because a property changed / an animation runs / a picture was asked for.
     static WHY: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    /// Development: when the frame statistics last took the model and picture counts.
+    static COUNTS_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Development: the frame statistics' model and picture counts start from now (the statistics are switched on).
+pub fn counts_from_now() {
+    crate::dev::take_models();
+    i_slint_renderer_skia::panelos_image_counts();
+    COUNTS_AT.with(|c| c.set(Some(std::time::Instant::now())));
 }
 
 fn note_frame(render_ms: f32, start: std::time::Instant) {
@@ -177,8 +186,12 @@ fn note_frame(render_ms: f32, start: std::time::Instant) {
         if secs >= 5.0 {
             let n = s.render.len();
             let why = WHY.with(|w| w.replace((0, 0, 0)));
+            // the models given to the UI and the pictures made from pixels since the last line (a still screen draws no
+            // frames for a while: the counts are over all that time)
+            let since = COUNTS_AT.with(|c| c.replace(Some(now))).map_or(secs, |t| now.duration_since(t).as_secs_f32()).max(0.001);
+            let (made, tinted) = i_slint_renderer_skia::panelos_image_counts();
             eprintln!(
-                "nspanel-app: frames {:.1}/s (asked {}, animating {}, picture {}) | interval p50 {:.1} p99 {:.1} max {:.1} ms | render p50 {:.1} p99 {:.1} max {:.1} ms",
+                "nspanel-app: frames {:.1}/s (asked {}, animating {}, picture {}) | interval p50 {:.1} p99 {:.1} max {:.1} ms | render p50 {:.1} p99 {:.1} max {:.1} ms | {} | pictures made {:.1}/s, tinted {:.1}/s",
                 n as f32 / secs,
                 why.0,
                 why.1,
@@ -188,7 +201,10 @@ fn note_frame(render_ms: f32, start: std::time::Instant) {
                 pct(&mut s.interval, 1.0),
                 pct(&mut s.render, 0.5),
                 pct(&mut s.render, 0.99),
-                pct(&mut s.render, 1.0)
+                pct(&mut s.render, 1.0),
+                crate::dev::models_line(since),
+                made as f32 / since,
+                tinted as f32 / since
             );
             *st = None;
         }
@@ -306,6 +322,7 @@ impl GpuWindow {
         };
         if crate::dev::flag("NSPANEL_FRAME_STATS") {
             FRAME_STATS.store(true, std::sync::atomic::Ordering::SeqCst);
+            counts_from_now();
         }
         let gl_surface = OpenGLSurface::new_with_config(handles.clone(), handles, size, None, config, Some(&filter))?;
         let renderer = SkiaRenderer::new_with_surface(&SkiaSharedContext::default(), Box::new(gl_surface));

@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, SharedString};
 
 use crate::{hw, texts, with_state, AppWindow, SetBar, SetRow, SetSection, SetSeg, Theme};
 
@@ -73,7 +73,7 @@ pub fn fill(ui: &AppWindow) {
         );
         // the display page
         let savers: Vec<SharedString> = crate::settings::SCREENSAVER_CHOICES.iter().map(|(_, l)| SharedString::from(*l)).collect();
-        ui.set_set_saver_options(ModelRc::new(VecModel::from(savers)));
+        ui.set_set_saver_options(crate::pages::new_model("set_saver_options", savers));
         ui.set_set_saver_index(s.settings.screensaver_index());
         ui.set_set_saver_style(if s.settings.screensaver_style == "black" { 1 } else { 0 });
         // the about page
@@ -88,9 +88,9 @@ pub fn fill(ui: &AppWindow) {
             info_row("Address", ip.unwrap_or_else(|| "–".into())),
             info_row("Home Assistant", if ha.is_empty() { "–".into() } else { ha }),
         ];
-        ui.set_set_about_rows(ModelRc::new(VecModel::from(about)));
+        ui.set_set_about_rows(crate::pages::new_model("set_about_rows", about));
         let links: Vec<SetRow> = LINKS.iter().map(|(l, url)| info_row(l, url.trim_start_matches("https://").to_string())).collect();
-        ui.set_set_about_links(ModelRc::new(VecModel::from(links)));
+        ui.set_set_about_links(crate::pages::new_model("set_about_links", links));
     });
     rows(ui, &Slow::default());
     let weak = ui.as_weak();
@@ -134,8 +134,8 @@ fn wake_choices(ui: &AppWindow, known: &[(String, String)], active: &[String]) {
     ui.set_set_wake2(pos(1).map_or(0, |p| p as i32 + 1));
     let mut second = vec![SharedString::from("None")];
     second.extend(phrases.iter().cloned());
-    ui.set_set_wake_options(ModelRc::new(VecModel::from(phrases)));
-    ui.set_set_wake_options2(ModelRc::new(VecModel::from(second)));
+    ui.set_set_wake_options(crate::pages::new_model("set_wake_options", phrases));
+    ui.set_set_wake_options2(crate::pages::new_model("set_wake_options2", second));
 }
 
 /// The active wake words after a pick on the voice page (`which` 0 the first, 1 the second; for the second, 0 = none).
@@ -222,7 +222,7 @@ fn rows(ui: &AppWindow, slow: &Slow) {
             row("\u{F0709}", "Restart", String::new(), true),
         ]
     });
-    ui.set_set_rows(ModelRc::new(VecModel::from(list)));
+    ui.set_set_rows(crate::pages::new_model("set_rows", list));
 }
 
 /// Taps in the shade and the settings (`set.*`).
@@ -417,11 +417,11 @@ fn storage(ui: &AppWindow) {
                 sections.push(SetSection {
                     name: title.into(),
                     size: format!("{kind} · {}", size_text(*size)).into(),
-                    segs: ModelRc::new(VecModel::from(vec![SetSeg { share: used as f32 / (*size).max(1) as f32, tint: signal }])),
-                    rows: ModelRc::new(VecModel::from(vec![
+                    segs: crate::pages::new_model("SetSection.segs", vec![SetSeg { share: used as f32 / (*size).max(1) as f32, tint: signal }]),
+                    rows: crate::pages::new_model("SetSection.rows", vec![
                         SetBar { label: "PanelOS system".into(), value: 0.0, tint: signal, text: size_text(used).into() },
                         SetBar { label: "Free".into(), value: 0.0, tint: free_tint, text: size_text(size - used).into() },
-                    ])),
+                    ]),
                     note: format!(
                         "Kernel {} · system files {} · device tree {}",
                         size_text(img.kernel),
@@ -453,8 +453,8 @@ fn storage(ui: &AppWindow) {
                     SetSection {
                         name: p.name.into(),
                         size: format!("partition · {}", size_text(p.total)).into(),
-                        segs: ModelRc::new(VecModel::from(segs)),
-                        rows: ModelRc::new(VecModel::from(rows)),
+                        segs: crate::pages::new_model("SetSection.segs", segs),
+                        rows: crate::pages::new_model("SetSection.rows", rows),
                         note: SharedString::new(),
                     }
                 }));
@@ -462,14 +462,14 @@ fn storage(ui: &AppWindow) {
                 sections.push(SetSection {
                     name: "Not used yet".into(),
                     size: size_text(unused).into(),
-                    segs: ModelRc::new(VecModel::from(Vec::<SetSeg>::new())),
-                    rows: ModelRc::new(VecModel::from(Vec::<SetBar>::new())),
+                    segs: crate::pages::new_model("SetSection.segs", Vec::<SetSeg>::new()),
+                    rows: crate::pages::new_model("SetSection.rows", Vec::<SetBar>::new()),
                     note: if old_android { "Old Android partitions: system, vendor, oem, backups" } else { "Reserved for future use" }.into(),
                 });
             }
             ui.set_set_used(if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 });
             ui.set_set_used_text(format!("{} free of {}", size_text(free), size_text(total)).into());
-            ui.set_set_sections(ModelRc::new(VecModel::from(sections)));
+            ui.set_set_sections(crate::pages::new_model("set_sections", sections));
         });
     });
 }

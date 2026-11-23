@@ -300,7 +300,7 @@ fn note_row_with(n: &Note, look: i32, big: bool, id: Option<&str>) -> InfoNote {
         when: when.into(),
         image: picture.clone().unwrap_or_default(),
         has_image: picture.is_some(),
-        actions: slint::ModelRc::new(slint::VecModel::from(actions(n).into_iter().map(slint::SharedString::from).collect::<Vec<_>>())),
+        actions: crate::pages::new_model("InfoNote.actions", actions(n).into_iter().map(slint::SharedString::from).collect::<Vec<_>>()),
         unread: n.unread,
         paper,
     }

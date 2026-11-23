@@ -911,7 +911,7 @@ fn set_wx_frames(ui: &AppWindow, cond: &str) {
     let ok = n > 0 && frames.iter().all(|f| f.size().width > 0);
     let w = ui.global::<WxIcons>();
     if ok {
-        w.set_frames(slint::ModelRc::new(slint::VecModel::from(frames)));
+        w.set_frames(crate::pages::new_model("WxIcons.frames", frames));
         w.set_n(n as i32);
     } else {
         w.set_frames(slint::ModelRc::default());
@@ -1001,7 +1001,7 @@ fn update_clock(ui: &AppWindow) {
             // the plain and synthwave grids: the four that end soonest (34.7)
             let grid = pages::timer_grid(&s.timers);
             if slint::Model::iter(&ui.get_timers_grid()).collect::<Vec<i32>>() != grid {
-                ui.set_timers_grid(ModelRc::new(VecModel::from(grid)));
+                ui.set_timers_grid(crate::pages::new_model("timers_grid", grid));
             }
         }
         // Timers the panel runs itself ring here when they reach zero.
@@ -1312,6 +1312,8 @@ fn refresh_pages(ui: &AppWindow) {
         let key = weather_key(&weather);
         if key != s.weather_key {
             s.weather_key = key;
+            // (its hour and day lists are new models)
+            dev::model_set("weather");
             ui.set_weather(weather);
         }
         let a = accent(s);
@@ -1322,19 +1324,19 @@ fn refresh_pages(ui: &AppWindow) {
         home_edit::people_start(s.panel_config.as_ref());
         let items = pages::home_items(s.panel_config.as_ref(), a);
         if !same_rows(&ui.get_home_items(), &items) {
-            ui.set_home_items(ModelRc::new(VecModel::from(items)));
+            ui.set_home_items(crate::pages::new_model("home_items", items));
         }
         let lays = pages::home_layouts(s.panel_config.as_ref(), a);
         let shown = ui.get_home_layouts();
         let same = shown.row_count() == lays.len() && lays.iter().enumerate().all(|(i, l)| shown.row_data(i).is_some_and(|o| same_rows(&o.items, l)));
         if !same {
-            let lays: Vec<HomeLayout> = lays.into_iter().map(|items| HomeLayout { items: ModelRc::new(VecModel::from(items)) }).collect();
-            ui.set_home_layouts(ModelRc::new(VecModel::from(lays)));
+            let lays: Vec<HomeLayout> = lays.into_iter().map(|items| HomeLayout { items: crate::pages::new_model("HomeLayout.items", items) }).collect();
+            ui.set_home_layouts(crate::pages::new_model("home_layouts", lays));
         }
         // the weather details page's widgets while it has none of its own
         let wx = pages::weather_items(a);
         if !same_rows(&ui.get_weather_items(), &wx) {
-            ui.set_weather_items(ModelRc::new(VecModel::from(wx)));
+            ui.set_weather_items(crate::pages::new_model("weather_items", wx));
         }
         // each custom page's next event of its calendars (its entities); the first one's also on the clock faces
         let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
@@ -1363,7 +1365,7 @@ fn refresh_pages(ui: &AppWindow) {
             .unwrap_or_default();
         let people = pages::people(&s.states, &wanted);
         if !same_rows(&ui.get_people(), &people) {
-            ui.set_people(ModelRc::new(VecModel::from(people)));
+            ui.set_people(crate::pages::new_model("people", people));
         }
         // the small heads at the bottom of every page (the settings' show_people): only when asked for
         ui.set_show_people(s.panel_config.as_ref().and_then(|c| c.get("show_people")).and_then(Value::as_bool).unwrap_or(false));
@@ -1380,7 +1382,7 @@ fn refresh_pages(ui: &AppWindow) {
     });
     if slint::Model::row_count(&ui.get_music_woods()) == 0 {
         let sw: Vec<slint::Image> = WOODS.iter().map(|w| quick::picture(&format!("music/tt/sw-{w}.png"))).collect();
-        ui.set_music_woods(ModelRc::new(VecModel::from(sw)));
+        ui.set_music_woods(crate::pages::new_model("music_woods", sw));
     }
     if page_looks(ui, "music").contains(&2) && ui.get_music_tt_grooves().size().width == 0 {
         ui.set_music_tt_grooves(quick::picture("music/tt/grooves.png"));
@@ -1460,7 +1462,7 @@ fn apply_panel_config(ui: &AppWindow) {
         let shown = ui.get_pages();
         let same = shown.row_count() == slots.len() && slots.iter().enumerate().all(|(i, p)| shown.row_data(i).as_ref() == Some(p));
         if !same && s.temp_page.is_none() {
-            ui.set_pages(ModelRc::new(VecModel::from(slots.clone())));
+            ui.set_pages(crate::pages::new_model("pages", slots.clone()));
             // a drag a page held for itself (a slider, the turntable's arm) ends with the page it was on: the pages
             // swipe again
             ui.global::<Act>().set_hold_swipe(false);
@@ -1734,6 +1736,7 @@ fn open_temporary_page(ui: &AppWindow, kind: &str) -> Option<(usize, bool)> {
         ui.set_instant(false);
         let pages = ui.get_pages();
         let Some(vec) = pages.as_any().downcast_ref::<VecModel<PageSlot>>() else { return };
+        crate::dev::rows_added("pages", 1);
         vec.insert(at.min(vec.row_count()), slot);
         ui.set_dots_hidden(true);
         ui.set_page(at as i32);
@@ -2264,8 +2267,8 @@ fn timers_act(ui: &AppWindow, what: &str, value: &str) {
             }
             ui.set_timers_lap_at(now);
             ui.set_timers_lap_best(laps.iter().copied().fold(f32::MAX, f32::min));
-            ui.set_timers_lap_marks(ModelRc::new(VecModel::from(marks)));
-            ui.set_timers_laps(ModelRc::new(VecModel::from(laps)));
+            ui.set_timers_lap_marks(crate::pages::new_model("timers_lap_marks", marks));
+            ui.set_timers_laps(crate::pages::new_model("timers_laps", laps));
         }
         // the stopwatch tab's look, from its settings menu (a page option the integration keeps)
         "watch.look" => {
@@ -2280,10 +2283,10 @@ fn timers_act(ui: &AppWindow, what: &str, value: &str) {
                 s.laps.clear();
                 s.lap_at = 0.0;
             });
-            ui.set_timers_laps(ModelRc::new(VecModel::from(Vec::<f32>::new())));
+            ui.set_timers_laps(crate::pages::new_model("timers_laps", Vec::<f32>::new()));
             ui.set_timers_lap_at(0.0);
             ui.set_timers_lap_best(-1.0);
-            ui.set_timers_lap_marks(ModelRc::new(VecModel::from(Vec::<f32>::new())));
+            ui.set_timers_lap_marks(crate::pages::new_model("timers_lap_marks", Vec::<f32>::new()));
         }
         _ => eprintln!("nspanel-app: act {what} {value} (not handled yet)"),
     }
@@ -2793,7 +2796,7 @@ fn setup_handlers(ui: &AppWindow, browser: Arc<mdns::Browser>) {
             .map(|h| FoundHa { name: h.name.clone().into(), url: h.url.clone().into() })
             .collect();
         if ui.get_setup_found().row_count() != found.len() {
-            ui.set_setup_found(ModelRc::new(VecModel::from(found)));
+            ui.set_setup_found(crate::pages::new_model("setup_found", found));
         }
     });
     std::mem::forget(found_timer);
@@ -4696,7 +4699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // the packed word lists the UI files ask for (before anything is drawn)
     ui.global::<Words>().on_list(|place| {
-        ModelRc::new(VecModel::from(texts::list(&place).iter().map(|l| slint::SharedString::from(l.as_str())).collect::<Vec<_>>()))
+        crate::pages::new_model("Words.list", texts::list(&place).iter().map(|l| slint::SharedString::from(l.as_str())).collect::<Vec<_>>())
     });
     ui.global::<Words>().on_line(|place| texts::nth(&place, 0).into());
     // Loading screen background (dashboard mode).
@@ -5147,7 +5150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .collect();
                 ui.set_page(0);
-                ui.set_pages(ModelRc::new(VecModel::from(slots)));
+                ui.set_pages(crate::pages::new_model("pages", slots));
                 // the looks' pictures (turntable deck, cassette shell) follow the new list
                 refresh_pages(&ui);
             }
@@ -5200,6 +5203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(feature = "gpu")]
             if let Some(b) = v.get("frame_stats").and_then(Value::as_bool) {
                 gpu::FRAME_STATS.store(b, Ordering::SeqCst);
+                gpu::counts_from_now();
             }
             // Development: the weather scenes' moving rows drawn by the scenes' own strips and the photo themes' night
             // stars by the scenes' own lists ({"warp": false}), or both by the app again ({"warp": true}), to compare
@@ -5820,7 +5824,7 @@ mod dashboard_tests {
         let count = Rc::clone(&shown);
         ui.on_dashboard_shown(move || count.set(count.get() + 1));
         // the pages: a timers page on screen, its settings in the quick shade's page row
-        ui.set_pages(ModelRc::new(VecModel::from(vec![PageSlot { kind: "timers".into(), ..Default::default() }])));
+        ui.set_pages(crate::pages::new_model("pages", vec![PageSlot { kind: "timers".into(), ..Default::default() }]));
         ui.set_page(0);
         ui.global::<PageMenu>().set_title("Timers settings".into());
         ui.global::<PageMenu>().set_has_settings(true);

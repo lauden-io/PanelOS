@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use slint::{Color, ComponentHandle, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Color, ComponentHandle, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::camera::{CameraControl, FULL, LIST, OFF};
 use crate::{with_state, AppWindow, CamItem};
@@ -137,7 +137,7 @@ fn show_frame(ui: &AppWindow, entity: &str, frame: SharedPixelBuffer<Rgba8Pixel>
         ui.set_cam_ring_bg(bg.clone());
     }
     crate::pages::with_inst(ui.get_cam_inst(), |m| ui.set_cam_inst(m), n, |d| {
-        d.bg_corners = ModelRc::new(VecModel::from(corners));
+        d.bg_corners = crate::pages::new_model("CamInst.bg_corners", corners);
         d.bg = bg;
     });
 }

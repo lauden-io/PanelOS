@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 
 use crate::{AppWindow, WifiNet};
 
@@ -592,7 +592,7 @@ fn scan(ui: &AppWindow) {
                 })
                 .collect();
             SEEN.with(|s| *s.borrow_mut() = seen);
-            ui.set_wifi_networks(ModelRc::new(VecModel::from(rows)));
+            ui.set_wifi_networks(crate::pages::new_model("wifi_networks", rows));
             ui.set_wifi_scanning(false);
         });
     });

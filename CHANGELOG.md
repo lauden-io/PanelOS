@@ -30,6 +30,7 @@
 - The renderer no longer draws at every refresh while something moves, only to snap it once it stops: one frame 0.22 s after the last move. The wandering clock asks for a frame only once it has moved 1/8 px (from 7.5 px/s up, its default 20 included, that is still every refresh), and steps with the breathing colon.
 - The app caps the CPU's top clock while nothing needs it (pages 816 MHz, dashboard and screensaver 1008 MHz, dark screen 600 MHz) and lifts it at once for a touch, voice, sound, music, a ring, a loading dashboard or an update; a guard raises a cap the load outgrows. Development: `/tmp/nspanel-cpu-free` turns it off.
 - A microphone buffer that runs over is logged.
+- The nixie tube clock (screensaver face and home widget) with its seconds no longer builds all its tubes again 30 times a second: the tubes stay and change their digits, and a changed digit dies away over 120 ms as on the stopwatch's nixie tubes. The timer chips over the pages no longer build their two places again every second while timers count.
 
 ### Connection
 - The Wi-Fi list's header stays at the top while the first scan runs; it stood in the middle of the screen over the empty list and jumped up when the networks came.

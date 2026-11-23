@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString};
 
 use crate::ha::{Command, EntityState};
 use crate::pages::PeopleGroup;
@@ -369,7 +369,7 @@ fn show_free(ui: &AppWindow) {
     let spots: Vec<Spot> = items.iter().map(Spot::of).collect();
     let free = free_cells(&spots).to_vec();
     if !crate::same_rows(&ui.get_home_free(), &free) {
-        ui.set_home_free(ModelRc::new(VecModel::from(free)));
+        ui.set_home_free(crate::pages::new_model("home_free", free));
     }
     let open = ui.get_home_settings();
     let (back, fwd) = if open >= 0 {
@@ -548,7 +548,7 @@ fn show_person_choice(ui: &AppWindow, item: Option<&Value>) {
     let own = item.map(|i| person_list(i.get("people"))).unwrap_or_default();
     let on: Vec<bool> = PERSONS.with(|p| p.borrow().iter().map(|e| own.is_empty() || own.contains(e)).collect());
     if !crate::same_rows(&ui.get_home_person_on(), &on) {
-        ui.set_home_person_on(ModelRc::new(VecModel::from(on)));
+        ui.set_home_person_on(crate::pages::new_model("home_person_on", on));
     }
 }
 
@@ -589,7 +589,7 @@ fn sensor(st: Option<&EntityState>) -> HomeSensor {
 pub fn refresh(ui: &AppWindow, s: &UiState) {
     let list: Vec<HomeSensor> = SENSORS.with(|l| l.borrow().iter().map(|e| sensor(s.states.get(e))).collect());
     if !crate::same_rows(&ui.get_home_sensors(), &list) {
-        ui.set_home_sensors(ModelRc::new(VecModel::from(list)));
+        ui.set_home_sensors(crate::pages::new_model("home_sensors", list));
     }
     // the sensors the panel knows, for a sensor widget's menu and the picker's preview: with a number and a unit
     let mut known: Vec<(&String, &EntityState)> = s
@@ -602,7 +602,7 @@ pub fn refresh(ui: &AppWindow, s: &UiState) {
     if CHOICES.with(|c| *c.borrow() != ids) {
         let names: Vec<SharedString> =
             known.iter().map(|(k, st)| st.attrs.get("friendly_name").and_then(Value::as_str).unwrap_or(k.as_str()).into()).collect();
-        ui.set_home_sensor_names(ModelRc::new(VecModel::from(names)));
+        ui.set_home_sensor_names(crate::pages::new_model("home_sensor_names", names));
         ui.set_home_sensor_demo(known.first().map(|(_, st)| sensor(Some(*st))).unwrap_or_default());
         CHOICES.with(|c| *c.borrow_mut() = ids);
     }
@@ -622,17 +622,17 @@ pub fn refresh(ui: &AppWindow, s: &UiState) {
     if PIC_IDS.with(|p| p.borrow().0 != crate::avatars::version()) {
         let (ver, ready) = crate::avatars::ready();
         let (list, pics): (Vec<String>, Vec<slint::Image>) = ready.into_iter().unzip();
-        ui.global::<PeoplePics>().set_pics(ModelRc::new(VecModel::from(pics)));
+        ui.global::<PeoplePics>().set_pics(crate::pages::new_model("PeoplePics.pics", pics));
         PIC_IDS.with(|p| *p.borrow_mut() = (ver, list));
     }
     let heads = crate::pages::people_groups(&s.states, &groups, |id| PIC_IDS.with(|p| p.borrow().1.iter().position(|x| x == id)));
     if !crate::same_rows(&ui.get_home_people(), &heads) {
-        ui.set_home_people(ModelRc::new(VecModel::from(heads)));
+        ui.set_home_people(crate::pages::new_model("home_people", heads));
     }
     if PERSONS.with(|p| *p.borrow() != ids) {
         let names: Vec<SharedString> =
             ids.iter().map(|e| s.states[e].attrs.get("friendly_name").and_then(Value::as_str).unwrap_or(e.trim_start_matches("person.")).into()).collect();
-        ui.set_home_person_names(ModelRc::new(VecModel::from(names)));
+        ui.set_home_person_names(crate::pages::new_model("home_person_names", names));
         PERSONS.with(|p| *p.borrow_mut() = ids);
         let open = ui.get_home_settings();
         let item = config_index(s, ui.get_page().max(0) as usize).and_then(|ci| shown_items(s, ci).into_iter().nth(open.max(0) as usize));

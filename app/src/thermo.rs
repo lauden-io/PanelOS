@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString};
 
 use crate::ha::EntityState;
 use crate::{icons, with_state, AppWindow, ClimateDev, ClimateRoom};
@@ -35,11 +35,11 @@ fn strings(a: Option<&Value>) -> Vec<String> {
 }
 
 fn model(list: &[String]) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(list.iter().map(|s| SharedString::from(words(s))).collect::<Vec<_>>()))
+    crate::pages::new_model("ClimateDev.choices", list.iter().map(|s| SharedString::from(words(s))).collect::<Vec<_>>())
 }
 
 fn caps(list: &[String]) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(list.iter().map(|s| SharedString::from(words(s).to_uppercase())).collect::<Vec<_>>()))
+    crate::pages::new_model("ClimateDev.caps", list.iter().map(|s| SharedString::from(words(s).to_uppercase())).collect::<Vec<_>>())
 }
 
 /// One device for the dial (and the other looks).
@@ -89,7 +89,7 @@ pub fn device(id: &str, st: Option<&EntityState>) -> ClimateDev {
         name: attr("friendly_name").and_then(Value::as_str).unwrap_or(id).into(),
         icon: icon.into(),
         mode,
-        modes: ModelRc::new(VecModel::from(modes)),
+        modes: crate::pages::new_model("ClimateDev.modes", modes),
         action,
         label: label.into(),
         target: target.unwrap_or(0.0) as f32,
@@ -189,12 +189,12 @@ fn rooms(devices: &[ClimateDev], sel: usize) -> Vec<ClimateRoom> {
                 temp_v: d.current,
                 hum_v: if d.humidity >= 0.0 { d.humidity.round() } else { -1.0 },
                 outside: false,
-                dev: ModelRc::new(VecModel::from(vec![SharedString::from(device_line(code, d.action, target))])),
-                dev_icon: ModelRc::new(VecModel::from(vec![d.icon.clone()])),
-                dev_mode: ModelRc::new(VecModel::from(vec![code])),
-                dev_busy: ModelRc::new(VecModel::from(vec![code != 0 && d.action > 0])),
-                dev_caps: ModelRc::new(VecModel::from(vec![SharedString::from(lcd_caps(code, d.action, target))])),
-                dev_index: ModelRc::new(VecModel::from(vec![i as i32])),
+                dev: crate::pages::new_model("ClimateRoom.dev", vec![SharedString::from(device_line(code, d.action, target))]),
+                dev_icon: crate::pages::new_model("ClimateRoom.dev_icon", vec![d.icon.clone()]),
+                dev_mode: crate::pages::new_model("ClimateRoom.dev_mode", vec![code]),
+                dev_busy: crate::pages::new_model("ClimateRoom.dev_busy", vec![code != 0 && d.action > 0]),
+                dev_caps: crate::pages::new_model("ClimateRoom.dev_caps", vec![SharedString::from(lcd_caps(code, d.action, target))]),
+                dev_index: crate::pages::new_model("ClimateRoom.dev_index", vec![i as i32]),
                 sel: if i == sel { 0 } else { -1 },
             }
         })
