@@ -1,0 +1,129 @@
+name: Build update package
+
+# Builds a PanelOS update package from the release image's sources: key-free (no SSH key, no development aids),
+# not signed, kept as a workflow artifact. Signing stays on the maintainer's own computer: download the artifact,
+# check it, then `tools/panelos_package.py sign <package> --key release.key.pem --upload v<version>`
+# (docs/security.md, "Updates"). This workflow holds no key and publishes nothing.
+#
+#   kernel + root file system   tools/build_image.sh RELEASE=1 PARTS_ONLY=1 (no stock resource partition: each
+#                               panel adds its own second stage when it installs the package)
+#   UI bundle                   tools/build_ui_bundle.sh (the GPU app without the development aids)
+#   web bundle                  taken as given (web_bundle_url, checked against web_bundle_sha256): WPE WebKit and
+#                               Mesa with LLVM take longer than a hosted runner's job limit and more disk than it
+#                               has, and they change rarely. The URL may name a panelos-web.squashfs or an earlier
+#                               release's package (the bundle is taken out of it).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (must be app/Cargo.toml's)
+        required: true
+      web_bundle_url:
+        description: HTTPS URL of the web bundle (panelos-web.squashfs) or of an earlier package (.tar)
+        required: true
+      web_bundle_sha256:
+        description: SHA-256 of that file
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version and work folders
+        run: |
+          w="$RUNNER_TEMP/w"
+          {
+            echo "W=$w"
+            echo "SRC=$w/src"
+            echo "KSRC=$w/src/linux"
+            echo "BRSRC=$w/src/buildroot"
+            echo "OUT=$w/out"
+            echo "BROUT=$w/br-out-release"
+            echo "BREXT=$w/br2-external"
+            echo "APP_WORK=$w/app-build-release"
+            echo "CARGO_HOME=$w/cargo-home"
+            echo "WW_CACHE=$w/wakeword-cache"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$w"
+          have=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          [ "$have" = "$VERSION" ] || { echo "app/Cargo.toml says $have, not $VERSION"; exit 1; }
+
+      - name: Room on the disk
+        # the hosted image's preinstalled SDKs the build does not use
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential bc bison flex cpio rsync unzip wget curl git file patch python3 \
+            libssl-dev libelf-dev libncurses-dev device-tree-compiler gcc-aarch64-linux-gnu lz4 zstd xz-utils \
+            squashfs-tools python3-cryptography
+
+      - name: Sources (kernel, Buildroot) at their pinned commits
+        run: bash tools/fetch_sources.sh
+
+      - name: Downloads cache (Buildroot packages, Rust crates)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.BRSRC }}/dl
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.WW_CACHE }}
+          key: dl-${{ hashFiles('tools/fetch_sources.sh', 'buildroot/configs/*', 'app/Cargo.lock', 'tools/wakewords.sha256') }}
+          restore-keys: dl-
+
+      - name: Kernel and root file system (release image parts)
+        # Buildroot refuses to run with PERL_MM_OPT set
+        run: env -u PERL_MM_OPT RELEASE=1 PARTS_ONLY=1 REPO="$GITHUB_WORKSPACE" bash tools/build_image.sh 2>&1 | tee "$W/build_image.log" | grep -E "^==|^ERROR|^done|NOT BUILT|STILL BUILT|kernel \+ ramdisk"
+
+      - name: Web bundle (given, checked)
+        env:
+          URL: ${{ inputs.web_bundle_url }}
+          SUM: ${{ inputs.web_bundle_sha256 }}
+        run: |
+          case "$URL" in https://*) ;; *) echo "the web bundle must come over HTTPS"; exit 1 ;; esac
+          curl -fsSL -o "$W/web-src" "$URL"
+          echo "$SUM  $W/web-src" | sha256sum -c
+          if tar -tf "$W/web-src" panelos-web.squashfs >/dev/null 2>&1; then
+            tar -xf "$W/web-src" -C "$W" panelos-web.squashfs
+          else
+            mv "$W/web-src" "$W/panelos-web.squashfs"
+          fi
+          unsquashfs -l "$W/panelos-web.squashfs" | grep -q "squashfs-root/usr/lib/libgbm.so.1" || { echo "not the web bundle"; exit 1; }
+          # the GPU app links the bundle's libgbm (tools/build_app.sh looks in $BRWEB/staging)
+          mkdir -p "$W/brweb"
+          unsquashfs -q -d "$W/brweb/staging" "$W/panelos-web.squashfs" usr/lib
+          [ -e "$W/brweb/staging/usr/lib/libgbm.so" ] || ln -s libgbm.so.1 "$W/brweb/staging/usr/lib/libgbm.so"
+
+      - name: UI bundle (GPU app without the development aids)
+        run: env -u PERL_MM_OPT RELEASE=1 REPO="$GITHUB_WORKSPACE" BROUT="$BROUT" BRWEB="$W/brweb" WORK="$W/app-build-gpu-release" bash tools/build_ui_bundle.sh 2>&1 | tail -20
+
+      - name: Package (not signed)
+        run: |
+          python3 tools/panelos_package.py build --out "$W/package" --version "$VERSION" \
+            --kernel "$OUT/kernel.bin" --ramdisk "$OUT/ramdisk.cpio.xz" --ui "$OUT/panelos-ui.squashfs" \
+            --web "$W/panelos-web.squashfs" --cmdline "$(cat "$OUT/cmdline.txt")"
+          cp "$W/build_image.log" "$W/package/"
+          ls -la "$W/package"
+          sha256sum "$W/package/"*.tar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panelos-${{ inputs.version }}-nspanel-pro-86-unsigned
+          path: |
+            ${{ env.W }}/package/*.tar
+            ${{ env.W }}/package/manifest.json
+            ${{ env.W }}/package/build_image.log
+          retention-days: 30
+          compression-level: 0

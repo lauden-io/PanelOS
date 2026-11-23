@@ -21,9 +21,10 @@ byte as tools/mkbootimg_v0.py would.
   panelos_package.py keygen --out DIR --name NAME
         a new key: DIR/NAME.key.pem (private, PKCS#8 encrypted with a passphrase typed here, twice)
         and DIR/NAME.pem (public; the release keys' public halves go to tools/keys/)
-  panelos_package.py sign PACKAGE.tar --key NAME.key.pem
+  panelos_package.py sign PACKAGE.tar --key NAME.key.pem [--upload vVERSION]
         checks every part against the manifest first, asks for the passphrase, then adds manifest.sig to the
-        tar and writes it beside the tar too
+        tar and writes it beside the tar too; --upload attaches both to that GitHub release (gh release
+        upload): Home Assistant reads manifest.sig as its own asset and the manifest from the start of the tar
   panelos_package.py verify PACKAGE.tar [--key NAME.pem ...]
         signature (by default against tools/keys/*.pem) and every part
   panelos_package.py id KERNEL RAMDISK
@@ -44,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -355,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sign")
     s.add_argument("package", type=Path)
     s.add_argument("--key", required=True, type=Path)
+    s.add_argument("--upload", metavar="TAG", help="attach the signed package and manifest.sig to this GitHub release")
     v = sub.add_parser("verify")
     v.add_argument("package", type=Path)
     v.add_argument("--key", action="append", type=Path, default=[])
@@ -381,13 +384,19 @@ def main(argv: list[str] | None = None) -> int:
             key = load_private(a.key, _ask_passphrase(twice=False))
             add_signature(a.package, sign_bytes(manifest, key))
             print(f"signed with key {key_id(key.public_key())}; manifest.sig added and written beside the package")
+            if a.upload:
+                if a.upload != f"v{m['version']}":
+                    raise PackageError(f"the package is {m['version']}; its release is v{m['version']}, not {a.upload}")
+                sig_path = a.package.with_name("manifest.sig")
+                subprocess.run(["gh", "release", "upload", a.upload, str(a.package), str(sig_path), "--clobber"], check=True)
+                print(f"attached to the release {a.upload}: {a.package.name}, manifest.sig")
         elif a.cmd == "verify":
             keys = a.key or sorted(KEY_DIR.glob("*.pem"))
             m, name = verify(a.package, keys)
             print(f"{a.package}: PanelOS {m['version']} for {m['model']}, signed by '{name}', every part matches")
         elif a.cmd == "id":
             print(boot_id(sha256_file(a.kernel), sha256_file(a.ramdisk)))
-    except (PackageError, OSError, tarfile.TarError) as e:
+    except (PackageError, OSError, tarfile.TarError, subprocess.CalledProcessError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

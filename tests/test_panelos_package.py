@@ -73,7 +73,10 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(m["boot"]["cmdline"], f"{CMDLINE} panelos.id={ident}")
         self.assertEqual(m["boot"]["page_size"], 2048)
         with tarfile.open(tar) as t:
-            self.assertEqual(t.getnames()[0], "manifest.json")
+            # Home Assistant reads the manifest from the tar's first 256 KiB (a Range request)
+            first = t.getmembers()[0]
+            self.assertEqual(first.name, "manifest.json")
+            self.assertLess(first.offset_data + first.size, 256 * 1024)
 
     def test_boot_id_matches_the_panel(self):
         # the same vector as app/src/update_pkg.rs boot_ids()
