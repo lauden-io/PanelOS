@@ -19,6 +19,7 @@ mod camera;
 mod clock;
 mod config;
 mod connlog;
+mod cpuclock;
 mod device_options;
 mod devlog;
 mod display;
@@ -3928,6 +3929,7 @@ fn tick(ui: &AppWindow) {
     let result = with_state(|s| {
         s.lux = s.light.lux();
         update_theme(ui, s);
+        cpuclock::follow(ui, s.screensaver && (s.settings.screensaver_style == "black" || s.screen_off));
         // A notification's strip: it goes when its time is up (a status strip keeps its own).
         if s.strip_until.is_some_and(|t| Instant::now() >= t) {
             s.strip_until = None;
@@ -4953,6 +4955,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || HA_LINKED.load(Ordering::SeqCst),
         );
     }
+
+    // The CPU's top clock: capped while nothing needs it, the top clock at once for voice, sound, music or a ring.
+    let speaking = player.busy.clone();
+    let ringing = ringing_flag.clone();
+    cpuclock::start(move || {
+        voice::busy() || speaking.load(Ordering::SeqCst) || ringing.load(Ordering::SeqCst) || sendspin::music_active()
+    });
 
     // UI callbacks
     home_edit::init(&ui);

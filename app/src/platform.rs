@@ -143,9 +143,10 @@ pub fn idle_time() -> Duration {
     Duration::from_millis(now_ms().saturating_sub(LAST_INPUT_MS.load(Ordering::SeqCst)))
 }
 
-/// Counts as user activity (touch, approach, wake command).
+/// Counts as user activity (touch, approach, wake command): the CPU's top clock at once.
 pub fn note_activity() {
     LAST_INPUT_MS.store(now_ms(), Ordering::SeqCst);
+    crate::cpuclock::lift();
 }
 
 /// Fingers that went down on the screen since start (a view Home Assistant shows until someone touches the screen).
@@ -200,6 +201,7 @@ pub fn install_screenshot_signal() {
         if STOP_REQUEST.load(Ordering::SeqCst) {
             eprintln!("nspanel-app: stopping");
             crate::sendspin::goodbye();
+            crate::cpuclock::release();
             std::process::exit(0);
         }
         std::thread::sleep(Duration::from_millis(50));

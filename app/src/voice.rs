@@ -1294,6 +1294,10 @@ pub fn spawn(
         let mut quiet_until: Option<Instant> = None;
         // Do not disturb without voice at the conversation's wake word: no chime, the answer not spoken.
         let mut quiet_run = false;
+        // The microphones' buffer ran over (this thread fell more than 256 ms behind): counted, logged at most once a
+        // minute (the CPU clock's caps are checked against it).
+        let mut overruns = 0u32;
+        let mut overrun_logged: Option<Instant> = None;
         loop {
             // Microphones
             let frames = {
@@ -1306,7 +1310,14 @@ pub fn spawn(
                 };
                 match io.readi(&mut buf) {
                     Ok(f) => f,
-                    Err(_) => {
+                    Err(e) => {
+                        if e.errno() == libc::EPIPE {
+                            overruns += 1;
+                            if overrun_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                                eprintln!("nspanel-app: microphone: buffer ran over ({overruns} times since the start)");
+                                overrun_logged = Some(Instant::now());
+                            }
+                        }
                         let _ = pcm.prepare();
                         let _ = pcm.start();
                         0
