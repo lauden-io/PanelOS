@@ -3295,6 +3295,7 @@ fn handle_event(ui: &AppWindow, event: Event) {
             update_connection_screens(ui);
             refresh_pages(ui);
         }
+        Event::Retry { ms } => ui.invoke_offline_retry(ms as f32),
         Event::NeedPairing => {
             ui.set_paired(false);
             ui.set_connected(false);
@@ -4630,6 +4631,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_change_ha(move || {
             if let Some(ui) = weak.upgrade() {
                 open_ha_setup(&ui);
+            }
+        });
+    }
+    // "Try now" on the offline screen: the next attempt at once (without network the Wi-Fi is asked to connect first)
+    {
+        let weak = ui.as_weak();
+        ui.on_offline_try_now(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            connlog::note("offline screen: Try now");
+            ui.invoke_offline_retry(0.0);
+            if ui.get_offline_cause() == 1 {
+                std::thread::spawn(|| {
+                    wifi::reconnect();
+                    ha::try_now();
+                });
+            } else {
+                ha::try_now();
             }
         });
     }

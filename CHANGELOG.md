@@ -11,6 +11,7 @@
 
 ### Connection
 - The Wi-Fi list's header stays at the top while the first scan runs; it stood in the middle of the screen over the empty list and jumped up when the networks came.
+- "Try now" on the screen shown while Home Assistant cannot be reached tries at once (without a network the Wi-Fi is asked to connect first), and the screen counts down to the next attempt; before, the button did nothing and the screen always said "trying now…" (#121).
 
 ## 0.0.9
 

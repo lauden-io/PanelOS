@@ -369,6 +369,25 @@ fn renew_address() {
     }
 }
 
+/// "Try now" while the panel has no network: wpa_supplicant tries its saved networks at once instead of at its next
+/// scan, or, connected without an address, the DHCP client asks again; returns once there is an address (at most
+/// 15 s). Nothing while a network switch runs (it makes the link itself) or while an earlier "Try now" still waits.
+pub fn reconnect() {
+    static TRYING: AtomicBool = AtomicBool::new(false);
+    if switching() || TRYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if current().is_none() {
+        crate::connlog::note("Try now: no Wi-Fi link, wpa_supplicant reassociates");
+        let _ = wpa_cli(&["reassociate"]);
+    } else if ipv4().is_none() {
+        crate::connlog::note("Try now: Wi-Fi without an address, asking for one again");
+        renew_address();
+    }
+    wait_for(Duration::from_secs(15), || current().is_some() && ipv4().is_some());
+    TRYING.store(false, Ordering::SeqCst);
+}
+
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < limit {
