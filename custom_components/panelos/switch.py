@@ -44,7 +44,7 @@ DESCRIPTIONS = {
         icon="mdi:weather-lightning",
         entity_category=EntityCategory.CONFIG,
     ),
-    # The tone when the panel starts, at its volume.
+    # The tone when the panel starts (its level: the boot_volume number).
     "boot_sound": SwitchEntityDescription(
         key="boot_sound",
         translation_key="boot_sound",

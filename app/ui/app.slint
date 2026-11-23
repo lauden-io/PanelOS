@@ -350,7 +350,7 @@ export component AppWindow inherits Window {
     in property <float> set-used; in property <string> set-used-text; in property <[SetBar]> set-bars; in property <[SetSection]> set-sections; in property <string> set-confirm-title;
     in property <string> set-confirm-line;
     // the settings pages (display, voice, about)
-    in property <[string]> set-saver-options; in property <int> set-saver-index; in property <int> set-saver-style; in property <bool> set-boot-sound: true;
+    in property <[string]> set-saver-options; in property <int> set-saver-index; in property <int> set-saver-style; in property <bool> set-boot-sound: true; in property <float> set-boot-volume: 0.3;
     in property <[string]> set-wake-options; in property <int> set-wake1: -1; in property <[string]> set-wake-options2; in property <int> set-wake2;
     in property <[SetRow]> set-about-rows; in property <[SetRow]> set-about-links; in property <int> set-about-link; in property <image> set-about-qr;
     in property <bool> voice-on;
@@ -1750,7 +1750,7 @@ export component AppWindow inherits Window {
         page-title: root.set-page-title; page-sub: root.set-page-sub; used: root.set-used; used-text: root.set-used-text; bars: root.set-bars; sections: root.set-sections;
         confirm-title: root.set-confirm-title; confirm-line: root.set-confirm-line;
         theme-mode: root.theme-mode;
-        saver-options: root.set-saver-options; saver-index: root.set-saver-index; saver-style: root.set-saver-style; boot-sound: root.set-boot-sound;
+        saver-options: root.set-saver-options; saver-index: root.set-saver-index; saver-style: root.set-saver-style; boot-sound: root.set-boot-sound; boot-volume: root.set-boot-volume;
         wake-options: root.set-wake-options; wake1: root.set-wake1; wake-options2: root.set-wake-options2; wake2: root.set-wake2;
         about-rows: root.set-about-rows; about-links: root.set-about-links; about-link: root.set-about-link; about-qr: root.set-about-qr;
         auto-bright: root.set-auto; now-timers: root.timers-list; now-notes: root.info-notes; moving: root.shade-moving;

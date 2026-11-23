@@ -4828,10 +4828,12 @@ class PanelOSPage extends HTMLElement {
       this._has(p, "touch") ? this._card("Touch", {},
         this._row("Child lock", this._toggle(Boolean(s.child_lock), (v) => this._command(p, "child_lock", v), { label: "Child lock" }),
           { info: "Touches do nothing until someone holds the lock on the panel for 3 seconds. Voice works as usual. Once unlocked, the panel locks again after a minute without a touch." })) : null,
-      // (a panel that reports the switch: PanelOS 0.1.0 and later)
+      // (a panel that reports the switch: PanelOS 0.1.0 and later); its volume below it while it is on
       this._has(p, "speaker") && typeof s.boot_sound === "boolean" ? this._card("Boot", {},
         this._row("Boot sound", this._toggle(s.boot_sound, (v) => this._command(p, "boot_sound", v), { label: "Boot sound" }),
-          { info: "A short tone when the panel starts up, at the panel's volume. Silent while the volume is 0." })) : null,
+          { info: "A short tone when the panel starts up." }),
+        s.boot_sound && typeof s.boot_volume === "number" ? this._row("Volume", this._slider(s.boot_volume, 0, 100, 1, (v) => this._command(p, "boot_volume", v), (v) => `${v} %`, { label: "Boot sound volume" }),
+          { info: "The boot sound's own volume: the panel's other volumes do not change it. At 0 % it is silent." }) : null) : null,
     ];
   }
 

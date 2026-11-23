@@ -211,6 +211,9 @@
     "number": {
       "brightness": {
         "name": "Brightness"
+      },
+      "boot_volume": {
+        "name": "Boot sound volume"
       }
     },
     "select": {

@@ -179,6 +179,15 @@ component PageCard inherits Rectangle {
     border-radius: 16px; background: Brand.surface; border-width: 1px; border-color: Brand.line;
     VerticalLayout { padding-top: 4px; padding-bottom: 4px; @children }
 }
+
+// The head of a card on a settings page (as the PanelOS page's card heads): the section's name over its rows (the
+// first row under it has no line above).
+component PageCardHead inherits Rectangle {
+    in property <string> title;
+    height: 50px;
+    Text { x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 12px; text: root.title; font-size: 19px;
+        font-family: "Space Grotesk"; font-weight: 500; color: Brand.text; vertical-alignment: center; overflow: elide; }
+}
 export struct SetBar { label: string, value: float, tint: color, text: string }
 export struct SetSeg { share: float, tint: color }
 export struct SetSection { name: string, size: string, segs: [SetSeg], rows: [SetBar], note: string }
@@ -219,6 +228,7 @@ export component SettingsLayer inherits Rectangle {
     in property <int> saver-index;
     in property <int> saver-style;            // 0 a clock, 1 screen off
     in property <bool> boot-sound: true;      // the tone at start-up
+    in property <float> boot-volume: 0.3;     // its own level, 0 … 1
     in property <[string]> wake-options;      // the voice satellite's wake words (their phrases)
     in property <int> wake1: -1;              // index in wake-options, -1 none
     in property <[string]> wake-options2;     // the second one's: "None" first
@@ -556,7 +566,8 @@ export component SettingsLayer inherits Rectangle {
     }
 
 
-    // ------------------------------------------------------------------ 6 display: theme, brightness, time format, screensaver, boot
+    // ------------------------------------------------------------------ 6 display: screen (theme, brightness, time format),
+    // screensaver, boot (the boot sound; its volume while it is on)
     if root.view == 6: Rectangle {
         background: Brand.bg;
         TouchArea { }
@@ -565,6 +576,7 @@ export component SettingsLayer inherits Rectangle {
             viewport-height: max(self.height, dcol.preferred-height + 8px);
             dcol := VerticalLayout { width: parent.width; spacing: 12px; alignment: start;
                 PageCard {
+                    PageCardHead { title: "Screen"; }
                     PageRow { label: "Theme"; first: true; control-w: 300px;
                         ThemeSwitch { x: parent.width - 14px - 300px; y: 10px; width: 300px; selected: root.theme-mode; changed(m) => { Act.act("set.theme.mode", m); } } }
                     // the quick shade's brightness with its Auto box (moving the slider unticks it)
@@ -579,6 +591,7 @@ export component SettingsLayer inherits Rectangle {
                             picked(i) => { Act.act("set.timefmt", i); } } }
                 }
                 PageCard {
+                    PageCardHead { title: "Screensaver"; }
                     PageRow { label: "Screensaver after"; first: true; control-w: 180px;
                         Dropdown { x: parent.width - 14px - 180px; y: 6px; width: 180px; options: root.saver-options; selected: root.saver-index;
                             picked(i) => { Act.act("set.saver", i); } } }
@@ -586,10 +599,17 @@ export component SettingsLayer inherits Rectangle {
                         Segmented { x: parent.width - 14px - 220px; y: 10px; width: 220px; options: ["Clock", "Screen off"]; selected: root.saver-style;
                             picked(i) => { Act.act("set.saver.style", i); } } }
                 }
-                // boot
                 PageCard {
+                    PageCardHead { title: "Boot"; }
                     PageRow { label: "Boot sound"; first: true; control-w: 56px;
                         Toggle { x: parent.width - 14px - 56px; y: 14px; on: root.boot-sound; toggled => { Act.act("set.bootsound", ""); } } }
+                    // the boot sound's own level (the Sound page's volume row)
+                    if root.boot-sound: PageRow { label: "Volume"; control-w: 320px;
+                        VolumeIcon { x: parent.width - 14px - 320px; y: 17px; v: root.boot-volume; }
+                        TouchSlider { x: parent.width - 14px - 284px; y: 8px; width: 230px; value: root.boot-volume;
+                            changed(v, final) => { if final { Act.act("set.bootvolume", v); } } }
+                        Text { x: parent.width - 14px - 46px; y: 0; width: 46px; height: parent.height; text: Math.round(root.boot-volume * 100) + " %"; font-size: 13px;
+                            color: Brand.muted; horizontal-alignment: right; vertical-alignment: center; } }
                 }
             }
         }
