@@ -5165,9 +5165,12 @@ class PanelOSPage extends HTMLElement {
     };
   }
 
-  // The next (or current) event of the calendars, from their own states (as app/src/cal.rs next_event).
+  // The next (or current) event of the calendars, from their own states (as app/src/cal.rs next_event), in the
+  // calendar's colour set in Home Assistant, else the panel's own.
   _nextEvent(p, calendars) {
-    const tints = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
+    const own = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
+    const set = this._settings(p).calendar_colours || {};
+    const tints = calendars.map((id, i) => set[id] || own[i % own.length]);
     const now = Date.now();
     let best = null;
     calendars.forEach((id, i) => {
@@ -5175,7 +5178,7 @@ class PanelOSPage extends HTMLElement {
       const start = Date.parse(String(a.start_time || "").replace(" ", "T"));
       const end = Date.parse(String(a.end_time || "").replace(" ", "T"));
       if (!a.message || Number.isNaN(start) || Number.isNaN(end) || end <= now) return;
-      if (!best || start < best.start) best = { start, end, title: String(a.message), allDay: Boolean(a.all_day), tint: tints[i % tints.length] };
+      if (!best || start < best.start) best = { start, end, title: String(a.message), allDay: Boolean(a.all_day), tint: tints[i] };
     });
     if (!best) return null;
     const day = (t) => { const n = this._hassNow(t); return `${n.month} ${n.day}`; };

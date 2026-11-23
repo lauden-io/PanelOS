@@ -78,6 +78,7 @@ from .const import (
     SIGNAL_PANEL_USER,
     SIGNAL_SHOW,
 )
+from .calendars import calendar_colours
 from .resources import async_resource_list
 from .voice_pick import Candidate, kept_mac, pick, plain_mac
 from .wake_words import WakeWordSelects
@@ -396,6 +397,8 @@ def panel_config(entry: ConfigEntry) -> dict[str, Any]:
         "pages": _door_speakers(entry, shown_pages(options.get(CONF_PAGES, DEFAULT_PAGES))),
         # every person in Home Assistant: a People widget without its own choice shows them all
         "person_entities": _persons(entry),
+        # each calendar's colour set in Home Assistant ("#rrggbb" by entity id); the others get the panel's own
+        "calendar_colours": _calendar_colours(entry),
         # the weather pages' widgets may be edited on the panel too (a long press, then holding the lock)
         "home_edit": bool(options.get(CONF_HOME_EDIT, False)),
         "screensaver": screensaver_config(options.get(CONF_SCREENSAVER)),
@@ -455,6 +458,14 @@ def _persons(entry: ConfigEntry) -> list[str]:
     if panel is None:
         return []
     return sorted(panel.hass.states.async_entity_ids("person"))
+
+
+def _calendar_colours(entry: ConfigEntry) -> dict[str, str]:
+    """The calendars' colours set in Home Assistant ({} before the panel's entry is set up)."""
+    panel = getattr(entry, "runtime_data", None)
+    if panel is None:
+        return {}
+    return calendar_colours(panel.hass)
 
 
 def _assist_pipeline(entry: ConfigEntry) -> Any:

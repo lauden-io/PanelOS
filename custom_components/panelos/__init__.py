@@ -82,6 +82,7 @@ from .const import (
     timer_label,
 )
 from .addresses import own_addresses
+from .calendars import async_setup_calendar_colours
 from .house import House
 from .notes import Notes
 from .view import view_request
@@ -585,6 +586,8 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
     async_track_state_added_domain(hass, "person", people_changed)
     async_track_state_removed_domain(hass, "person", people_changed)
+    # The calendars' colours set in Home Assistant: the panels get their settings again when one changes.
+    async_setup_calendar_colours(hass)
     house = House(hass)
     hass.data.setdefault(DOMAIN, {})["house"] = house
     await house.async_load()

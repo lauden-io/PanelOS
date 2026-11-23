@@ -1331,7 +1331,7 @@ fn refresh_pages(ui: &AppWindow) {
         for n in 0..homes.len().max(1) {
             let calendars: Vec<String> =
                 homes.get(n).map(pages::entities_of).unwrap_or_default().into_iter().filter(|e| e.starts_with("calendar.")).collect();
-            let event = cal::next_event(&s.states, &calendars, pages::now());
+            let event = cal::next_event(&s.states, s.panel_config.as_ref(), &calendars, pages::now());
             if n == 0 && ui.get_home_event() != event {
                 ui.set_home_event(event.clone());
             }

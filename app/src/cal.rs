@@ -44,7 +44,7 @@ impl Ev {
     }
 }
 
-/// Calendar colours by order (HA has none; the integration may set them later).
+/// The panel's own calendar colours by order, for the calendars without a colour in Home Assistant.
 const TINTS: [u32; 6] = [0x3d9bff, 0xff7a3d, 0x2fd27a, 0xc86bfa, 0xffb21e, 0xff4fa0];
 /// The wall calendar's pens by calendar order (the same as its written notes).
 const INKS: [Ink; 5] = [Ink::Blue, Ink::Purple, Ink::Red, Ink::Green, Ink::Black];
@@ -60,6 +60,23 @@ fn rgb(c: u32) -> Color {
 
 fn tint(i: usize) -> Color {
     rgb(TINTS[i % TINTS.len()])
+}
+
+/// "#rrggbb" as a colour.
+fn hex(s: &str) -> Option<Color> {
+    let h = s.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(h, 16).ok().map(rgb)
+}
+
+/// A calendar's colour: the one set in Home Assistant (the integration's `calendar_colours`), else the panel's own by
+/// the calendar's place `i` among the page's calendars.
+fn colour_of(config: Option<&Value>, entity: &str, i: usize) -> Color {
+    config
+        .and_then(|c| c.get("calendar_colours"))
+        .and_then(|m| m.get(entity))
+        .and_then(Value::as_str)
+        .and_then(hex)
+        .unwrap_or_else(|| tint(i))
 }
 
 thread_local! {
@@ -330,8 +347,14 @@ fn local_epoch(s: &str) -> Option<i64> {
 }
 
 /// The next (or current) event of the given calendars for the home widgets, from the calendars' own states
-/// (Home Assistant puts each calendar's next event in its attributes), coloured like on the calendar page.
-pub fn next_event(states: &std::collections::HashMap<String, crate::ha::EntityState>, calendars: &[String], t: i64) -> crate::HomeEvent {
+/// (Home Assistant puts each calendar's next event in its attributes), coloured like on the calendar page (`config`:
+/// the panel's settings, with the calendars' colours).
+pub fn next_event(
+    states: &std::collections::HashMap<String, crate::ha::EntityState>,
+    config: Option<&Value>,
+    calendars: &[String],
+    t: i64,
+) -> crate::HomeEvent {
     let mut best: Option<(i64, i64, bool, String, usize)> = None;
     for (i, id) in calendars.iter().enumerate() {
         let Some(e) = states.get(id) else { continue };
@@ -361,7 +384,7 @@ pub fn next_event(states: &std::collections::HashMap<String, crate::ha::EntitySt
         local_format(start, "%-d %B")
     };
     let time = if all_day { "All day".to_string() } else { format!("{} – {}", hm(start), hm(end)) };
-    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: tint(i) }
+    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: colour_of(config, &calendars[i], i) }
 }
 
 fn rel(start: i64, end: i64, t: i64) -> String {
@@ -385,11 +408,20 @@ fn code(name: &str) -> String {
 struct Cals {
     names: Vec<String>,
     features: Vec<u64>,
+    /// Each calendar's colour (Home Assistant's, else the panel's own).
+    tints: Vec<Color>,
+}
+
+impl Cals {
+    fn tint(&self, i: usize) -> Color {
+        self.tints.get(i).copied().unwrap_or_else(|| tint(i))
+    }
 }
 
 fn cals(s: &crate::UiState, entities: &[String]) -> Cals {
     let attr = |id: &String| s.states.get(id);
     Cals {
+        tints: entities.iter().enumerate().map(|(i, id)| colour_of(s.panel_config.as_ref(), id, i)).collect(),
         names: entities
             .iter()
             .map(|id| attr(id).and_then(|e| e.attrs.get("friendly_name")).and_then(Value::as_str).unwrap_or(id).to_string())
@@ -528,7 +560,7 @@ fn event(e: &Ev, c: &Cals, day0: i64, t: i64) -> CalEvent {
         t2: if e.all_day { SharedString::new() } else { hm(e.end).into() },
         code: code(&name).into(),
         cal: name.into(),
-        tint: tint(e.cal),
+        tint: c.tint(e.cal),
         ink: rgb(INK_RGB[e.cal % INK_RGB.len()]),
         all_day: e.all_day,
         start: start_min,
@@ -769,7 +801,7 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
         .enumerate()
         .map(|(i, nm)| CalItem {
             name: nm.clone().into(),
-            tint: tint(i),
+            tint: c.tint(i),
             ink: rgb(INK_RGB[i % INK_RGB.len()]),
             code: code(nm).into(),
             on: on[i],
@@ -830,13 +862,14 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
             }
         });
     }
-    // New models rebuild the page: only when the events, the minute, the view, the shown calendars or the time
-    // format changed.
+    // New models rebuild the page: only when the events, the minute, the view, the shown calendars, their colours or
+    // the time format changed.
     let key = events.iter().fold((t / 60) as u64 ^ ((view as u64) << 56) ^ ((shift as u64) << 40) ^ ((crate::clock::h24() as u64) << 63), |k, e| {
         k.wrapping_mul(31).wrapping_add(e.start as u64 ^ (e.end as u64).rotate_left(17) ^ e.title.len() as u64)
     }) ^ c.names.iter().fold(0u64, |k, nm| k.wrapping_mul(131).wrapping_add(nm.len() as u64 ^ nm.bytes().map(u64::from).sum::<u64>()))
         ^ (crate::clock::h24() as u64) << 62
         ^ on.iter().fold(7u64, |k, &o| k.wrapping_mul(3).wrapping_add(o as u64)) << 20
+        ^ c.tints.iter().fold(11u64, |k, t| k.wrapping_mul(1_000_003).wrapping_add(u64::from(t.as_argb_encoded())))
         ^ (look as u64) << 8;
     if LAST.with(|l| l.borrow_mut().insert(n, key)) == Some(key) {
         return;
@@ -899,7 +932,7 @@ fn refresh_page(ui: &AppWindow, s: &crate::UiState, n: usize, page: &Value) {
                 other_month: local_format(day0, "%m") != month,
                 today: day0 == today,
                 labels: ModelRc::new(VecModel::from(evs.iter().take(2).map(|e| SharedString::from(e.title.as_str())).collect::<Vec<_>>())),
-                tints: ModelRc::new(VecModel::from(evs.iter().take(2).map(|e| tint(e.cal)).collect::<Vec<_>>())),
+                tints: ModelRc::new(VecModel::from(evs.iter().take(2).map(|e| c.tint(e.cal)).collect::<Vec<_>>())),
                 more: evs.len().saturating_sub(2) as i32,
             }
         })
@@ -1092,7 +1125,7 @@ fn open_edit(ui: &AppWindow, s: &crate::UiState, id: &str) {
     ui.set_cal_edit_title(e.title.clone().into());
     ui.set_cal_edit_cal(name.clone().into());
     ui.set_cal_edit_code(code(&name).into());
-    ui.set_cal_edit_tint(tint(e.cal));
+    ui.set_cal_edit_tint(c.tint(e.cal));
     ui.set_cal_edit_day(edit_day_text(day0).into());
     ui.set_cal_edit_allday(e.all_day);
     ui.set_cal_edit_start_min(start as i32);
@@ -1425,6 +1458,23 @@ mod tests {
         let both = page_events(&["calendar.home".to_string()]);
         assert_eq!(both[0].id(), page[0].id());
         EVENTS.with(|e| e.borrow_mut().clear());
+    }
+
+    #[test]
+    fn calendars_take_their_colours_from_home_assistant() {
+        let config = json!({ "calendar_colours": { "calendar.home": "#4caf50", "calendar.odd": "green", "calendar.short": "#abc" } });
+        // a colour set in Home Assistant, on any page and at any place
+        assert_eq!(colour_of(Some(&config), "calendar.home", 0), rgb(0x4caf50));
+        assert_eq!(colour_of(Some(&config), "calendar.home", 4), rgb(0x4caf50));
+        // none, or one that is not "#rrggbb": the panel's own by the calendar's place
+        assert_eq!(colour_of(Some(&config), "calendar.work", 1), tint(1));
+        assert_eq!(colour_of(Some(&config), "calendar.odd", 2), tint(2));
+        assert_eq!(colour_of(Some(&config), "calendar.short", 3), tint(3));
+        assert_eq!(colour_of(None, "calendar.home", 0), tint(0));
+        assert_eq!(colour_of(Some(&json!({})), "calendar.home", 7), tint(7));
+        assert_eq!(hex("#FF7A3D"), Some(rgb(0xff7a3d)));
+        assert_eq!(hex("#+12345"), None);
+        assert_eq!(hex("ff7a3d"), None);
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## In development
+
+### Calendar
+- The calendars have their colours from Home Assistant: the Calendar colour in a calendar's settings, or the colour its integration gave it (Google Calendar does), colours its dots, event bars and next event in every view and look, and the next event on the PanelOS page. Calendars without one keep the panel's colours; the wall calendar still writes in its pens (#103).
+
 ## 0.0.9
 
 **Upgrading from 0.0.8**: put the new UI bundle on the panel (`tools/build_ui_bundle.sh`, then `tools/install_bundles.sh <panel> ui`) and update the integration, then restart Home Assistant; the web bundle and the image stay as they are ([docs/home_assistant.md](docs/home_assistant.md#upgrading-from-008)).
