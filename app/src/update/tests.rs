@@ -7,6 +7,8 @@ use ed25519_dalek::Signer;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
+mod simulated_android;
+
 const SLOT: usize = 64 << 10;
 
 struct Fake {
@@ -24,6 +26,10 @@ struct Fake {
     /// Setting the boot command (to the open system) fails.
     fail_bcb_open: bool,
     locked: RefCell<BTreeSet<PathBuf>>,
+    /// Development: the stock Android simulated.
+    simulate_android: bool,
+    /// Writes and flushes that reached the boot partition.
+    boot_writes: u32,
 }
 
 impl System for Fake {
@@ -46,6 +52,9 @@ impl System for Fake {
         Ok(())
     }
     fn write_at(&mut self, slot: Slot, offset: u64, data: &[u8]) -> Result<(), String> {
+        if slot == Slot::Boot {
+            self.boot_writes += 1;
+        }
         if slot == Slot::Recovery && self.fail_recovery_writes > 0 {
             self.fail_recovery_writes -= 1;
             return Err("I/O error".into());
@@ -61,7 +70,10 @@ impl System for Fake {
         s[o..o + data.len()].copy_from_slice(data);
         Ok(())
     }
-    fn flush(&mut self, _slot: Slot) -> Result<(), String> {
+    fn flush(&mut self, slot: Slot) -> Result<(), String> {
+        if slot == Slot::Boot {
+            self.boot_writes += 1;
+        }
         Ok(())
     }
     fn bcb_open(&self) -> Result<bool, String> {
@@ -101,6 +113,9 @@ impl System for Fake {
             l.remove(path);
         }
         Ok(())
+    }
+    fn android_simulated(&self) -> bool {
+        self.simulate_android
     }
 }
 
@@ -243,6 +258,8 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
         fail_recovery_writes: 0,
         fail_bcb_open: false,
         locked: RefCell::new(BTreeSet::new()),
+        simulate_android: false,
+        boot_writes: 0,
     };
     Updater::new(fake, ha, paths(d), running.v.into(), leak())
 }

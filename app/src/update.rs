@@ -24,6 +24,9 @@
 //! the running app keeps reading them until the restart, see `retire_sets`), and only the new version's are kept.
 //! Bundles that do not fit beside the running ones are fetched by the new version after its health check
 //! (`check_set`), followed by one restart at a quiet moment that puts them in use.
+//!
+//! Development: `SIMULATE_ANDROID` makes a panel whose boot partition holds a PanelOS copy update as with the stock
+//! Android kept, so that path can be tried on it; the boot partition is never written then (`boot_guard`).
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -50,6 +53,11 @@ const CHUNK: usize = 1 << 20;
 const SMALL_MOST: u64 = 64 << 10;
 /// The largest second stage taken from a slot (the stock device tree and the boot logo: about 0.3 MB).
 const SECOND_MOST: u32 = 8 << 20;
+/// Development (`dev-aids`): while this file exists, the panel updates as if the stock Android were in its boot
+/// partition: that partition is never read as a PanelOS slot and never written, and `S10persist` leaves the data
+/// partition unmounted, so the bundles live on the persistent partition as they do with Android kept. A release
+/// build never looks at it.
+pub const SIMULATE_ANDROID: &str = "/mnt/persist/nspanel/dev_simulate_android";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -157,6 +165,32 @@ pub trait System {
     fn now(&self) -> u64;
     fn free_bytes(&self, path: &Path) -> Option<u64>;
     fn set_immutable(&self, path: &Path, on: bool) -> Result<(), String>;
+    /// Development: the stock Android simulated (`SIMULATE_ANDROID`, as it was when the updater started).
+    fn android_simulated(&self) -> bool {
+        false
+    }
+}
+
+/// The second line behind the slot decision: while the stock Android is simulated (development; also when the file
+/// appeared after the start) nothing writes the boot partition. The updater writes only through `write_slot` and
+/// `flush_slot`, and the panel's own `System` asks here too.
+fn boot_guard<S: System + ?Sized>(sys: &S, slot: Slot) -> Result<(), String> {
+    if slot == Slot::Boot && crate::dev::ON && (sys.android_simulated() || crate::dev::file(SIMULATE_ANDROID)) {
+        let e = "the boot partition is not written while the stock Android is simulated (development)".to_string();
+        eprintln!("nspanel-app: update: refused: {e}");
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn write_slot<S: System>(sys: &mut S, slot: Slot, offset: u64, data: &[u8]) -> Result<(), String> {
+    boot_guard(sys, slot)?;
+    sys.write_at(slot, offset, data)
+}
+
+fn flush_slot<S: System>(sys: &mut S, slot: Slot) -> Result<(), String> {
+    boot_guard(sys, slot)?;
+    sys.flush(slot)
 }
 
 /// Fetching a package's files from Home Assistant.
@@ -470,8 +504,10 @@ impl<S: System, F: Fetch> Updater<S, F> {
 
     /// Reads both headers and works out which slot runs.
     pub fn slots(&self) -> Slots {
+        // the stock Android simulated: the boot partition is Android's, whatever it holds
+        let simulated = crate::dev::ON && self.sys.android_simulated();
         let recovery = self.header_of(Slot::Recovery);
-        let boot = self.header_of(Slot::Boot);
+        let boot = if simulated { None } else { self.header_of(Slot::Boot) };
         let cmdline = self.sys.cmdline();
         let id = bootimg::panelos_id(&cmdline);
         let holds = |h: &Option<Header>| id.is_some() && h.as_ref().and_then(Header::panelos_id) == id;
@@ -483,7 +519,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             (true, true) => Some(if self.sys.bcb_open().unwrap_or(false) { Slot::Recovery } else { Slot::Boot }),
             (false, false) => None,
         };
-        let android_kept = boot.as_ref().is_some_and(|h| !h.is_panelos());
+        let android_kept = simulated || boot.as_ref().is_some_and(|h| !h.is_panelos());
         Slots { recovery, boot, running, android_kept }
     }
 
@@ -1298,10 +1334,10 @@ impl<S: System, F: Fetch> Updater<S, F> {
         while at < len {
             let n = ((len - at) as usize).min(CHUNK);
             self.sys.read_at(Slot::Recovery, at, &mut buf[..n])?;
-            self.sys.write_at(Slot::Boot, at, &buf[..n])?;
+            write_slot(&mut self.sys, Slot::Boot, at, &buf[..n])?;
             at += n as u64;
         }
-        self.sys.flush(Slot::Boot)?;
+        flush_slot(&mut self.sys, Slot::Boot)?;
         if self.slot_sha(Slot::Boot, len)? != want {
             return Err("The copy in the boot partition does not match the running image.".into());
         }
@@ -1323,7 +1359,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         let mut written = Sha256::new();
         let mut at = 0u64;
         let mut put = |sys: &mut S, data: &[u8], at: &mut u64| -> Result<(), String> {
-            sys.write_at(Slot::Recovery, *at, data)?;
+            write_slot(sys, Slot::Recovery, *at, data)?;
             written.update(data);
             *at += data.len() as u64;
             Ok(())
@@ -1345,7 +1381,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         put(&mut self.sys, second, &mut at)?;
         let pad = (page - at % page) % page;
         put(&mut self.sys, &vec![0u8; pad as usize], &mut at)?;
-        self.sys.flush(Slot::Recovery)?;
+        flush_slot(&mut self.sys, Slot::Recovery)?;
         let want = hex(&written.finalize());
         if self.slot_sha(Slot::Recovery, at)? != want {
             return Err("read back, the recovery partition differs from what was written".into());
@@ -1664,13 +1700,19 @@ pub fn spawn() {
                     return;
                 }
             };
+            let simulated = crate::dev::ON && sys.android_simulated();
             let paths = Paths {
                 notes: PathBuf::from("/mnt/persist/nspanel/update"),
-                root: panel::data_root(),
+                root: panel::data_root(simulated),
                 keys: PathBuf::from(update_pkg::KEY_DIR),
-                // tools/install_bundles.sh's places (S51panelos-ui, S50panelos-web)
-                old_bundles: ["/mnt/data/panelos-ui.squashfs", "/mnt/persist/panelos-ui.squashfs", "/mnt/persist/panelos-web.squashfs"].map(PathBuf::from).to_vec(),
+                old_bundles: panel::old_bundles(simulated),
             };
+            if simulated {
+                eprintln!(
+                    "nspanel-app: update: {SIMULATE_ANDROID}: the stock Android simulated (development): the boot partition counts as Android's and is never written; bundles in {}",
+                    paths.root.display()
+                );
+            }
             // below the UI: hashing and writing hundreds of megabytes must not hold up a frame
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
             let mut u = Updater::new(sys, panel::HaFetch, paths, running_version(), &CANCEL);
@@ -1723,6 +1765,7 @@ mod panel {
     pub struct PanelSystem {
         recovery: PathBuf,
         boot: PathBuf,
+        android_simulated: bool,
     }
 
     fn find_part(name: &str) -> Option<PathBuf> {
@@ -1743,7 +1786,13 @@ mod panel {
         pub fn open() -> Result<PanelSystem, String> {
             let recovery = find_part("recovery").ok_or("no recovery partition")?;
             let boot = find_part("boot").ok_or("no boot partition")?;
-            Ok(PanelSystem { recovery, boot })
+            Ok(PanelSystem { recovery, boot, android_simulated: crate::dev::file(SIMULATE_ANDROID) })
+        }
+
+        /// The tests' panel: its partitions as files.
+        #[cfg(test)]
+        pub fn at(recovery: PathBuf, boot: PathBuf, android_simulated: bool) -> PanelSystem {
+            PanelSystem { recovery, boot, android_simulated }
         }
 
         fn dev(&self, slot: Slot) -> &Path {
@@ -1774,6 +1823,7 @@ mod panel {
         }
 
         fn write_at(&mut self, slot: Slot, offset: u64, data: &[u8]) -> Result<(), String> {
+            boot_guard(self, slot)?;
             if offset + data.len() as u64 > self.slot_size(slot)? {
                 return Err("past the end of the partition".into());
             }
@@ -1781,6 +1831,7 @@ mod panel {
         }
 
         fn flush(&mut self, slot: Slot) -> Result<(), String> {
+            boot_guard(self, slot)?;
             let f = std::fs::OpenOptions::new().write(true).open(self.dev(slot)).map_err(io)?;
             f.sync_all().map_err(io)?;
             // the read back must come from the eMMC, not from the page cache
@@ -1823,6 +1874,10 @@ mod panel {
         fn set_immutable(&self, path: &Path, on: bool) -> Result<(), String> {
             set_immutable(path, on)
         }
+
+        fn android_simulated(&self) -> bool {
+            self.android_simulated
+        }
     }
 
     /// FS_IOC_GETFLAGS / FS_IOC_SETFLAGS (`_IOR('f', 1, long)` / `_IOW('f', 2, long)` on 64-bit) and
@@ -1845,14 +1900,24 @@ mod panel {
     }
 
     /// `/mnt/data/panelos` while the data partition is mounted, else `/mnt/persist/panelos` (the stock Android
-    /// kept: its userdata is not PanelOS's).
-    pub fn data_root() -> PathBuf {
+    /// kept: its userdata is not PanelOS's; simulated, also with a data partition that is mounted after all).
+    pub fn data_root(android_simulated: bool) -> PathBuf {
         let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-        if mounts.lines().any(|l| l.split_whitespace().nth(1) == Some("/mnt/data")) {
+        if !android_simulated && mounts.lines().any(|l| l.split_whitespace().nth(1) == Some("/mnt/data")) {
             PathBuf::from("/mnt/data/panelos")
         } else {
             PathBuf::from("/mnt/persist/panelos")
         }
+    }
+
+    /// tools/install_bundles.sh's places (S51panelos-ui, S50panelos-web); none on the data partition while the stock
+    /// Android is simulated (it has no data partition: nothing there is the running version's to remove).
+    pub fn old_bundles(android_simulated: bool) -> Vec<PathBuf> {
+        ["/mnt/data/panelos-ui.squashfs", "/mnt/persist/panelos-ui.squashfs", "/mnt/persist/panelos-web.squashfs"]
+            .map(PathBuf::from)
+            .into_iter()
+            .filter(|p| !(android_simulated && p.starts_with("/mnt/data")))
+            .collect()
     }
 
     /// The file a loop-mounted bundle comes from (None: not mounted; Some(None): mounted, not from a file).
