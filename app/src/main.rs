@@ -2975,6 +2975,8 @@ fn handle_show(ui: &AppWindow, v: &Value) {
         let web = ui.get_web_active();
         if web {
             set_dashboard(ui, true);
+            // (in Assistant mode the web view starts now)
+            with_state(|s| update_web(ui, s));
         }
         web
     } else {
@@ -3170,8 +3172,8 @@ thread_local! {
 }
 
 /// The loading screen goes up at once (before the web view shows anything: its first frames of a reload are white),
-/// for a reload or when the dashboard comes on screen. If no page starts loading within 1.8 s (the dashboard was
-/// already loaded), it fades again.
+/// for a reload or when the dashboard comes on screen. If no page starts loading within 1.8 s and the page is ready (the
+/// dashboard was already loaded), it fades again; a web view that is starting keeps it until its page is ready.
 fn cover_web(ui: &AppWindow) {
     // (also called from inside `with_state`: the setting is read only when the state is free, else it counts as on)
     let screen_on = STATE.with(|st| st.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.settings.web.loading_screen))).unwrap_or(true);
@@ -3187,7 +3189,7 @@ fn cover_web(ui: &AppWindow) {
     slint::Timer::single_shot(Duration::from_millis(1800), move || {
         let Some(ui) = weak.upgrade() else { return };
         let started = WEB_LOADING_AT.with(|t| t.get()).is_some_and(|t| t >= asked);
-        if !started && ui.get_web_loading() {
+        if !started && ui.get_web_loading() && web::page_ready() {
             // (the page was loaded already: it fades now, its minimum time is over)
             WEB_MIN_UNTIL.with(|m| m.set(None));
             ui.set_web_loading(false);
@@ -3905,6 +3907,12 @@ fn update_web(ui: &AppWindow, s: &mut UiState) {
     view.load(&url, !s.settings.web.show_header, !s.settings.web.show_sidebar);
     let on_screen = ui.get_web_shown() && !s.screensaver && ui.get_set_view() == 0;
     view.set_visible(on_screen);
+    // runs in dashboard mode and while a dashboard is shown over Assistant mode; stopped, its last frame goes too
+    view.need(s.settings.display_mode == "dashboard", ui.get_dashboard_mode());
+    if !view.running() && ui.get_web_ready() {
+        ui.set_web_ready(false);
+        ui.set_web_frame(slint::Image::default());
+    }
 }
 
 /// Runs twice a second: theme, screensaver, proximity wake, backlight target.
