@@ -665,13 +665,14 @@ impl<'a> SkiaItemRenderer<'a> {
 
     // PanelOS: whether the item drawn at this device point (the canvas only
     // translates it) moves along x and along y (panelos_motion.rs). While
-    // something moves, another frame is asked for, so that it is drawn snapped
-    // once it has stopped.
+    // something moves, one frame is asked for after the motion's hold time, so
+    // that it is drawn snapped once it has stopped (not a frame at every refresh:
+    // a slow motion that steps now and then would keep the screen drawing).
     fn moving_axes(&self, item_rc: &ItemRc, device: skia_safe::Point) -> (bool, bool) {
         let now = *self.frame_time.get_or_init(std::time::Instant::now);
         let moving = self.motion_cache.moving(item_rc, device.x, device.y, now);
         if (moving.0 || moving.1) && !self.redraw_asked.replace(true) {
-            self.window.request_redraw();
+            self.motion_cache.settle_later(self.window);
         }
         moving
     }

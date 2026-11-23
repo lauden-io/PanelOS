@@ -7,14 +7,19 @@
 //! sends touches, the page and login tokens back (line protocol, see
 //! `buildroot/package/panelos-web/src/panelos-web.c`). If the helper ends,
 //! it is started again and gets the last page.
+//!
+//! It runs only while it is needed (`need`): in dashboard mode, and while a
+//! dashboard is shown over Assistant mode (`STOP_AFTER` longer). Otherwise the
+//! helper and WebKit's processes are not running; started again, the page loads
+//! anew behind the loading screen.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -25,6 +30,18 @@ pub const BUNDLE_ROOT: &str = "/opt/panelos-web";
 const HELPER: &str = "/usr/bin/panelos-web";
 pub const WIDTH: u32 = 480;
 pub const HEIGHT: u32 = 480;
+
+/// A dashboard shown over Assistant mode keeps the web view this long after it went: a show that comes again soon
+/// (an automation that shows it at every ring or motion) finds the page loaded instead of loading it all again.
+const STOP_AFTER: Duration = Duration::from_secs(60);
+
+/// The page has loaded and settled (READY since the helper started and since the last LOADING).
+static PAGE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the page has loaded and settled (false while the helper starts or a page loads).
+pub fn page_ready() -> bool {
+    PAGE_READY.load(Ordering::Relaxed)
+}
 
 /// True when the web bundle is mounted.
 pub fn available() -> bool {
@@ -51,6 +68,13 @@ struct Shared {
     zoom: u32,
     /// The time zone rule the running helper started with.
     tz: String,
+    /// The helper should run (see `need`); when dashboard mode was last chosen, and when a dashboard was last shown
+    /// over Assistant mode.
+    wanted: bool,
+    chosen_at: Option<Instant>,
+    shown_at: Option<Instant>,
+    /// The running helper's process (and process group: WebKit's processes are in it).
+    child: Option<i32>,
 }
 
 pub struct WebView {
@@ -58,6 +82,8 @@ pub struct WebView {
     on_loading: Mutex<Option<Arc<LoadingSink>>>,
     /// Answer to the last `check_top`: -1 not known yet, 0 no, 1 yes.
     top: AtomicI8,
+    /// Wakes the web thread when the helper is wanted again.
+    go: Condvar,
 }
 
 type FrameSink = dyn Fn(SharedPixelBuffer<Rgba8Pixel>, crate::webstats::FrameTimes) + Send + Sync;
@@ -73,10 +99,16 @@ pub fn set_scanout_buffers(buffers: Vec<(OwnedFd, u32)>) {
 }
 
 impl WebView {
-    /// Starts the helper (and keeps it running). `on_frame` gets every new
-    /// frame on the helper's reader thread.
+    /// Sets up the web view; the helper starts once it is needed (`need`) and
+    /// is kept running while it is. `on_frame` gets every new frame on the
+    /// helper's reader thread.
     pub fn start(auth: Arc<Auth>, on_frame: Box<FrameSink>) -> Arc<Self> {
-        let view = Arc::new(Self { shared: Mutex::new(Shared::default()), on_loading: Mutex::new(None), top: AtomicI8::new(-1) });
+        let view = Arc::new(Self {
+            shared: Mutex::new(Shared::default()),
+            on_loading: Mutex::new(None),
+            top: AtomicI8::new(-1),
+            go: Condvar::new(),
+        });
         let v = view.clone();
         let on_frame: Arc<FrameSink> = on_frame.into();
         std::thread::Builder::new()
@@ -84,11 +116,29 @@ impl WebView {
             .spawn(move || {
                 let mut backoff = Duration::from_secs(1);
                 loop {
+                    {
+                        let mut s = v.shared.lock().unwrap();
+                        while !s.wanted {
+                            s = v.go.wait(s).unwrap();
+                        }
+                    }
                     let started = Instant::now();
-                    if let Err(e) = v.run_once(&auth, on_frame.clone()) {
+                    let result = v.run_once(&auth, on_frame.clone());
+                    PAGE_READY.store(false, Ordering::Relaxed);
+                    let wanted = {
+                        let mut s = v.shared.lock().unwrap();
+                        s.stream = None;
+                        s.wanted
+                    };
+                    // (stopped on purpose: its end is no error)
+                    if let (Err(e), true) = (result, wanted) {
                         eprintln!("nspanel-app: web view: {e}");
                     }
-                    v.shared.lock().unwrap().stream = None;
+                    if !wanted {
+                        eprintln!("nspanel-app: web view stopped");
+                        backoff = Duration::from_secs(1);
+                        continue;
+                    }
                     if started.elapsed() > Duration::from_secs(60) {
                         backoff = Duration::from_secs(1);
                     }
@@ -98,6 +148,46 @@ impl WebView {
             })
             .expect("web thread");
         view
+    }
+
+    /// Whether the helper should run: dashboard mode is `chosen`, or a
+    /// dashboard is `shown` (over Assistant mode, and `STOP_AFTER` after it
+    /// went). Stopped, the helper and WebKit's processes end and their memory
+    /// is free; started, the page loads anew (the loading screen covers it).
+    pub fn need(&self, chosen: bool, shown: bool) {
+        let mut s = self.shared.lock().unwrap();
+        let now = Instant::now();
+        if chosen {
+            s.chosen_at = Some(now);
+            s.shown_at = None;
+        } else if shown && s.chosen_at.is_none_or(|t| now.duration_since(t) > Duration::from_secs(2)) {
+            // (the dashboard of dashboard mode, still on screen for a moment after Assistant mode was chosen, is no show)
+            s.shown_at = Some(now);
+        }
+        let wanted = chosen || shown || s.shown_at.is_some_and(|t| now.duration_since(t) < STOP_AFTER);
+        if wanted == s.wanted {
+            return;
+        }
+        s.wanted = wanted;
+        if wanted {
+            eprintln!("nspanel-app: web view: starting ({})", if chosen { "dashboard mode" } else { "a dashboard shown" });
+            self.go.notify_all();
+        } else {
+            eprintln!("nspanel-app: web view: stopping (not needed in Assistant mode)");
+            // the reader ends with the socket; a helper still starting ends with its process group
+            if let Some(stream) = s.stream.as_ref() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            } else if let Some(pid) = s.child {
+                // SAFETY: a signal to the helper's own process group.
+                unsafe { libc::kill(-pid, libc::SIGTERM) };
+            }
+        }
+    }
+
+    /// The helper is running, starting or should start.
+    pub fn running(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        s.wanted || s.child.is_some()
     }
 
     /// Told when a page starts loading (true) and when it is ready (false).
@@ -249,19 +339,40 @@ impl WebView {
                 if libc::dup2(child_fd, 3) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // a process group of its own: WebKit's web and network processes are in it and end with it
+                if libc::setpgid(0, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 Ok(())
             });
         }
+        // the page loads from the start: the loading screen covers the dashboard until it is ready
+        PAGE_READY.store(false, Ordering::Relaxed);
+        self.loading(true);
+        let spawned = Instant::now();
         let mut child = cmd.spawn()?;
         drop(theirs);
+        let pid = child.id() as i32;
+        self.shared.lock().unwrap().child = Some(pid);
 
-        let result = self.talk(ours, auth, on_frame);
-        let _ = child.kill();
+        let result = self.talk(ours, auth, on_frame, spawned);
+        // the helper and every process it started: SIGTERM, then whatever is left after half a second
+        // SAFETY: signals to the helper's own process group.
+        unsafe { libc::kill(-pid, libc::SIGTERM) };
+        for _ in 0..10 {
+            if child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // SAFETY: as above.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
         let _ = child.wait();
+        self.shared.lock().unwrap().child = None;
         result
     }
 
-    fn talk(&self, stream: UnixStream, auth: &Arc<Auth>, on_frame: Arc<FrameSink>) -> std::io::Result<()> {
+    fn talk(&self, stream: UnixStream, auth: &Arc<Auth>, on_frame: Arc<FrameSink>, spawned: Instant) -> std::io::Result<()> {
         // First message: "SHM w h" with the shared memory.
         let (first, fd) = recv_with_fd(stream.as_raw_fd())?;
         let mut parts = first.split_whitespace();
@@ -275,7 +386,8 @@ impl WebView {
         }
         let frame_bytes = w * h * 4;
         let shm = Mapping::new(&fd, 2 * frame_bytes)?;
-        eprintln!("nspanel-app: web view started");
+        eprintln!("nspanel-app: web view started in {} ms", spawned.elapsed().as_millis());
+        let mut first_ready = true;
 
         // The display buffers for direct frames (the helper falls back to
         // shared memory without them).
@@ -338,9 +450,19 @@ impl WebView {
                     });
                 }
                 Some("LOADED") => eprintln!("nspanel-app: web view: page loaded"),
-                Some("LOADING") => self.loading(true),
+                Some("LOADING") => {
+                    PAGE_READY.store(false, Ordering::Relaxed);
+                    self.loading(true);
+                }
                 Some("READY") => {
-                    eprintln!("nspanel-app: web view: page ready ({})", parts.next().unwrap_or("?"));
+                    let why = parts.next().unwrap_or("?");
+                    let load = parts.next().unwrap_or("?");
+                    if std::mem::take(&mut first_ready) {
+                        eprintln!("nspanel-app: web view: page ready ({why} {load}), {} ms after the start", spawned.elapsed().as_millis());
+                    } else {
+                        eprintln!("nspanel-app: web view: page ready ({why} {load})");
+                    }
+                    PAGE_READY.store(true, Ordering::Relaxed);
                     self.loading(false);
                 }
                 Some("FAILED") => eprintln!("nspanel-app: web view: {}", line.trim()),
