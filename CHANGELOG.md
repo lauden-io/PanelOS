@@ -2,6 +2,9 @@
 
 ## In development
 
+### Timers
+- A timer's ring at its full time (a new timer, until its first second has passed) stays in its place: rounded to its drawing steps, its arc could end just past its start and was then drawn around a circle one ring higher, over the tabs (seen with a second synthwave timer).
+
 ### Keyboard
 - Holding a letter and letting go types one character: the accented form the finger is on, or the plain letter while it is still on the key. Before, the letter and an accented form were both typed. A second finger ends the hold without typing.
 

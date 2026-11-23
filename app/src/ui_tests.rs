@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 
 use crate::AppWindow;
 
@@ -68,6 +68,30 @@ fn slide(ui: &AppWindow, x: f32, y: f32) {
 fn up(ui: &AppWindow, x: f32, y: f32) {
     finger(ui, WindowEvent::PointerReleased { position: LogicalPosition::new(x, y), button: PointerEventButton::Left });
     finger(ui, WindowEvent::PointerExited);
+}
+
+/// The frame as the screen would show it now (RGB rows of 480 pixels).
+fn frame(window: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
+    let mut buffer = vec![Rgb8Pixel::default(); 480 * 480];
+    window.request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 480);
+    });
+    buffer
+}
+
+/// With PANELOS_UI_SHOTS set to a folder: the frame as a PNG there (for a look at what a test saw).
+fn keep(buffer: &[Rgb8Pixel], name: &str) {
+    let Some(dir) = std::env::var_os("PANELOS_UI_SHOTS") else { return };
+    let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+    let Ok(file) = std::fs::File::create(&path) else { return };
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 480, 480);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let data: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    if let Ok(mut writer) = encoder.write_header() {
+        let _ = writer.write_image_data(&data);
+    }
 }
 
 // ---------------------------------------------------------------- the full keyboard (Wi-Fi password screen)
@@ -172,4 +196,56 @@ fn a_long_press_taken_away_types_nothing() {
     down(&ui, row1_key_x(0), ROW1_Y);
     up(&ui, row1_key_x(0), ROW1_Y);
     assert_eq!(take(&typed), ["q"]);
+}
+
+// ---------------------------------------------------------------- synthwave timers
+
+fn timer(label: &str, left: f32, total: f32) -> crate::TimerItem {
+    crate::TimerItem { label: label.into(), remaining: left, total, running: true, tint: slint::Color::from_rgb_u8(255, 255, 255) }
+}
+
+fn timers_inst(list: Vec<crate::TimerItem>) -> ModelRc<crate::TimersInst> {
+    ModelRc::new(VecModel::from(vec![crate::TimersInst {
+        ready: true,
+        list: ModelRc::new(VecModel::from(list)),
+        mode: 1,
+        colourful: true,
+        alarm_on: true,
+        timer_on: true,
+        watch_on: true,
+        ..Default::default()
+    }]))
+}
+
+/// Pixels of the second synthwave ring's colour (the first scene's yellow) in the second ring's place.
+fn yellow_in_place(buffer: &[Rgb8Pixel]) -> usize {
+    let is = |p: &Rgb8Pixel| p.r > 150 && p.g > 120 && p.b < 110 && (p.r as i32 - p.g as i32).abs() < 90;
+    (100..330).flat_map(|y| (250..480).map(move |x| (x, y))).filter(|&(x, y)| is(&buffer[y * 480 + x])).count()
+}
+
+#[test]
+fn a_full_synthwave_ring_stays_in_its_place() {
+    let (ui, window) = start();
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("timers", 3)])));
+    ui.set_page(0);
+    // two timers, the second one a second in: its ring nearly full
+    ui.set_timers_inst(timers_inst(vec![timer("Timer", 1789.0, 1800.0), timer("Timer", 899.0, 900.0)]));
+    // (the page is made when it is first drawn; its entrance runs for a second from then)
+    frame(&window);
+    run(2000);
+    let nearly = frame(&window);
+    keep(&nearly, "ring-nearly-full");
+    let reference = yellow_in_place(&nearly);
+    assert!(reference > 1000, "no second ring ({reference} pixels)");
+    // the same ring full, as a new timer is until its first second has passed (the arc glides there in 1 s)
+    let row = ui.get_timers_inst().row_data(0).unwrap();
+    row.list.set_row_data(1, timer("Timer", 900.0, 900.0));
+    run(1200);
+    for i in 0..10 {
+        run(40);
+        let f = frame(&window);
+        keep(&f, &format!("ring-full-{i}"));
+        let now = yellow_in_place(&f);
+        assert!(now * 10 >= reference * 9, "the full ring is not in its place ({now} of {reference} pixels)");
+    }
 }

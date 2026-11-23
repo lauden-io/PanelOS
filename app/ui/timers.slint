@@ -97,9 +97,10 @@ component Ring inherits Rectangle {
     property <float> shown: min(root.intro, root.fr-s) * root.grow;
     property <angle> a: min(0.9999, max(0, root.shown)) * 360deg;
     // the arc as drawn: in steps of half a pixel along it, taken only when a step is passed (the glide moves it a
-    // fraction of a pixel per frame; building the arc's path anew every frame cost several ms per ring)
+    // fraction of a pixel per frame; building the arc's path anew every frame cost several ms per ring), never past a
+    // full turn
     property <angle> step: max(0.05deg, 1rad * 0.5 / max(1, root.r));
-    pure function stepped(x: angle) -> angle { Math.round(x / root.step) * root.step }
+    pure function stepped(x: angle) -> angle { Math.min(0.9999 * 360deg, Math.round(x / root.step) * root.step) }
     property <angle> aq;
     changed a => { if Math.abs(root.stepped(root.a) - root.aq) > 0.001deg { root.aq = root.stepped(root.a); } }
     // the last ten seconds: the ring brightens with each second, a soft 300 ms pulse (M18)
@@ -107,12 +108,15 @@ component Ring inherits Rectangle {
     changed left => { if root.left > 0 && root.left <= 10 { root.pulse-t0 = animation-tick(); } }
     property <float> pulse: root.left > 0 && root.left <= 10.5 ? Math.pow(2.71828, -(animation-tick() - root.pulse-t0) / 300ms) : 0;
     Rectangle { border-radius: self.width / 2; border-width: root.stroke; border-color: root.track; }
+    // past half a turn the arc is two arcs, the first to the bottom: a single arc whose ends nearly meet (a nearly full
+    // ring) can be taken around the circle on the other side of its ends, 2 r higher
     if root.shown > 0.001: Path {
         x: -root.stroke / 2; y: -root.stroke / 2; width: root.width + root.stroke; height: root.height + root.stroke;
         viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
         stroke: root.arc.brighter(0.45 * root.pulse); stroke-width: root.stroke;
-        commands: "M " + root.c + " " + (root.c - root.r) + " A " + root.r + " " + root.r + " 0 " + (root.aq > 180deg ? "1" : "0") + " 1 "
-            + (root.c + root.r * Math.sin(root.aq)) + " " + (root.c - root.r * Math.cos(root.aq));
+        commands: "M " + root.c + " " + (root.c - root.r)
+            + (root.aq > 180deg ? " A " + root.r + " " + root.r + " 0 0 1 " + root.c + " " + (root.c + root.r) : "")
+            + " A " + root.r + " " + root.r + " 0 0 1 " + (root.c + root.r * Math.sin(root.aq)) + " " + (root.c - root.r * Math.cos(root.aq));
     }
 }
 
