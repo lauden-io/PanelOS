@@ -4241,7 +4241,7 @@ class PanelOSPage extends HTMLElement {
         if (next.length >= ents.length) { this._toast("At least one calendar stays on the panel"); return; }
         this._setPageOption(p, i, "hidden_calendars", next.length ? next : undefined);
       }))) : null,
-      (page.variant || 0) === 3 && ents.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here." }) : null,
+      (page.variant || 0) === 3 && ents.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here. The wall calendar writes in its own five pens, not in the calendars' colours: light colours would be unreadable on its paper." }) : null,
       (page.variant || 0) === 3 && ents.length ? this._multi({ label: "Written on the wall calendar", key: `wall:${p.entry_id}:${i}` }, ents.map((id) => this._mi(wall.includes(id), this._ename(id), () => {
         const next = wall.includes(id) ? wall.filter((x) => x !== id) : [...wall, id];
         this._setPageOption(p, i, "wall_calendars", ents.filter((x) => next.includes(x)));
