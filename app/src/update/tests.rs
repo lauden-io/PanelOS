@@ -773,3 +773,60 @@ fn the_immutable_attribute_on_a_real_file_system() {
     assert!(removed.is_err(), "an immutable file was removed");
     std::fs::remove_file(&f).unwrap();
 }
+
+#[test]
+fn older_versions_are_refused() {
+    let (v0, v1, rc) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"), version("0.1.1-rc1", b"ui"));
+    for (older, name) in [(&v0, "0.1.0"), (&rc, "0.1.1-rc1")] {
+        let d = temp(&format!("older-{name}"));
+        let mut ha = FakeHa::default();
+        older.serve(&mut ha, 1);
+        // 0.1.1 runs from recovery, 0.1.0 is in boot
+        let mut u = panel(&d, &v1, &v0.image(), ha);
+        u.startup();
+        let before = (u.sys.recovery.clone(), u.sys.boot.clone());
+        stage(&mut u, name);
+        assert_eq!(u.status.state, State::Failed, "{name}");
+        let err = u.status.error.clone().unwrap();
+        assert!(err.contains("older than the 0.1.1") && err.contains("Roll back"), "{err}");
+        assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before);
+        assert!(u.sys.bcb && note(&u).is_none());
+        assert!(u.fetch.requests.borrow().is_empty(), "nothing is fetched for an older version");
+        // the way down is the roll back
+        assert!(u.status.rollback_available);
+    }
+    // the running version itself may be installed again (a repair of the slots)
+    let d = temp("older-same");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v1, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    // and a release after its own pre-release
+    let d = temp("older-pre");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &rc, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+}
+
+#[test]
+fn with_the_stock_android_kept_a_full_update_may_not_fit() {
+    let d = temp("android-space");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = 20 << 20;
+    u.startup();
+    let before = (u.sys.recovery.clone(), u.sys.boot.clone());
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Failed);
+    let err = u.status.error.clone().unwrap();
+    assert!(err.contains("Not enough space") && err.contains("command-line tools") && err.contains("remove the stock Android"), "{err}");
+    assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before);
+    assert!(u.sys.bcb);
+}

@@ -803,6 +803,13 @@ impl<S: System, F: Fetch> Updater<S, F> {
     }
 
     fn stage(&mut self, version: &str, base: &str) -> Result<(), Stop> {
+        // no way down by an update: the previous version comes back with Roll back (it is in the other slot)
+        if update_pkg::compare(version, &self.running) == std::cmp::Ordering::Less {
+            return Err(Stop::Error(format!(
+                "PanelOS {version} is older than the {} this panel runs, and an update never goes back to an older version. The previous version comes back with Roll back.",
+                self.running
+            )));
+        }
         eprintln!("nspanel-app: update: staging PanelOS {version} from {base}");
         self.set_state(State::Downloading, Some(0));
         let (m, bytes, sig, key) = self.manifest(base, version)?;
@@ -847,7 +854,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
         if to_fetch + MARGIN > free {
             let mut why = format!("Not enough space on the panel for PanelOS {version}: it needs {} more, {} is free.", mb(to_fetch + MARGIN), mb(free));
             if slots.android_kept {
-                why.push_str(" With the stock Android kept, the bundles share the settings partition; removing the stock Android (install guide) gives the room.");
+                why.push_str(
+                    " With the stock Android kept, the bundles share the settings partition with the current ones. Install this version with the command-line tools (install guide, \"Updating later\"), or remove the stock Android (install guide, step 14) to make room.",
+                );
             }
             return Err(Stop::Error(why));
         }
