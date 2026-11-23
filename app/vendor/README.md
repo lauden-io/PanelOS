@@ -27,10 +27,12 @@ used by the GPU build. Changes:
   `SkiaRenderer`, cleared with the other caches and per destroyed component): the
   last device position of each layer and text item drawn. An axis counts as moving
   while its position changed in two draws less than 0.2 s apart, the last one less
-  than 0.2 s ago (a single jump, as when a layout changes, does not count);
-  meanwhile the renderer asks for another frame, so the item is drawn rounded again
-  once it has stopped. No allocation per frame (an entry per item, made when it is
-  first drawn).
+  than 0.2 s ago (a single jump, as when a layout changes, does not count). After a
+  frame with a move the renderer asks for one more frame 0.22 s later (a timer, not
+  a frame at every refresh), so the item is drawn rounded again once it has
+  stopped, and a motion that steps only now and then draws no frames in between.
+  No allocation per frame (an entry per item, made when it is first drawn; the
+  timer is set up once).
 
 Update: take the same version from crates.io and apply the changes again (each is
 marked with a `PanelOS:` comment; `panelos_motion.rs` is PanelOS's own file).

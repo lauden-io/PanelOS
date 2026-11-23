@@ -75,9 +75,34 @@ struct Motion {
 #[derive(Default)]
 pub struct MotionCache {
     map: RefCell<HashMap<*const u8, HashMap<u32, Motion>>>,
+    /// One frame once `HOLD` has passed after the last frame with a move.
+    settle: i_slint_core::timers::Timer,
 }
 
+/// The settling frame comes this long after `HOLD`, so the item surely counts as
+/// still by then.
+const SETTLE_MARGIN: Duration = Duration::from_millis(20);
+
 impl MotionCache {
+    /// Something moved in the frame being drawn: one more frame is asked for once
+    /// `HOLD` is over, and whatever stopped is drawn snapped in it. Nothing in
+    /// between: a motion asks for its own frames, as often as it moves (a slow one
+    /// only now and then), and a frame at every refresh just to watch for its end
+    /// would keep the screen drawing all the time. No allocation (the timer is
+    /// set up once and then only started again).
+    pub fn settle_later(&self, window: &i_slint_core::api::Window) {
+        if self.settle.interval().is_zero() {
+            let adapter = std::rc::Rc::downgrade(&i_slint_core::window::WindowInner::from_pub(window).window_adapter());
+            self.settle.start(i_slint_core::timers::TimerMode::SingleShot, HOLD + SETTLE_MARGIN, move || {
+                if let Some(adapter) = adapter.upgrade() {
+                    i_slint_core::window::WindowAdapter::request_redraw(&*adapter);
+                }
+            });
+        } else {
+            self.settle.restart();
+        }
+    }
+
     /// Notes where the item is drawn now (device pixels) and returns whether it
     /// moves along x and along y.
     pub fn moving(&self, item_rc: &ItemRc, x: f32, y: f32, now: Instant) -> (bool, bool) {
