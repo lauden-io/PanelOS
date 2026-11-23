@@ -482,6 +482,9 @@ async def test_auto_update_at_a_time_i_pick(hass, hass_ws_client, hass_client, a
     assert show["action"] == "restart" and show["when"] == "now" and "card" not in show
     assert history(hass)[-1] == "Restarted from Home Assistant."
     assert history(hass)[:2] == ["Downloaded automatically.", "Ready on the panel, waiting for its restart."]
+    # the panel's state reported again after Home Assistant's restart (no report before it): not logged twice
+    hass.data["panelos"]["updates"].reported(entry.runtime_data, None)
+    assert history(hass).count("Ready on the panel, waiting for its restart.") == 1
 
 
 async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):

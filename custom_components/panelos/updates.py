@@ -959,14 +959,14 @@ class Updates:
                 pdata.pop(key, None)
             self._save()
         elif state == "ready_to_restart" and (was != "ready_to_restart" or (old or {}).get("target") != new.get("target")):
-            self._log(panel, "Ready on the panel, waiting for its restart.", new.get("target"))
+            self._log(panel, "Ready on the panel, waiting for its restart.", new.get("target"), once=True)
             self._ready(panel)
         # the update history: the choices on the panel's card (and what it did by itself)
         self._log_choice(panel, new)
         error = new.get("error") or ""
         if state == "ready_to_restart" and error.startswith("No quiet moment") and error != ((old or {}).get("error") or ""):
             mode = self._mode(panel)
-            self._log(panel, f"No quiet moment in the {mode['from']}–{mode['to']} window; waiting for the next one.", new.get("target"))
+            self._log(panel, f"No quiet moment in the {mode['from']}–{mode['to']} window; waiting for the next one.", new.get("target"), once=True)
         back = pdata.get("rollback")
         if back and new.get("installed") == back and (old or {}).get("installed") != back:
             pdata.pop("rollback", None)
@@ -991,9 +991,12 @@ class Updates:
         return auto_update_config({**panel.entry.data, **panel.entry.options}.get(CONF_AUTO_UPDATE))
 
     @callback
-    def _log(self, panel: Panel, text: str, version: str | None = None) -> None:
-        """An entry of the panel's update history (the last HISTORY_KEPT kept)."""
+    def _log(self, panel: Panel, text: str, version: str | None = None, once: bool = False) -> None:
+        """An entry of the panel's update history (the last HISTORY_KEPT kept). `once`: not again while it is among the
+        last few entries (a state the panel reports again after Home Assistant's restart)."""
         history = self._pdata(panel.entry.entry_id).setdefault("history", [])
+        if once and any(e.get("text") == text and e.get("version") == version for e in history[-5:]):
+            return
         history.append({"at": dt_util.utcnow().isoformat(), "version": version, "text": text})
         del history[:-HISTORY_KEPT]
         self._save()
