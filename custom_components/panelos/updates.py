@@ -845,6 +845,12 @@ class Updates:
         rep = panel.update
         if rep is None or rep["state"] not in CANCELLABLE:
             raise HomeAssistantError(f"Nothing to cancel on {self._name(panel)}.")
+        if rep["state"] == "ready_to_restart" and rep.get("android_kept"):
+            # with the stock Android kept the new version is written over the running one: nothing to go back to
+            raise HomeAssistantError(
+                f"PanelOS {rep.get('target') or 'the new version'} is already written over the version {self._name(panel)} runs "
+                "(with the stock Android kept there is room for one PanelOS only), so it cannot be cancelled; it starts with the restart."
+            )
         pdata = self._pdata(panel.entry.entry_id)
         pdata.pop("restart_at", None)
         pdata.pop("manual", None)

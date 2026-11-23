@@ -4975,14 +4975,17 @@ class PanelOSPage extends HTMLElement {
     const acts = [];
     if (u.supported && ready) acts.push(this._btn("Restart now", () => this._update(p, "restart"), { cls: "primary", icon: "restart", disabled: off }));
     else if (u.supported && offer && !u.busy) acts.push(this._btn(`Install ${offer.version}`, () => this._update(p, "install", { version: offer.version }), { cls: "primary", icon: "download", disabled: off }));
-    if (u.supported && UPDATE_CANCELLABLE.includes(rep.state)) acts.push(this._btn("Cancel", () => this._update(p, "cancel"), { icon: "close", disabled: off }));
+    // (with the stock Android kept a written update is over the running version: nothing to cancel back to)
+    if (u.supported && UPDATE_CANCELLABLE.includes(rep.state) && !(ready && rep.android_kept)) acts.push(this._btn("Cancel", () => this._update(p, "cancel"), { icon: "close", disabled: off }));
     if (rep.rollback_available && other && !u.busy) acts.push(this._armed(`rollback:${p.entry_id}`, `Roll back to ${other}`, "Tap again to roll back", () => this._update(p, "rollback"), { icon: "history", disabled: off }));
     const own = (g.packages || []).filter((x) => x.source === "local");
     const up = this._ui.pkgUp;
     const file = h("input", { type: "file", hidden: true, accept: ".tar,application/x-tar",
       onchange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; this._uploadPackage(f); } });
     return this._card("Software", {
-      info: "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update, checks its signature and writes it beside the running system; it then restarts into it, and goes back to the previous version by itself if the new one does not start properly.",
+      info: rep.android_kept
+        ? "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update and checks its signature. With the stock Android kept there is room for one PanelOS only: the update replaces the running system, the panel restarts into it, and it starts the stock Android if the new version does not start properly; there is no going back to the previous version. When the new version's files do not fit beside the old ones, it shows its plain screens after the restart until it has downloaded them, then restarts once more."
+        : "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update, checks its signature and writes it beside the running system; it then restarts into it, and goes back to the previous version by itself if the new one does not start properly.",
       acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),

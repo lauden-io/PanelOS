@@ -473,3 +473,22 @@ async def test_rollback_cancel(hass, hass_ws_client, tmp_path):
     # an older integration's report schema refused "update": this one takes it, and an odd one is cleaned
     answer = await panel.call(type="panelos/report", panel_id=PANEL, update={"state": "??", "progress": "x"})
     assert answer["success"]
+
+
+async def test_android_kept_no_rollback_no_cancel_once_written(hass, hass_ws_client, tmp_path):
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    kept = {"slot": "recovery", "slots": None, "android_kept": True, "rollback_available": False}
+    await panel.report(**report(**kept))
+    page = Sim(await hass_ws_client(hass))
+    answer = await page.call(type="panelos/page/update", action="rollback", entry_id=entry.entry_id)
+    assert not answer["success"] and "no previous version" in answer["error"]["message"]
+    # the download can still be cancelled; once written over the running version it cannot
+    await panel.report(**report(**kept, state="downloading", target="0.1.1", progress=3))
+    assert (await page.call(type="panelos/page/update", action="cancel", entry_id=entry.entry_id))["success"]
+    assert (await panel.show())["action"] == "cancel"
+    await panel.report(**report(**kept, state="ready_to_restart", target="0.1.1"))
+    answer = await page.call(type="panelos/page/update", action="cancel", entry_id=entry.entry_id)
+    assert not answer["success"] and "cannot be cancelled" in answer["error"]["message"]
+    assert panel.no_show()
