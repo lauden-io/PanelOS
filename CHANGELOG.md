@@ -1,5 +1,14 @@
 # Changelog
 
+## In development
+
+### Power
+- In Assistant mode the web view no longer runs: the browser and WebKit's processes start when dashboard mode is chosen or Home Assistant shows a dashboard, and end in Assistant mode (60 s after a shown dashboard went). Started, the dashboard loads behind the loading screen, which stays until the page is ready.
+- The pages under the dashboard are no longer drawn and nothing on them runs: an animated page, a clock or a cameras page kept working behind the web view, and a still dashboard kept the app's main thread turning.
+- The renderer no longer draws at every refresh while something moves, only to snap it once it stops: one frame 0.22 s after the last move. The wandering clock asks for a frame only once it has moved 1/8 px (from 7.5 px/s up, its default 20 included, that is still every refresh), and steps with the breathing colon.
+- The app caps the CPU's top clock while nothing needs it (pages 816 MHz, dashboard and screensaver 1008 MHz, dark screen 600 MHz) and lifts it at once for a touch, voice, sound, music, a ring or a loading dashboard; a guard raises a cap the load outgrows. Development: `/tmp/nspanel-cpu-free` turns it off.
+- A microphone buffer that runs over is logged.
+
 ## 0.0.9
 
 **Upgrading from 0.0.8**: put the new UI bundle on the panel (`tools/build_ui_bundle.sh`, then `tools/install_bundles.sh <panel> ui`) and update the integration, then restart Home Assistant; the web bundle and the image stay as they are ([docs/home_assistant.md](docs/home_assistant.md#upgrading-from-008)).

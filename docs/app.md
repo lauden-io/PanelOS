@@ -125,6 +125,25 @@ Heat: the SoC temperature after eight minutes in each view, one after the other 
 | Weather page, living photo at night | 60–62 °C | 20 % |
 | Custom page, photo city; synthwave drive | 63–65 °C | 24 % |
 
+Idle screens draw only the frames they need:
+
+- Even a nearly black frame costs the panel about 12 ms of one core: the screensaver's wandering clock at 60 frames a second took 70 % of a core (0.1.0-dev), and the four cores' one shared clock followed that core to the top.
+- **Slow movers** (`GlideClock` and `Glide` in `theme.slint`) still glide in sub-pixel steps, but ask for a frame only once they have gone `Glide.step` pixels (1/8 px): every few refreshes for a slow drift, every refresh for a faster one, and every refresh around the wandering clock's bounces (its squash and sparks). The wandering clock (screensaver and clock page) is the first; at 1/8 px it needs every refresh from 7.5 px/s up, so at its default 20 px/s it still draws 60 frames a second (one constant: a step of 2/3 px would halve that). While the colon breathes, the wandering clock steps with the colon's frames.
+- The renderer draws a moving text or layer at its sub-pixel place and a still one snapped (see `app/vendor/README.md`); for that it used to ask for a frame at every refresh while anything moved. Now it asks for one frame 0.22 s after the last move, so an item that moves only now and then costs only its own frames.
+- Under the dashboard of dashboard mode the pages are not drawn and nothing on them runs (`pages-away` in `app.slint`: clocks, scenes, a cameras page's pictures); while the web view's frames go straight to the screen the event loop sleeps between them instead of turning for what the UI's last frame animated.
+
+**CPU clock** (`src/cpuclock.rs`): the four Cortex-A35 cores share one clock (cpufreq policy0, schedutil, 600 / 816 / 1008 / 1200 / 1296 MHz at 0.95 / 1.05 / 1.175 / 1.30 / 1.35 V). The app caps its top (`scaling_max_freq`; schedutil still picks the clock below it) by what the panel is doing, and lifts the cap at once for a touch (for 10 s), voice (a wake word, listening, thinking, speaking), sound or music, a ringing timer, the web view loading on screen, setup and the first minute after the start; `cpuclock::hold` keeps the top clock for work such as writing an update. The caps, worked out from the operating points and the loads measured so far, not yet measured on the panel:
+
+| State | Top clock |
+|---|---|
+| Busy (any of the above) | 1296 MHz |
+| Pages on screen, nobody touching | 816 MHz |
+| Dashboard mode, page loaded, nobody touching | 1008 MHz |
+| Screensaver clock face | 1008 MHz |
+| Screen dark (screensaver "Screen off", or the quick setting) | 600 MHz |
+
+A guard keeps a cap from starving the panel: every half second it reads how busy the busiest core and the UI thread were and at what clock (`/proc/stat`, the thread's `stat`, cpufreq's `time_in_state`), raises the cap at once when that load would go over 90 % under it (an animated page gets the top clock), and lowers it again once the load has stayed under 75 % of a lower one for 2 s. A cap on top of the kernel's thermal limit does not get in its way: the lower of the two applies. Each change is logged (`cpu clock: top 816 MHz (pages)`, with the clock the load needs when the guard raised it). The microphone's buffer holds 256 ms, and a run over is logged (`microphone: buffer ran over`), so a cap the wake words cannot keep up with shows in the log.
+
 
 ## Pairing, theme, brightness, approach
 
@@ -157,7 +176,8 @@ Heat: the SoC temperature after eight minutes in each view, one after the other 
   | dashboard, scripted scroll | 16–17 /s | 16–20 /s (limited by the page's own work) |
 
   First load of a dashboard with 35 card resources (8.9 MB of JavaScript): ~21 s with everything, ~15–17 s with the 33 it does not need skipped. Loading is limited by the CPU (scripts, style, layout); the GPU is busy at most 13 % of the time. Skia painting on the CPU (3 threads) instead of the GPU made no clear difference.
-- Still on the page side: heavy card code and effects (blur behind a bar, many scripts) cost on four Cortex-A35 cores; the page stays loaded between uses (switching modes does not reload it).
+- Still on the page side: heavy card code and effects (blur behind a bar, many scripts) cost on four Cortex-A35 cores.
+- **Only while needed.** The helper and WebKit's processes run in dashboard mode and while Home Assistant shows a dashboard over Assistant mode (`panelos.show_view` "dashboard"), and for 60 s after such a dashboard went, so a show that comes again soon finds the page loaded. In Assistant mode otherwise nothing of the web view runs (`WebView::need`): the helper is in a process group of its own, and stopping it ends the group (SIGTERM, SIGKILL after half a second), so WebKit's web and network processes and their memory go with it. Started again, the page loads from the start behind the loading screen, which stays until the page is ready (also past the 1.8 s after which it fades for a page that was already loaded). The log says how long that took (`web view started in … ms`, `page ready (…), … ms after the start`); a dashboard's own load takes 15–27 s (above), the disk cache stays between runs.
 
 ## ESPHome native API
 
@@ -268,6 +288,7 @@ Without `app.json` the app shows the setup screen: Home Assistant instances foun
 | `app/src/voice.rs` | Microphone, echo cancellation, wake words, audio player, conversation state machine, microphone level for the voice view |
 | `app/src/hw.rs`, `settings.rs`, `config.rs` | Backlight, light/proximity sensor, Wi-Fi/SoC readings, volume; panel settings; `app.json` |
 | `app/src/roam.rs` | Idle Wi-Fi roam check |
+| `app/src/cpuclock.rs` | The CPU's top clock: capped while nothing needs it, lifted at once when something does |
 | `app/src/wifi.rs`, `connlog.rs` | Changing the Wi-Fi network on the panel; the connection log |
 | `app/src/sendspin.rs`, `stt.rs` | The panel as a Sendspin player of Music Assistant; speech recognition of what is said over a ring |
 | `app/src/windows.rs` | The lit windows of the drawn city backgrounds |
@@ -315,6 +336,7 @@ tools/install_bundles.sh <panel IP> [ui] [web]   # puts the bundles on a panel o
   - `NSPANEL_DEV_INPUT=/tmp/nspanel-input` creates a FIFO: lines `tap x y`, `down x y`, `move x y`, `up x y` act as touches, `swipe x1 y1 x2 y2 ms` is a swipe with a move every 16 ms, `pinch x y d1 d2 ms` two fingers one above the other round (x, y), d1 px apart, spreading to d2 px apart in `ms` (the second finger lands 40 ms after the first, a move every 16 ms, then both lift), JSON lines `{"web_load": url}`, `{"web_scroll_find": 1}` then `{"web_scroll": [px, ms]}` (a scripted scroll, no touches) and `{"web_skip": [path, ...]}` drive the web view for measurements, JSON lines are app commands (`{"show": {...}}` with the integration's fields, `{"assist": [state, heard, answer]}`, `{"page": n}`, `{"act": [what, value]}`, `{"config": {...}}` integration settings kept over Home Assistant's, `{"notes": {"kind": "added", "notes": {id: {...}}}}` a notification change as Home Assistant sends it, `{"connecting": true}`, `{"offline": n}`, `{"dark": true}`, `{"frame_stats": true}`, `{"glass_pass": false}` the rain on the glass's GPU pass off (`true` on again; `PANELOS_GLASS=0` starts without it), `{"warp": false}` the weather scenes' moving rows and the photo themes' night stars drawn by the scenes themselves instead of the app's pictures (`true` the app's again), `{"saver": true}` the screensaver at once, `{"pages": ["kind:look", ...]}`, `{"wx": {...}}` weather values held over the real ones (`mood`, `rain`, `wind`, `gust`, `theme`, `sun_el`; with `rising` the synthwave views follow `sun_el` as a morning or an evening sun; `{"wx": {}}` lets them go), and test commands for the synthwave scene (`synth.rs`)).
   - `NSPANEL_FRAME_STATS=1` logs frames per second, frame intervals and render times every 5 s, and each frame over 40 ms with its parts (recording, flush, flip wait, swap). While drops are drawn on the glass, a line `glass` every 5 s: its frames a second, the rain level, the drops, beads and streak points, and the CPU time of its simulation and of its GPU pass (p50 / p99); the pass's own GPU time is part of the frame's render time.
   - `kill -USR1 <pid>` writes the screen to `/tmp/nspanel-screen.ppm`.
+  - While `/tmp/nspanel-cpu-free` exists the app leaves the CPU clock alone (the top clock is given back at once; the cap comes back when the file goes).
 
 ## Dependencies and gotchas
 
