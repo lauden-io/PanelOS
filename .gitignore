@@ -2,6 +2,8 @@
 backup/
 *.img
 *.apk
+# (a test fixture of made-up bytes, not a backup)
+!app/src/testdata/bootimg/image.img
 
 # Buildroot / kernel build outputs
 output/
