@@ -17,8 +17,13 @@
 //!    happened 180 s into the boot: the panel then comes up from boot with the previous version, which finds the
 //!    note with another version and reports the failure.
 //!
-//! With the stock Android kept (Android in boot) nothing is copied to boot, a failed test boot ends in Android, and
-//! only the running version's bundles are kept.
+//! With the stock Android kept (Android in boot) there is room for one PanelOS only, so there is no A/B: the new
+//! version is written over the running one in recovery, nothing is copied to boot, and there is no roll back. The
+//! one-shot test boot stays (it costs nothing): a failed one ends in Android, which is still reachable over ADB. Once
+//! the new image is written, the running version's bundles are removed (its set and the files from before the sets;
+//! the running app keeps reading them until the restart, see `retire_sets`), and only the new version's are kept.
+//! Bundles that do not fit beside the running ones are fetched by the new version after its health check
+//! (`check_set`), followed by one restart at a quiet moment that puts them in use.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -170,6 +175,9 @@ pub struct Paths {
     pub root: PathBuf,
     /// The trusted keys (`/etc/panelos/keys`).
     pub keys: PathBuf,
+    /// The bundle files from before the sets (where `tools/install_bundles.sh` puts them and the boot scripts look
+    /// last). With the stock Android kept they belong to the running version and go once a new one is written.
+    pub old_bundles: Vec<PathBuf>,
 }
 
 impl Paths {
@@ -197,12 +205,16 @@ pub struct Note {
     pub time: u64,
     #[serde(default)]
     pub android_kept: bool,
+    /// The stock Android kept: bundles that did not fit beside the running version's come after the health check.
+    #[serde(default)]
+    pub bundles_later: bool,
 }
 
-/// How far the test boot's health check came (written by the new system as each check passes).
+/// How far the test boot's health check came (written by the new system as each check passes, and as they change).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct HealthSeen {
     pub version: String,
+    /// Each check as passed at least once.
     #[serde(default)]
     pub wifi: bool,
     #[serde(default)]
@@ -211,6 +223,12 @@ pub struct HealthSeen {
     pub frame: bool,
     #[serde(default)]
     pub bundles: bool,
+    /// The checks at the latest look: the commit needs all of them at the same moment.
+    #[serde(default)]
+    pub now: Option<Health>,
+    /// All checks passed together, but the boot command could not be set (its error).
+    #[serde(default)]
+    pub default_failed: Option<String>,
 }
 
 /// The last update's result, kept until the next `stage` or `cancel`.
@@ -222,10 +240,14 @@ pub struct Last {
     #[serde(default)]
     pub error: Option<String>,
     pub time: u64,
+    /// Installed with bundles still to be fetched (`Note::bundles_later`): a restart follows once they are in place.
+    #[serde(default)]
+    pub bundles_later: bool,
 }
 
 /// What the app says about its health right now.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Health {
     pub wifi: bool,
     pub ha: bool,
@@ -390,12 +412,16 @@ pub struct Updater<S: System, F: Fetch> {
     health_seen: HealthSeen,
     /// The running set still to be checked (once after the start) and when a repair is tried next.
     check_set_at: Option<Instant>,
+    /// The bundles fetched after the health check are in place: a restart at a quiet moment puts them in use.
+    restart_for_bundles: bool,
     /// Whether the updater may lock files (the tests' temporary folders may not support it).
     pub lock_files: bool,
     /// A message for the panel's screen (title, text).
     pub notice: Option<(String, String)>,
     /// Hands the status out while a long step runs (the report's `update` object).
     pub on_status: fn(&Status),
+    /// Whether the running version's set is what this boot mounted (`panel::health`'s bundle check).
+    pub bundles_in_use: fn(&Paths, &str) -> bool,
 }
 
 impl<S: System, F: Fetch> Updater<S, F> {
@@ -426,9 +452,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
             testing: None,
             health_seen: HealthSeen::default(),
             check_set_at: None,
+            restart_for_bundles: false,
             lock_files: true,
             notice: None,
             on_status: |_| {},
+            bundles_in_use: |_, _| false,
         }
     }
 
@@ -517,7 +545,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
     /// State `failed` with the reason (kept across restarts until the next stage or cancel) and a notice on the screen.
     fn fail_with(&mut self, title: &str, version: &str, error: String) {
         eprintln!("nspanel-app: update to {version}: {error}");
-        let last = Last { result: "failed".into(), version: version.into(), from: self.running.clone(), error: Some(error.clone()), time: self.sys.now() };
+        let last = Last { result: "failed".into(), version: version.into(), from: self.running.clone(), error: Some(error.clone()), time: self.sys.now(), bundles_later: false };
         let _ = write_json(&self.paths.notes.join("last.json"), &last);
         self.status.target = Some(version.into());
         self.status.error = Some(error.clone());
@@ -592,6 +620,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
         let Some(h) = h.filter(|h| h.version == note.version) else {
             return format!("PanelOS {} did not start on this panel; {back}.", note.version);
         };
+        if let Some(e) = &h.default_failed {
+            return format!("PanelOS {} passed its checks but could not make itself the default system ({e}); {back}.", note.version);
+        }
         let mut missing = Vec::new();
         if !h.wifi {
             missing.push("connect to the Wi-Fi");
@@ -606,7 +637,31 @@ impl<S: System, F: Fetch> Updater<S, F> {
             missing.push("mount its UI and web bundles");
         }
         if missing.is_empty() {
-            return format!("PanelOS {} passed its checks but could not make itself the default system; {back}.", note.version);
+            // every check passed at some point, never all at the same moment: the ones off at the latest look were lost
+            let now = h.now.unwrap_or_default();
+            let mut lost = Vec::new();
+            if h.now.is_some() {
+                if !now.wifi {
+                    lost.push("the Wi-Fi");
+                }
+                if !now.ha {
+                    lost.push("its Home Assistant connection");
+                }
+                if !now.frame {
+                    lost.push("its screen");
+                }
+                if !now.bundles {
+                    lost.push("its UI and web bundles");
+                }
+            }
+            if lost.is_empty() {
+                return format!("PanelOS {} started, but its checks never passed all at the same time within {} minutes; {back}.", note.version, GUARD_SECS / 60);
+            }
+            let what = match lost.len() {
+                1 => lost[0].to_string(),
+                n => format!("{} and {}", lost[..n - 1].join(", "), lost[n - 1]),
+            };
+            return format!("PanelOS {} started but lost {what} before all its checks passed; {back}.", note.version);
         }
         let what = match missing.len() {
             1 => missing[0].to_string(),
@@ -626,12 +681,17 @@ impl<S: System, F: Fetch> Updater<S, F> {
     /// becomes the default.
     pub fn health(&mut self, h: Health) {
         let Some(note) = self.testing.clone() else { return };
+        // bundles that come after the check (the stock Android kept) cannot be mounted yet: the system image's app
+        // runs meanwhile, and the check counts Wi-Fi, Home Assistant and the screen
+        let h = Health { bundles: h.bundles || note.bundles_later, ..h };
         let seen = HealthSeen {
             version: note.version.clone(),
             wifi: self.health_seen.wifi || h.wifi,
             ha: self.health_seen.ha || h.ha,
             frame: self.health_seen.frame || h.frame,
             bundles: self.health_seen.bundles || h.bundles,
+            now: Some(h),
+            default_failed: self.health_seen.default_failed.clone(),
         };
         if seen != self.health_seen {
             self.health_seen = seen;
@@ -644,15 +704,31 @@ impl<S: System, F: Fetch> Updater<S, F> {
             true => Ok(()),
             false => Err("the boot command did not stay set".into()),
         }) {
-            // tried again at the next check; S41testboot restarts into the previous version after its time
+            // tried again at the next check; S41testboot restarts into the previous version after its time, which
+            // then says why
             eprintln!("nspanel-app: update: cannot make {} the default: {e}", note.version);
+            if self.health_seen.default_failed.as_deref() != Some(e.as_str()) {
+                self.health_seen.default_failed = Some(e);
+                let _ = write_json(&self.paths.notes.join("health.json"), &self.health_seen);
+            }
             return;
         }
-        let last = Last { result: "installed".into(), version: note.version.clone(), from: note.from.clone(), error: None, time: self.sys.now() };
+        let last = Last {
+            result: "installed".into(),
+            version: note.version.clone(),
+            from: note.from.clone(),
+            error: None,
+            time: self.sys.now(),
+            bundles_later: note.bundles_later,
+        };
         let _ = write_json(&self.paths.notes.join("last.json"), &last);
         self.forget_note();
         self.testing = None;
-        eprintln!("nspanel-app: update: PanelOS {} passed its health check and is the default now", note.version);
+        eprintln!(
+            "nspanel-app: update: PanelOS {} passed its health check and is the default now{}",
+            note.version,
+            if note.bundles_later { "; its bundles are fetched next" } else { "" }
+        );
         self.status.target = Some(note.version.clone());
         self.status.error = None;
         self.set_state(State::Installed, None);
@@ -677,6 +753,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 }
                 self.cancel.store(false, Ordering::SeqCst);
                 let _ = std::fs::remove_file(self.paths.notes.join("last.json"));
+                // (a restart for fetched bundles is replaced by this update's own)
+                self.restart_for_bundles = false;
                 self.status.error = None;
                 self.status.target = Some(version.clone());
                 match self.stage(&version, &files_url) {
@@ -707,6 +785,16 @@ impl<S: System, F: Fetch> Updater<S, F> {
             }
             Command::Rollback => self.rollback(),
             Command::Cancel => match self.status.state {
+                State::ReadyToRestart if self.status.android_kept => {
+                    // written over the running version: there is nothing to go back to, and with the boot command
+                    // clear the next start would be the stock Android; the update goes on with its restart
+                    let version = self.status.target.clone().unwrap_or_default();
+                    eprintln!("nspanel-app: update: cancel refused, PanelOS {version} is written over the running version already");
+                    self.status.error = Some(format!(
+                        "PanelOS {version} is already written over the version that runs now (with the stock Android kept there is room for one PanelOS only), so it cannot be cancelled; it starts with the restart."
+                    ));
+                    (self.on_status)(&self.status);
+                }
                 State::ReadyToRestart => {
                     // the BCB stays clear: the next restart starts boot, the version that runs now
                     self.forget_note();
@@ -763,6 +851,26 @@ impl<S: System, F: Fetch> Updater<S, F> {
 
     /// Once a second: a restart waiting for a quiet moment.
     pub fn tick(&mut self, quiet: bool) {
+        if self.restart_for_bundles && matches!(self.status.state, State::Idle | State::Installed) {
+            if quiet {
+                // a plain restart: the boot command says recovery, the version that runs now, with its bundles
+                self.restart_for_bundles = false;
+                if !self.clear_bundles_later() {
+                    return;
+                }
+                let before = self.status.state;
+                eprintln!("nspanel-app: update: restarting to put the bundles of PanelOS {} in use", self.running);
+                self.set_state(State::Restarting, None);
+                if let Err(e) = self.sys.restart(false) {
+                    self.status.error = Some(format!(
+                        "The bundles of PanelOS {} are in place, but the restart that puts them in use failed ({e}); they are used from the next restart on.",
+                        self.running
+                    ));
+                    self.set_state(before, None);
+                }
+            }
+            return;
+        }
         if self.status.state != State::ReadyToRestart {
             return;
         }
@@ -855,6 +963,36 @@ impl<S: System, F: Fetch> Updater<S, F> {
         None
     }
 
+    /// With the stock Android kept: the room the running version's bundles leave once `m` is written (`retire_sets`):
+    /// the other versions' sets and the files from before the sets, on the same file system as the sets; not a file
+    /// `m` takes over by a link, nor one with another link elsewhere.
+    fn freed_by_update(&self, m: &Manifest) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let mut root = self.paths.root.clone();
+        let dev = loop {
+            if let Ok(md) = std::fs::metadata(&root) {
+                break md.dev();
+            }
+            if !root.pop() {
+                return 0;
+            }
+        };
+        let taken: Vec<PathBuf> = update_pkg::BUNDLES.iter().filter_map(|n| m.part(n)).filter_map(|p| self.reusable(&p.sha256, &p.file)).collect();
+        let mut files = self.paths.old_bundles.clone();
+        for d in std::fs::read_dir(self.paths.system()).into_iter().flatten().flatten() {
+            if d.file_name().to_string_lossy() != m.version {
+                files.extend(std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()));
+            }
+        }
+        files
+            .iter()
+            .filter(|f| !taken.contains(f))
+            .filter_map(|f| std::fs::symlink_metadata(f).ok())
+            .filter(|md| md.is_file() && md.dev() == dev && md.nlink() == 1)
+            .map(|md| md.len())
+            .sum()
+    }
+
     fn stage(&mut self, version: &str, base: &str) -> Result<(), Stop> {
         // no way down by an update: the previous version comes back with Roll back (it is in the other slot)
         if update_pkg::compare(version, &self.running) == std::cmp::Ordering::Less {
@@ -902,17 +1040,37 @@ impl<S: System, F: Fetch> Updater<S, F> {
             let have = std::fs::metadata(staging.join(format!("{}.part", p.file))).map(|md| md.len()).unwrap_or(0).min(p.size);
             fetch.push((p.clone(), have));
         }
-        let to_fetch: u64 = fetch.iter().map(|(p, have)| p.size - have).sum();
+        let mut to_fetch: u64 = fetch.iter().map(|(p, have)| p.size - have).sum();
         eprintln!("nspanel-app: update: PanelOS {version}: {} in the package, {} to fetch", mb(m.total()), mb(to_fetch));
         let free = self.free_bytes().unwrap_or(0);
-        if to_fetch + MARGIN > free {
-            let mut why = format!("Not enough space on the panel for PanelOS {version}: it needs {} more, {} is free.", mb(to_fetch + MARGIN), mb(free));
-            if slots.android_kept {
-                why.push_str(
-                    " With the stock Android kept, the bundles share the settings partition with the current ones. Install this version with the command-line tools (install guide, \"Updating later\"), or remove the stock Android (install guide, step 14) to make room.",
-                );
+        let is_bundle = |p: &update_pkg::Part| update_pkg::BUNDLES.contains(&p.name.as_str());
+        // With the stock Android kept the bundles share the settings partition, which has no room for two sets. The
+        // running app reads its bundles until the restart (and a removed file that is still mounted frees its room
+        // only once unmounted), so the new bundles that do not fit now come after the new version's health check,
+        // into the room the running version's leave.
+        let mut later = false;
+        if to_fetch + MARGIN > free && slots.android_kept {
+            let bundles: Vec<&update_pkg::Part> = fetch.iter().map(|(p, _)| p).filter(|p| is_bundle(p)).collect();
+            let fetched_now: u64 = fetch.iter().filter(|(p, _)| !is_bundle(p)).map(|(p, have)| p.size - have).sum();
+            let need: u64 = bundles.iter().map(|p| p.size).sum();
+            if !bundles.is_empty() && fetched_now + MARGIN <= free {
+                let freed = self.freed_by_update(&m);
+                if need + MARGIN > free + freed {
+                    return Err(Stop::Error(format!(
+                        "Not enough space on the panel for PanelOS {version}'s bundles: they need {}, and {} is free even once the bundles of {} are removed.",
+                        mb(need + MARGIN),
+                        mb(free + freed),
+                        self.running
+                    )));
+                }
+                eprintln!("nspanel-app: update: PanelOS {version}: its bundles ({}) come after its health check, once the bundles of {} are gone", mb(need), self.running);
+                fetch.retain(|(p, _)| !is_bundle(p));
+                to_fetch = fetched_now;
+                later = true;
             }
-            return Err(Stop::Error(why));
+        }
+        if to_fetch + MARGIN > free {
+            return Err(Stop::Error(format!("Not enough space on the panel for PanelOS {version}: it needs {} more, {} is free.", mb(to_fetch + MARGIN), mb(free))));
         }
 
         let total = to_fetch.max(1);
@@ -929,12 +1087,12 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 // downloaded files were hashed on the way; kernel and ramdisk are checked again right before writing
                 continue;
             }
-            if self.reusable(&p.sha256, &p.file).is_none() {
+            if self.reusable(&p.sha256, &p.file).is_none() && !(later && is_bundle(p)) {
                 return Err(Stop::Error(format!("The {} of the package is missing.", p.name)));
             }
         }
         self.cancelled()?;
-        self.write(&m, &bytes, &sig, &slots, running)?;
+        self.write(&m, &bytes, &sig, &slots, running, later)?;
         let _ = std::fs::remove_dir_all(&staging);
         Ok(())
     }
@@ -1047,7 +1205,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
 
     // ---- write -----------------------------------------------------------------------------------------------
 
-    fn note(&self, m: &Manifest, phase: &str, android_kept: bool) -> Note {
+    fn note(&self, m: &Manifest, phase: &str, android_kept: bool, bundles_later: bool) -> Note {
         Note {
             version: m.version.clone(),
             from: self.running.clone(),
@@ -1056,10 +1214,12 @@ impl<S: System, F: Fetch> Updater<S, F> {
             boot_id: self.sys.boot_id(),
             time: self.sys.now(),
             android_kept,
+            bundles_later,
         }
     }
 
-    fn write(&mut self, m: &Manifest, manifest: &[u8], sig: &[u8], slots: &Slots, running: Slot) -> Result<(), Stop> {
+    /// `later`: the bundles that were not fetched come after the health check (the stock Android kept).
+    fn write(&mut self, m: &Manifest, manifest: &[u8], sig: &[u8], slots: &Slots, running: Slot, later: bool) -> Result<(), Stop> {
         self.set_state(State::Writing, Some(0));
         let staging = self.paths.staging(&m.version);
         // the kernel and the ramdisk once more, from the files that are written (a change on the disk since the
@@ -1076,7 +1236,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.sys.read_at(running, rh.second_offset(), &mut second)?;
 
         let notes = self.paths.notes.join("trying.json");
-        write_json(&notes, &self.note(m, "writing", slots.android_kept))?;
+        write_json(&notes, &self.note(m, "writing", slots.android_kept, later))?;
 
         // the running version to boot (it becomes the fallback); from boot it is there already
         if !slots.android_kept && running == Slot::Recovery {
@@ -1110,12 +1270,19 @@ impl<S: System, F: Fetch> Updater<S, F> {
         }
         if !last_err.is_empty() {
             self.forget_note();
+            if slots.android_kept {
+                // the running version was in recovery: only the stock Android in boot is left to start
+                return Err(Stop::Error(format!(
+                    "Writing PanelOS {} to the recovery partition failed ({last_err}). The panel goes on running until its next start, which starts the stock Android: install PanelOS again with the command-line tools.",
+                    m.version
+                )));
+            }
             return Err(Stop::Error(format!("Writing PanelOS {} to the recovery partition failed ({last_err}); the panel starts the version it runs now.", m.version)));
         }
         self.set_progress(85);
 
-        self.install_set(m, manifest, sig, &staging)?;
-        write_json(&notes, &self.note(m, "ready", slots.android_kept))?;
+        self.install_set(m, manifest, sig, &staging, later)?;
+        write_json(&notes, &self.note(m, "ready", slots.android_kept, later))?;
         self.retire_sets(Some(&m.version));
         eprintln!("nspanel-app: update: PanelOS {} written and checked, ready to restart", m.version);
         Ok(())
@@ -1217,8 +1384,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.lock(&self.paths.system(), true);
     }
 
-    /// V's bundles and manifest into `system/V`: moved from the staging folder, or linked from a kept set.
-    fn install_set(&mut self, m: &Manifest, manifest: &[u8], sig: &[u8], staging: &Path) -> Result<(), String> {
+    /// V's bundles and manifest into `system/V`: moved from the staging folder, or linked from a kept set. `later`: a
+    /// bundle that is in neither is left out (`check_set` fetches it after the health check).
+    fn install_set(&mut self, m: &Manifest, manifest: &[u8], sig: &[u8], staging: &Path, later: bool) -> Result<(), String> {
         let system = self.paths.system();
         std::fs::create_dir_all(&system).map_err(io)?;
         self.lock(&system, false);
@@ -1240,7 +1408,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 let linked = std::fs::hard_link(&src, tmp.join(&p.file)).or_else(|_| std::fs::copy(&src, tmp.join(&p.file)).map(|_| ()));
                 self.lock(&src, true);
                 linked.map_err(io)?;
-            } else {
+            } else if !later {
                 return Err(format!("The {name} bundle is missing."));
             }
         }
@@ -1264,16 +1432,35 @@ impl<S: System, F: Fetch> Updater<S, F> {
     }
 
     /// Removes the sets no slot holds: kept are the running version's, the other slot's (the previous version,
-    /// for a roll back) and `also` (the version just written). With the stock Android kept, only the running one
-    /// and `also`.
+    /// for a roll back) and `also` (the version just written).
+    ///
+    /// With the stock Android kept only one set is kept: `also`, the version just written over the running one,
+    /// else the running one. Then the running version's set and the bundle files from before the sets go too, while
+    /// its app still runs with them mounted: a removed file stays readable through its loop device, and its room is
+    /// free once the loop device lets go of it (busybox mounts with an auto-clearing loop device, so at the unmount
+    /// of a clean shutdown) or, after a restart without one (`reboot-to`), when ext4's orphan clean-up deletes it as
+    /// the next system mounts the partition.
     pub fn retire_sets(&mut self, also: Option<&str>) {
         let slots = self.slots();
-        let mut keep: Vec<String> = vec![self.running.clone()];
-        if !slots.android_kept {
+        let mut keep: Vec<String> = Vec::new();
+        if slots.android_kept {
+            keep.push(also.map(String::from).unwrap_or_else(|| self.running.clone()));
+            if also.is_some() {
+                for f in &self.paths.old_bundles {
+                    if f.is_file() {
+                        match std::fs::remove_file(f) {
+                            Ok(()) => eprintln!("nspanel-app: update: {} removed (the running app reads it until the restart)", f.display()),
+                            Err(e) => eprintln!("nspanel-app: update: removing {}: {e}", f.display()),
+                        }
+                    }
+                }
+            }
+        } else {
+            keep.push(self.running.clone());
             keep.extend(slots.version(Slot::Recovery));
             keep.extend(slots.version(Slot::Boot));
+            keep.extend(also.map(String::from));
         }
-        keep.extend(also.map(String::from));
         let Ok(dirs) = std::fs::read_dir(self.paths.system()) else { return };
         let mut retired = false;
         for d in dirs.flatten() {
@@ -1341,6 +1528,15 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 self.status.error = None;
                 self.set_state(State::Idle, None);
             }
+            // bundles fetched after the health check: their restart is still due while they are not in use (the app
+            // started again before it); in use, they came with a restart of another kind (a power cut)
+            if self.bundles_later_due() {
+                if (self.bundles_in_use)(&self.paths, &self.running) {
+                    self.clear_bundles_later();
+                } else {
+                    self.restart_for_bundles = true;
+                }
+            }
             return;
         }
         let before = self.status.state;
@@ -1380,6 +1576,30 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.status.error = None;
         self.status.target = None;
         self.set_state(if before == State::Installed { State::Installed } else { State::Idle }, None);
+        // the bundles an update left for after its health check: the restart that puts them in use, at a quiet moment
+        if self.bundles_later_due() {
+            self.restart_for_bundles = true;
+        }
+    }
+
+    /// Whether the running version was installed with its bundles left for after the health check (`Last`), and
+    /// the restart that puts them in use has not come yet.
+    fn bundles_later_due(&self) -> bool {
+        read_json::<Last>(&self.paths.notes.join("last.json")).is_some_and(|l| l.bundles_later && l.result == "installed" && l.version == self.running)
+    }
+
+    /// Done with that restart (true when it is noted, so it never comes again and again).
+    fn clear_bundles_later(&mut self) -> bool {
+        let path = self.paths.notes.join("last.json");
+        let Some(mut last) = read_json::<Last>(&path) else { return false };
+        last.bundles_later = false;
+        match write_json(&path, &last) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("nspanel-app: update: {e}; the bundles of {} are used from the next restart on", self.running);
+                false
+            }
+        }
     }
 }
 
@@ -1444,7 +1664,13 @@ pub fn spawn() {
                     return;
                 }
             };
-            let paths = Paths { notes: PathBuf::from("/mnt/persist/nspanel/update"), root: panel::data_root(), keys: PathBuf::from(update_pkg::KEY_DIR) };
+            let paths = Paths {
+                notes: PathBuf::from("/mnt/persist/nspanel/update"),
+                root: panel::data_root(),
+                keys: PathBuf::from(update_pkg::KEY_DIR),
+                // tools/install_bundles.sh's places (S51panelos-ui, S50panelos-web)
+                old_bundles: ["/mnt/data/panelos-ui.squashfs", "/mnt/persist/panelos-ui.squashfs", "/mnt/persist/panelos-web.squashfs"].map(PathBuf::from).to_vec(),
+            };
             // below the UI: hashing and writing hundreds of megabytes must not hold up a frame
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
             let mut u = Updater::new(sys, panel::HaFetch, paths, running_version(), &CANCEL);
@@ -1455,6 +1681,7 @@ pub fn spawn() {
                     crate::cpuclock::hold("update", true);
                 }
             };
+            u.bundles_in_use = |paths, running| panel::health(paths, running).bundles;
             u.startup();
             loop {
                 *STATUS.lock().unwrap() = Some(u.status.to_json());

@@ -57,7 +57,7 @@ Details: [docs/app.md](docs/app.md).
 - A 3D-printable adapter plate for mounting the US NSPanel on a European 60 mm wall box (screw spacing 83.5 mm vs 60 mm).
 - Ready-made images and bundles on GitHub Releases, so a user does not have to build. A release image must not carry a personal SSH key: the user's own key is added at install.
 - Native builds on Macs with Apple silicon and other arm64 computers: Buildroot's Bootlin toolchain only runs on x86-64 hosts, so an arm64 host needs Buildroot's own toolchain (built from source). Until then the build runs in an emulated x86-64 virtual machine (see [docs/install.md](docs/install.md#mac)).
-- Signed over-the-air updates from Home Assistant's Settings → Updates, written in the background into the second system slot (A/B: the recovery partition and, once the stock Android is removed, the boot partition). The panel stays usable while it updates and is out only for the restart; a failed update restarts into the previous version by itself and says so.
+- Signed over-the-air updates from Home Assistant's Settings → Updates, written in the background into the second system slot (A/B: the recovery partition and, once the stock Android is removed, the boot partition). The panel stays usable while it updates and is out only for the restart; a failed update restarts into the previous version by itself and says so. With the stock Android kept there is room for one PanelOS only: an update replaces it, and a failed one ends in Android.
 - A wiki once more devices are supported.
 
 ## Why (NSPanel Pro)

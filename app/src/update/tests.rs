@@ -21,6 +21,8 @@ struct Fake {
     fail_restart: bool,
     /// Writes to recovery that fail (counted down).
     fail_recovery_writes: u32,
+    /// Setting the boot command (to the open system) fails.
+    fail_bcb_open: bool,
     locked: RefCell<BTreeSet<PathBuf>>,
 }
 
@@ -66,6 +68,9 @@ impl System for Fake {
         Ok(self.bcb)
     }
     fn set_bcb_open(&mut self, open: bool) -> Result<(), String> {
+        if open && self.fail_bcb_open {
+            return Err("nspanel-bootmode open: misc not written".into());
+        }
         self.bcb = open;
         Ok(())
     }
@@ -216,7 +221,8 @@ fn paths(d: &Dir) -> Paths {
     std::fs::create_dir_all(&keys).unwrap();
     std::fs::write(keys.join("release.pem"), pem_of(&signing_key(1))).unwrap();
     std::fs::write(keys.join("backup.pem"), pem_of(&signing_key(2))).unwrap();
-    Paths { notes: d.0.join("persist/nspanel/update"), root: d.0.join("data/panelos"), keys }
+    let old_bundles = vec![d.0.join("data/panelos-ui.squashfs"), d.0.join("persist/panelos-ui.squashfs"), d.0.join("persist/panelos-web.squashfs")];
+    Paths { notes: d.0.join("persist/nspanel/update"), root: d.0.join("data/panelos"), keys, old_bundles }
 }
 
 fn leak() -> &'static AtomicBool {
@@ -235,6 +241,7 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
         restarts: vec![],
         fail_restart: false,
         fail_recovery_writes: 0,
+        fail_bcb_open: false,
         locked: RefCell::new(BTreeSet::new()),
     };
     Updater::new(fake, ha, paths(d), running.v.into(), leak())
@@ -243,11 +250,16 @@ fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<F
 /// The same panel after a restart: the slots and the BCB as they are, the system of `running` from the slot that
 /// holds it (by its id).
 fn after_restart(u: Updater<Fake, FakeHa>, running: &Version, boot_id: &str) -> Updater<Fake, FakeHa> {
+    after_restart_with(u, running, boot_id, FakeHa::default())
+}
+
+/// The same with `ha` as Home Assistant's file view.
+fn after_restart_with(u: Updater<Fake, FakeHa>, running: &Version, boot_id: &str, ha: FakeHa) -> Updater<Fake, FakeHa> {
     let mut fake = u.sys;
     fake.cmdline = running.cmdline();
     fake.boot_id = boot_id.into();
     fake.restarts.clear();
-    let mut n = Updater::new(fake, FakeHa::default(), u.paths.clone(), running.v.into(), leak());
+    let mut n = Updater::new(fake, ha, u.paths.clone(), running.v.into(), leak());
     n.startup();
     n
 }
@@ -388,6 +400,72 @@ fn a_test_boot_that_never_ran() {
     assert!(back.status.error.as_ref().unwrap().contains("did not start on this panel"));
 }
 
+/// The new system of a staged and restarted 0.1.1 on a panel that runs 0.1.0 (its test start).
+fn test_start(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
+    let d = temp(name);
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    (d, n, v0, v1)
+}
+
+#[test]
+fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
+    let (_d, mut n, v0, _) = test_start("lost");
+    // Home Assistant connects while the Wi-Fi is up; 3 s later the Wi-Fi is gone (W6)
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: false, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing, "never all at once: no commit");
+    assert!(!n.sys.bcb);
+    let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
+    assert!(seen.wifi && seen.ha && seen.frame && seen.bundles);
+    assert_eq!(seen.now, Some(Health { wifi: false, ha: true, frame: true, bundles: true }));
+    // S41testboot restarts it: boot = 0.1.0
+    let back = after_restart(n, &v0, "boot-3");
+    assert_eq!(back.status.state, State::Failed);
+    let err = back.status.error.clone().unwrap();
+    assert_eq!(err, "PanelOS 0.1.1 started but lost the Wi-Fi before all its checks passed; the panel went back to 0.1.0.");
+    // two lost at the latest look
+    let (_d, mut n, v0, _) = test_start("lost-two");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: false, ha: false, frame: true, bundles: true });
+    let err = after_restart(n, &v0, "boot-3").status.error.unwrap();
+    assert!(err.contains("lost the Wi-Fi and its Home Assistant connection before all its checks passed"), "{err}");
+    assert!(!err.contains("default system"), "{err}");
+}
+
+#[test]
+fn a_boot_command_that_cannot_be_set_is_the_reason_given() {
+    let (_d, mut n, v0, _) = test_start("bcb-fails");
+    n.sys.fail_bcb_open = true;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing, "not the default: no commit");
+    let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
+    assert_eq!(seen.default_failed.as_deref(), Some("nspanel-bootmode open: misc not written"));
+    let back = after_restart(n, &v0, "boot-3");
+    let err = back.status.error.clone().unwrap();
+    assert_eq!(
+        err,
+        "PanelOS 0.1.1 passed its checks but could not make itself the default system (nspanel-bootmode open: misc not written); the panel went back to 0.1.0."
+    );
+    // set at the next try: committed as usual
+    let (_d, mut n, _, _) = test_start("bcb-later");
+    n.sys.fail_bcb_open = true;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.sys.fail_bcb_open = false;
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(n.sys.bcb && !n.paths.notes.join("health.json").exists());
+}
+
 #[test]
 fn power_cuts_during_the_update() {
     let d = temp("cuts");
@@ -415,7 +493,7 @@ fn power_cuts_during_the_update() {
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut u = panel(&d2, &v0, &v0.image(), ha);
-    write_json(&u.paths.notes.join("trying.json"), &Note { version: "0.1.1".into(), from: "0.1.0".into(), id: v1.id(), phase: "writing".into(), boot_id: "boot-1".into(), time: 0, android_kept: false }).unwrap();
+    write_json(&u.paths.notes.join("trying.json"), &Note { version: "0.1.1".into(), from: "0.1.0".into(), id: v1.id(), phase: "writing".into(), boot_id: "boot-1".into(), time: 0, android_kept: false, bundles_later: false }).unwrap();
     u.startup();
     assert_eq!(u.status.state, State::Failed);
     assert!(u.status.error.as_ref().unwrap().contains("app ended"));
@@ -639,8 +717,15 @@ fn with_the_stock_android_kept() {
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut u = panel(&d, &v0, &android_image(), ha);
-    // a set of the running version (installed by an earlier update)
-    std::fs::create_dir_all(u.paths.set("0.1.0")).unwrap();
+    // a set of the running version (installed by an earlier update), and a bundle from before the sets
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("panelos-ui.squashfs"), &v0.ui).unwrap();
+    std::fs::write(s0.join("panelos-web.squashfs"), &v0.web).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    let old_web = u.paths.old_bundles[2].clone();
+    std::fs::create_dir_all(old_web.parent().unwrap()).unwrap();
+    std::fs::write(&old_web, b"web from the command-line install").unwrap();
     u.startup();
     assert!(u.status.android_kept);
     assert_eq!(u.status.slots, None);
@@ -649,15 +734,36 @@ fn with_the_stock_android_kept() {
     stage(&mut u, "0.1.1");
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
     assert_eq!(u.sys.boot, android, "Android stays in boot");
-    assert!(note(&u).unwrap().android_kept);
+    assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..], "written over the running version");
+    assert!(!u.sys.bcb, "the one-shot test start: a failure ends in Android");
+    let n0 = note(&u).unwrap();
+    assert!(n0.android_kept && !n0.bundles_later, "the changed bundle fitted beside");
+    // written: the running version's set and the bundle from before the sets are gone (the new set took the
+    // unchanged web bundle by a link)
+    assert!(!s0.exists() && !old_web.exists());
+    let s1 = u.paths.set("0.1.1");
+    assert_eq!(std::fs::read(s1.join("panelos-ui.squashfs")).unwrap(), b"ui 2");
+    assert_eq!(std::fs::read(s1.join("panelos-web.squashfs")).unwrap(), v0.web);
+    assert!(!u.fetch.requests.borrow().iter().any(|(f, _)| f.ends_with("panelos-web.squashfs")));
+    assert!(!u.status.rollback_available);
     u.command(Command::Restart { now: true, within: None });
     u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true], "the one-shot test start");
     let mut n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Testing, "the bundles are part of the check when they came with the update");
     n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
     assert_eq!(n.status.state, State::Installed);
+    assert!(n.sys.bcb);
+    assert!(!n.status.rollback_available, "no roll back with the stock Android kept");
     // only the running version's bundles are kept
     let sets: Vec<String> = std::fs::read_dir(n.paths.system()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
     assert_eq!(sets, vec!["0.1.1".to_string()]);
+    // no restart of its own afterwards: its bundles came with it
+    n.check_set();
+    n.tick(true);
+    assert!(n.sys.restarts.is_empty());
 }
 
 #[test]
@@ -676,9 +782,12 @@ fn sets_kept_retired_and_reused() {
     std::fs::create_dir_all(u.paths.set("0.0.5")).unwrap();
     std::fs::create_dir_all(u.paths.system().join(".new-0.1.1")).unwrap();
     std::fs::create_dir_all(u.paths.system().join("not-a-version")).unwrap();
+    // a bundle from before the sets: the previous version in boot may need it (A/B keeps it)
+    std::fs::write(&u.paths.old_bundles[0], b"ui of the command-line install").unwrap();
     u.startup();
     stage(&mut u, "0.1.1");
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    assert!(u.paths.old_bundles[0].exists());
     let reqs = u.fetch.requests.borrow().clone();
     assert!(!reqs.iter().any(|(f, _)| f.ends_with("panelos-ui.squashfs")), "the unchanged bundle was fetched: {reqs:?}");
     assert!(!reqs.iter().any(|(f, _)| f.ends_with("panelos-web.squashfs")));
@@ -923,20 +1032,166 @@ fn older_versions_are_refused() {
     assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
 }
 
+/// Two new bundles of `n` bytes each (they differ from the ones every other test version has).
+fn version_with_new_bundles(v: &'static str, n: usize) -> Version {
+    let mut x = version(v, &vec![b'u'; n]);
+    x.web = vec![b'w'; n];
+    x.manifest = manifest_for(v, "0.1.0", &x.kernel, &x.ramdisk, &x.ui, &x.web);
+    x
+}
+
 #[test]
-fn with_the_stock_android_kept_a_full_update_may_not_fit() {
-    let d = temp("android-space");
-    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+fn with_the_stock_android_kept_the_bundles_come_after_the_health_check() {
+    let d = temp("android-later");
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut u = panel(&d, &v0, &android_image(), ha);
-    u.sys.free = 20 << 20;
+    // 0.1.0 from the command-line install: its bundles in the old places, 150 KiB each; room for the new image now,
+    // not for the new bundles (200 KiB) beside the old ones
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    u.sys.free = MARGIN + (64 << 10);
+    u.startup();
+    let android = u.sys.boot.clone();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    assert_eq!(u.sys.boot, android);
+    assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..]);
+    assert!(!u.sys.bcb);
+    assert!(note(&u).unwrap().bundles_later);
+    // nothing of the bundles fetched yet; the new set holds the manifest only; the old bundles are gone
+    assert!(!u.fetch.requests.borrow().iter().any(|(f, _)| f.ends_with(".squashfs")), "{:?}", u.fetch.requests.borrow());
+    let s1 = u.paths.set("0.1.1");
+    assert!(s1.join("manifest.json").is_file() && s1.join("manifest.sig").is_file());
+    assert!(!s1.join("panelos-ui.squashfs").exists() && !s1.join("panelos-web.squashfs").exists());
+    assert!(u.paths.old_bundles.iter().all(|f| !f.exists()));
+    assert!(!u.paths.staging("0.1.1").exists());
+
+    // written over the running version: no cancel (the next start would be the stock Android)
+    u.command(Command::Cancel);
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert!(u.status.error.as_deref().unwrap_or_default().contains("cannot be cancelled"), "{:?}", u.status.error);
+    assert!(note(&u).is_some() && !u.sys.bcb);
+    u.command(Command::Restart { now: true, within: None });
+    assert_eq!(u.status.error, None);
+    u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true]);
+
+    // the new version starts without bundles (the system image's app): Wi-Fi, Home Assistant and the screen pass it
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    assert_eq!(n.status.state, State::Testing);
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(n.sys.bcb);
+    assert!(!n.status.rollback_available);
+    assert!(read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().bundles_later);
+    // then it fetches its bundles (reported as a repair) and restarts once, at a quiet moment, to use them
+    n.check_set();
+    assert_eq!(std::fs::read(s1.join("panelos-ui.squashfs")).unwrap(), v1.ui);
+    assert_eq!(std::fs::read(s1.join("panelos-web.squashfs")).unwrap(), v1.web);
+    assert_eq!(n.status.state, State::Installed);
+    n.tick(false);
+    assert!(n.sys.restarts.is_empty());
+    assert!(read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().bundles_later, "still due");
+    n.tick(true);
+    assert_eq!(n.sys.restarts, vec![false], "a plain restart: the boot command says recovery");
+    assert_eq!(n.status.state, State::Restarting);
+    assert!(!read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().bundles_later);
+    // and that was all
+    let mut again = after_restart(n, &v1, "boot-3");
+    assert_eq!(again.status.state, State::Installed);
+    again.check_set();
+    again.tick(true);
+    assert!(again.sys.restarts.is_empty() && again.fetch.requests.borrow().is_empty());
+}
+
+#[test]
+fn with_the_stock_android_kept_the_restart_for_the_bundles_survives_an_app_restart() {
+    let d = temp("android-later-app");
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = MARGIN + (64 << 10);
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.check_set();
+    assert!(n.fetch.requests.borrow().iter().any(|(f, _)| f.ends_with("panelos-web.squashfs")));
+    // the app ends before the quiet moment came (the same boot, the bundles not mounted): the restart still comes
+    let mut again = after_restart(n, &v1, "boot-2");
+    again.check_set();
+    again.tick(true);
+    assert_eq!(again.sys.restarts, vec![false]);
+    assert!(again.fetch.requests.borrow().is_empty(), "nothing fetched twice");
+    // a power cut before that restart: the next start mounted them, so no restart of its own
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(again, &v1, "boot-3", ha);
+    let mut last: Last = read_json(&n.paths.notes.join("last.json")).unwrap();
+    last.bundles_later = true;
+    write_json(&n.paths.notes.join("last.json"), &last).unwrap();
+    n.bundles_in_use = |_, _| true;
+    n.check_set();
+    n.tick(true);
+    assert!(n.sys.restarts.is_empty());
+    assert!(!read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().bundles_later);
+}
+
+#[test]
+fn with_the_stock_android_kept_a_full_update_may_still_not_fit() {
+    let d = temp("android-space");
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    // the old bundles leave 2 × 20 KiB: not room enough for the new 200 KiB
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 20 << 10]).unwrap();
+    }
+    u.sys.free = MARGIN + (64 << 10);
     u.startup();
     let before = (u.sys.recovery.clone(), u.sys.boot.clone());
     stage(&mut u, "0.1.1");
     assert_eq!(u.status.state, State::Failed);
     let err = u.status.error.clone().unwrap();
-    assert!(err.contains("Not enough space") && err.contains("command-line tools") && err.contains("remove the stock Android"), "{err}");
+    assert!(err.contains("Not enough space") && err.contains("even once the bundles of 0.1.0 are removed"), "{err}");
+    assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before, "nothing written");
+    assert!(u.sys.bcb && note(&u).is_none());
+    assert!(u.paths.old_bundles[1..].iter().all(|f| f.exists()), "nothing removed");
+    // no room even for the new image
+    u.sys.free = 1 << 10;
+    stage(&mut u, "0.1.1");
+    assert!(u.status.error.as_ref().unwrap().contains("Not enough space on the panel for PanelOS 0.1.1: it needs"), "{:?}", u.status.error);
     assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before);
-    assert!(u.sys.bcb);
+}
+
+#[test]
+fn with_the_stock_android_kept_a_failed_write_says_android_comes_next() {
+    let d = temp("android-writefail");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.fail_recovery_writes = 2;
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Failed);
+    let err = u.status.error.clone().unwrap();
+    assert!(err.contains("starts the stock Android") && err.contains("command-line tools"), "{err}");
 }

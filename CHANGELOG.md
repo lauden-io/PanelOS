@@ -6,7 +6,7 @@
 - The panel updates itself from Home Assistant: it fetches a signed package from the integration (resumed where a download broke off), checks the signature and every part, writes the new version to the recovery partition while the running one stays in the boot partition, and restarts into it at a quiet moment. The new version becomes the default only after it has come up, reached Wi-Fi and Home Assistant and shown its screen within three minutes; otherwise the panel goes back to the previous version by itself and reports why. A later Roll back returns to the previous version.
 - Each version's bundles are kept next to the previous version's on the data partition, locked against deletion, checked after each start and fetched again when one is damaged; bundles that did not change are not downloaded again.
 - An update never installs a version older than the running one; Roll back is the way to the previous version.
-- With the stock Android kept, an update goes to recovery with the same test start, and a failed one ends in Android. An update whose UI and web bundles both changed does not fit there beside the current ones: the panel says so and names the two ways (the command-line install, or removing the stock Android).
+- With the stock Android kept there is room for one PanelOS only: an update is written over the running version with the same test start, a failed one ends in Android, and there is no Roll back; once written, an update can no longer be cancelled. The running version's bundles make room for the new ones: bundles that do not fit beside them are downloaded by the new version after its first start (it shows its plain screens until then), followed by one more restart at a quiet moment.
 - The panel installs only packages signed with a key built into its system: the project's release key, its backup key, and in a self-built system the builder's own key (`PANELOS_BUILDER_KEY`).
 - Each image carries its version in its header and an id of its kernel and ramdisk on its kernel command line, so the panel knows which partition holds what and which one it was started from.
 - The panel's system updates from Home Assistant (a panel running 0.1.0 or later): an update entity per panel with the version it runs, the newest it may have, release notes, install and progress; the versions come from the project's GitHub releases (looked at every 6 hours, pre-releases only when switched on) or from a package you built, uploaded on the PanelOS page or put into `panelos/updates` in the configuration folder.
@@ -38,6 +38,8 @@
 
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
+- A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
+- A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. With several panels the panel list, the All panels cards and the panel switcher show it too.
 
 ### Panel app
 - No black screen between the start logo and the start page.
