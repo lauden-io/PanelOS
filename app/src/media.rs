@@ -153,7 +153,7 @@ pub fn play(url: &str, announcement: bool, ramp: Option<(f32, f32)>) {
         if GEN.load(Ordering::SeqCst) == gen {
             MEDIA.lock().unwrap().flowing = false;
             if let Err(e) = &result {
-                eprintln!("nspanel-app: media: {e}");
+                eprintln!("nspanel-app: media: {}", crate::dev::private(&e));
             }
             publish(IDLE);
         }

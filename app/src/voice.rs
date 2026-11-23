@@ -606,6 +606,7 @@ fn hear_over_ring(samples: Vec<i16>, tx: &mpsc::Sender<String>) {
             eprintln!("nspanel-app: voice: speech over the ring not recognized");
         } else {
             let heard = texts.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(" / ");
+            let heard = crate::dev::private(heard);
             eprintln!(
                 "nspanel-app: voice: heard over the ring: {heard} ({:.1} s of speech, {} ms)",
                 samples.len() as f32 / 16000.0,
@@ -1181,7 +1182,7 @@ fn announce(media_id: String, ha_url: String, player: Arc<Player>, to_api: Sende
         let url = if media_id.starts_with("http") { media_id } else { format!("{ha_url}{media_id}") };
         let result = fetch_and_play(&url, &ha_url, &player);
         if let Err(e) = &result {
-            eprintln!("nspanel-app: announcement {url}: {e}");
+            eprintln!("nspanel-app: announcement {}: {}", crate::dev::private(&url), crate::dev::private(&e));
         }
         ANNOUNCING.store(false, Ordering::SeqCst);
         let _ = to_api.send(ToApi::AnnounceFinished { success: result.is_ok() });
@@ -1407,14 +1408,14 @@ pub fn spawn(
                                     let text = get("text").unwrap_or_default();
                                     let ringing = control.ringing.load(Ordering::SeqCst);
                                     if ringing {
-                                        eprintln!("nspanel-app: voice: heard while the timer rings: '{text}'");
+                                        eprintln!("nspanel-app: voice: heard while the timer rings: '{}'", crate::dev::private(&text));
                                     }
                                     if ringing && crate::stt::is_only_stop(&text) {
                                         // A timer rang up during the run and the run's whole sentence is a stop
                                         // phrase (the stop words of the check over the ring, a few small words): it
                                         // stops the ring and the run (nothing for the assistant). Any other
                                         // sentence, however short, goes on to the assistant.
-                                        eprintln!("nspanel-app: voice: '{text}' while the timer rings -> stop");
+                                        eprintln!("nspanel-app: voice: '{}' while the timer rings -> stop", crate::dev::private(&text));
                                         control.ringing.store(false, Ordering::SeqCst);
                                         let _ = to_api.send(ToApi::Stop);
                                         state = State::Idle;
@@ -1485,7 +1486,7 @@ pub fn spawn(
                                         let (player, fetching, ha_url) = (player.clone(), fetching.clone(), control.ha_url.clone());
                                         std::thread::spawn(move || {
                                             if let Err(e) = fetch_and_play(&url, &ha_url, &player) {
-                                                eprintln!("nspanel-app: answer audio {url}: {e}");
+                                                eprintln!("nspanel-app: answer audio {}: {}", crate::dev::private(&url), crate::dev::private(&e));
                                             }
                                             fetching.store(false, Ordering::SeqCst);
                                         });
@@ -1671,12 +1672,12 @@ pub fn spawn(
             // what the speech recognition heard over the ring: a stop word stops it; nothing goes to the assistant
             while let Ok(text) = ring_rx.try_recv() {
                 if crate::stt::stops_ring(&text) && control.ringing.load(Ordering::SeqCst) {
-                    eprintln!("nspanel-app: voice: '{text}' while the timer rings -> stop");
+                    eprintln!("nspanel-app: voice: '{}' while the timer rings -> stop", crate::dev::private(&text));
                     control.ringing.store(false, Ordering::SeqCst);
                     player.stop();
                     ui(VoiceUi::Stopped);
                 } else if !text.is_empty() {
-                    eprintln!("nspanel-app: voice: '{text}' is not a stop phrase");
+                    eprintln!("nspanel-app: voice: '{}' is not a stop phrase", crate::dev::private(&text));
                 }
             }
             // the voice view's meter, only while the view shows: the microphone's level and trace

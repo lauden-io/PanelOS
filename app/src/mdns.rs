@@ -107,7 +107,7 @@ fn run(services: &[Service], browser: &Browser, ip: Ipv4Addr) -> Result<(), Stri
     socket.set_read_timeout(Some(Duration::from_millis(500))).map_err(|e| e.to_string())?;
     let group = SocketAddr::V4(SocketAddrV4::new(GROUP, PORT));
     for service in services {
-        eprintln!("nspanel-app: mdns: announcing {}.{}.local on {ip}", service.name, service.kind);
+        eprintln!("nspanel-app: mdns: announcing {}.{}.local on {}", service.name, service.kind, crate::dev::private(ip));
     }
 
     let all_names: Vec<Names> = services.iter().map(Names::new).collect();

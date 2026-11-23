@@ -221,12 +221,12 @@ fn fetch_picture(ui: &AppWindow, key: String, picture: String) {
                 b
             }
             Err(e) => {
-                eprintln!("nspanel-app: notification picture {picture}: {e}");
+                eprintln!("nspanel-app: notification picture {}: {}", crate::dev::private(&picture), crate::dev::private(&e));
                 return;
             }
         };
         let Ok(frame) = crate::camera::decode(&bytes) else {
-            eprintln!("nspanel-app: notification picture {picture}: not a JPEG");
+            eprintln!("nspanel-app: notification picture {}: not a JPEG", crate::dev::private(&picture));
             return;
         };
         let _ = slint::invoke_from_event_loop(move || {

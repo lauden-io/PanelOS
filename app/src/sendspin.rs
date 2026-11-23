@@ -726,8 +726,8 @@ pub fn spawn(player: std::sync::Arc<crate::voice::Player>, volume: u8, set_volum
                 let _slot = slot;
                 let peer = conn.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                 match session(conn, id) {
-                    Ok(why) => eprintln!("nspanel-app: sendspin: {peer} ended ({why})"),
-                    Err(e) => eprintln!("nspanel-app: sendspin: {peer}: {e}"),
+                    Ok(why) => eprintln!("nspanel-app: sendspin: {} ended ({why})", crate::dev::private(&peer)),
+                    Err(e) => eprintln!("nspanel-app: sendspin: {}: {e}", crate::dev::private(&peer)),
                 }
                 release(id);
             });

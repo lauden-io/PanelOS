@@ -24,3 +24,27 @@ pub fn flag(name: &str) -> bool {
 pub fn file(path: &str) -> bool {
     ON && std::path::Path::new(path).exists()
 }
+
+/// A private detail in a log line (heard speech, answers, names, titles, addresses, a failed download's URL): as it
+/// is in the development build, left out of a release build's log.
+pub fn private<T: std::fmt::Display>(detail: T) -> String {
+    if ON {
+        detail.to_string()
+    } else {
+        "(hidden)".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_private_detail_is_written_as_before_in_the_development_build() {
+        let v = serde_json::json!({"view": "camera", "message": "Someone at the door"});
+        if super::ON {
+            assert_eq!(super::private(&v), format!("{v}"));
+            assert_eq!(super::private("http://192.0.2.1:8123/api/tts_proxy/x?token=abc"), "http://192.0.2.1:8123/api/tts_proxy/x?token=abc");
+        } else {
+            assert_eq!(super::private(&v), "(hidden)");
+        }
+    }
+}

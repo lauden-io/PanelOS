@@ -712,7 +712,7 @@ fn update_music(ui: &AppWindow, s: &mut UiState, full: bool) -> Vec<(String, Opt
             thread_local!(static SHOWN: RefCell<String> = const { RefCell::new(String::new()) });
             let shown = format!("{player}: {} \u{b7} {}", music.title, music.artist);
             if SHOWN.with(|v| v.replace(shown.clone())) != shown {
-                eprintln!("nspanel-app: music page shows {shown}");
+                eprintln!("nspanel-app: music page shows {}", dev::private(&shown));
             }
         }
         let art = s.arts.get(&player).cloned().unwrap_or_default();
@@ -2030,7 +2030,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         let entity = ma_player_entity(s);
         match value.strip_prefix("ma:") {
             Some(item) if !entity.is_empty() => {
-                eprintln!("nspanel-app: alarm music {item} on {entity}");
+                eprintln!("nspanel-app: alarm music {} on {entity}", dev::private(&item));
                 media::prepare_ramp(0.15, 30.0);
                 call("music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
                 s.music_asked = Some(Instant::now());
@@ -2920,7 +2920,7 @@ fn setup_handlers(ui: &AppWindow, browser: Arc<mdns::Browser>) {
                 }
                 match (found, saved) {
                     (Some(url), Some(Ok(()))) => {
-                        eprintln!("nspanel-app: setup: Home Assistant at {url} saved, restarting");
+                        eprintln!("nspanel-app: setup: Home Assistant at {} saved, restarting", dev::private(&url));
                         ui.set_setup_message(format!("Home Assistant found at {url}. Starting…").into());
                         ui.set_setup_message_kind(2);
                         // The supervisor starts the app again, now with settings.
@@ -2980,7 +2980,7 @@ fn handle_show(ui: &AppWindow, v: &Value) {
         return;
     }
     let seconds = v["seconds"].as_u64().unwrap_or(30);
-    eprintln!("nspanel-app: show request {v}");
+    eprintln!("nspanel-app: show request {}", dev::private(v));
     wake(ui);
     ui.set_set_view(0);
     // with seconds: shown until then, and back to where the panel was; 0: it stays, the screen awake until someone
@@ -3266,7 +3266,7 @@ fn start_pairing(ui: &AppWindow) {
                 format!("Scan with your phone and log in to Home Assistant ({}). The panel connects by itself.", config.ha_url)
                     .into(),
             );
-            eprintln!("nspanel-app: pairing page at {}, login URL {}", p.panel_url, p.authorize_url);
+            eprintln!("nspanel-app: pairing page at {}, login URL {}", dev::private(&p.panel_url), dev::private(&p.authorize_url));
         }
         Err(e) => {
             ui.set_pair_state(2);
@@ -4495,7 +4495,7 @@ fn handle_act(ui: &AppWindow, what: &str, value: &str) {
             }
             // which control sent what to which player (a volume nobody remembered setting can be traced)
             if what != "music.seek" {
-                eprintln!("nspanel-app: music page: {} {value} on {entity}", what.trim_start_matches("music."));
+                eprintln!("nspanel-app: music page: {} {} on {entity}", what.trim_start_matches("music."), dev::private(&value));
             }
             match what {
                 "music.play" => {

@@ -209,7 +209,7 @@ fn fetch(url: &str, auth: &std::sync::Arc<crate::auth::Auth>, list: &str) -> Opt
     let resp = match resp {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("nspanel-app: to-do {list}: {e}");
+            eprintln!("nspanel-app: to-do {list}: {}", crate::dev::private(&e));
             return None;
         }
     };
