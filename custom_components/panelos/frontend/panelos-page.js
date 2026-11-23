@@ -967,6 +967,7 @@ input[type=range]:disabled { opacity: .4; cursor: default; }
 .device .glass img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .device .glass .off { color: #8a877f; font-size: 13px; text-align: center; padding: 8px; }
 .device .glass::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(125deg, rgba(255,255,255,.07), transparent 38%); }
+.device .pgarrow { position: absolute; z-index: 1; }
 .pv { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
 .pv-title { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; text-align: center; }
 .pv-acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
@@ -3426,7 +3427,7 @@ class PanelOSPage extends HTMLElement {
 
   // -- the device frame with the live picture ---------------------------------------------
 
-  _deviceNode(p, size) {
+  _deviceNode(p, size, { arrows = false } = {}) {
     const pic = this._pics[p.entry_id];
     const ar = pic ? pic.w / pic.h : 1;
     let W = size;
@@ -3443,7 +3444,26 @@ class PanelOSPage extends HTMLElement {
         class: "glass", title: p.connected ? "Tap to wake the screen" : null,
         style: { left: `${gx}px`, top: `${gy}px`, width: `${gw}px`, height: `${gh}px`, borderRadius: `${Math.max(3, size * 0.012)}px` },
         onclick: () => p.connected && this._command(p, "screen", true),
-      }, this._picture(p)));
+      }, this._picture(p)),
+      // a page arrow on each side of the screen, on the frame
+      ...(arrows && this._pageArrows(p) ? [["previous", "chevron-left", "Previous page", gx / 2], ["next", "chevron-right", "Next page", W - gx / 2]].map(([dir, ic, label, x]) =>
+        h("button", { class: "ib pgarrow", "aria-label": label, style: { left: `${x - 20}px`, top: `${H / 2 - 20}px` }, onclick: () => this._stepPage(p, dir) }, icon(ic))) : []));
+  }
+
+  // The live preview pages the panel with its arrows, one page on or back as a swipe (the panel's app from 0.1.0 on):
+  // with more than one page shown, not while the panel shows its dashboard, holds the page whose settings are open
+  // here or shows its screensaver for the display settings.
+  _pageArrows(p) {
+    if (!p.connected || p.states?.display_mode === "Dashboard" || this._saverShown === p.entry_id) return false;
+    if (this._pageLive && this._pageLive.entry === p.entry_id && !this._pageLive.failed) return false;
+    if (this._pages(p).filter((x, k) => k === 0 || !x.hidden).length < 2) return false;
+    const v = /^(\d+)\.(\d+)\./.exec(String(p.states?.app_version || p.device?.sw_version || ""));
+    return Boolean(v) && (Number(v[1]) > 0 || Number(v[2]) >= 1);
+  }
+
+  _stepPage(p, dir) {
+    this._hass.callWS({ type: "panelos/page/command", entry_id: p.entry_id, key: "page", value: dir })
+      .then(() => this._schedulePicture(PICTURE_AFTER_CHANGE_MS), (err) => this._toast(err.message || String(err), null, true));
   }
 
   _previewBlock(p, { width = null, height = null } = {}) {
@@ -3453,7 +3473,7 @@ class PanelOSPage extends HTMLElement {
     return h("div", { class: "pv" },
       h("div", { class: "pv-title" }, h("span", { class: `state${p.connected && !this._use.paused ? " on" : ""}` }, h("b")), p.connected ? (this._use.paused ? "Paused" : "Live") : "Offline",
         h("span", { class: "rinfo" }, this._infoBtn("pv", "What the panel's screen shows now, live while you use this page. After a minute without use it stops on the last picture and goes on when you use the page again. Tap the screen to wake it."))),
-      this._deviceNode(p, size),
+      this._deviceNode(p, size, { arrows: true }),
       h("div", { class: "pv-acts" },
         this._btn("Wake", () => this._command(p, "screen", true), { cls: "small", icon: "gesture-tap", disabled: !p.connected }),
         this._btn("Screensaver", () => this._command(p, "screen", false), { cls: "small", icon: "sleep", disabled: !p.connected })),

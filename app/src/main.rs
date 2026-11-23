@@ -1547,6 +1547,12 @@ fn go_to_cfg(ui: &AppWindow, cfg: usize) -> bool {
     true
 }
 
+/// The page one on (`step` > 0) or back (`step` < 0) from `page` among `n` pages, endless both ways; None when there
+/// is nowhere to go.
+fn stepped_page(page: i32, step: i32, n: i32) -> Option<i32> {
+    (n > 1 && step != 0).then(|| (page + step.signum()).rem_euclid(n))
+}
+
 /// Goes to the page at place `i` in the pager.
 fn go_to_index(ui: &AppWindow, i: i32) {
     if ui.get_page() != i {
@@ -4196,6 +4202,17 @@ fn on_setting(ui: &AppWindow, key: &str, value: &str) {
             }
             return;
         }
+        // the arrows of the PanelOS page's live preview: one page on or back, as a swipe (after the last page the
+        // first comes again)
+        "page_step" => {
+            let n = ui.get_pages().row_count() as i32;
+            if let Some(i) = stepped_page(ui.get_page(), value.parse().unwrap_or(0), n) {
+                wake(ui);
+                ui.set_page(i);
+                ui.invoke_page_changed(i);
+            }
+            return;
+        }
         "restart_app" => {
             eprintln!("nspanel-app: restart requested (settings / Home Assistant button)");
             sendspin::goodbye();
@@ -5547,6 +5564,31 @@ mod music_skip_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_steps_go_round() {
+        assert_eq!(stepped_page(0, 1, 4), Some(1));
+        assert_eq!(stepped_page(3, 1, 4), Some(0));
+        assert_eq!(stepped_page(0, -1, 4), Some(3));
+        assert_eq!(stepped_page(2, -1, 4), Some(1));
+        // one page at a time, whatever the step says
+        assert_eq!(stepped_page(1, 5, 4), Some(2));
+        assert_eq!(stepped_page(0, 1, 1), None);
+        assert_eq!(stepped_page(0, 0, 4), None);
+    }
+
+    #[test]
+    fn panel_page_command_steps_or_shows() {
+        let d = esphome::DeviceState::default();
+        let step = |v: Value| match panel_device::command("page", &v, &d) {
+            Some(esphome::Control::Setting(k, v)) => format!("{k}={v}"),
+            _ => String::new(),
+        };
+        assert_eq!(step(json!("next")), "page_step=1");
+        assert_eq!(step(json!("previous")), "page_step=-1");
+        assert_eq!(step(json!(2)), "show_page=2");
+        assert_eq!(step(json!("sideways")), "");
+    }
 
     #[test]
     fn touch_test_counts_only_near_the_point() {
