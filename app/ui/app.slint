@@ -748,6 +748,8 @@ export component AppWindow inherits Window {
     // their pages show instead of the web view until they end
     property <bool> web-covered: root.timers-ringing || root.status-on || root.info-critical || root.cam-ring;
     out property <bool> web-shown: root.paired && root.dashboard-mode && root.web-active && !root.web-covered;
+    // the pages are out of sight (under the screensaver or the dashboard): nothing on them runs, ticks or asks for frames
+    property <bool> pages-away: root.screensaver-on || root.web-shown;
 
     // ---- clock: the seconds move smoothly between the app's updates ----
     in-out property <float> sec-base;
@@ -913,8 +915,9 @@ export component AppWindow inherits Window {
         clip: true;
         y: 4px * root.sink-k;
         opacity: 1 - 0.5 * root.sink-k;
-        // fully covered by the saver or the wake distance calibration (it measures while nothing is drawn): not drawn
-        visible: root.saver-k < 0.999 && !root.prox-cal-on;
+        // fully covered by the saver, the dashboard or the wake distance calibration (it measures while nothing is drawn):
+        // not drawn
+        visible: root.saver-k < 0.999 && !root.prox-cal-on && !root.web-shown;
         swipe := SwipeGestureHandler {
             // a drag that starts on a page's rotary control (Act.lock-*) never becomes a swipe or a wipe
             handle-swipe-left: root.pages.length > 1 && !Act.hold-swipe && !root.sheet-open && !Act.locked(self.pressed-position.x, self.pressed-position.y);
@@ -1000,7 +1003,7 @@ export component AppWindow inherits Window {
                 // a page's drawing stays on its page (the half cassette's reel slides past its edge)
                 clip: true;
                 // (partly) on screen: a page off screen stands still (its clocks' seconds do not run)
-                property <bool> on-view: !root.screensaver-on && (i == root.warm-page || (self.x > -root.width && self.x < root.width));
+                property <bool> on-view: !root.pages-away && (i == root.warm-page || (self.x > -root.width && self.x < root.width));
 
                 // several weather pages may each have their own background and widgets; the weather details page is such a
                 // page too, with weather widgets only
@@ -1028,7 +1031,7 @@ export component AppWindow inherits Window {
                     background: home-slot.home-light ? #F5F3EE : #000000;
                     HomeGrid {
                         live: home-slot.on-view;
-                        rise: true; shown: root.page == i && !root.screensaver-on;
+                        rise: true; shown: root.page == i && !root.pages-away;
                         items: home-slot.home-items;
                         weather-only: slot.kind == "weather";
                         data: root.weather;
@@ -1257,7 +1260,7 @@ export component AppWindow inherits Window {
                     tt-arm-r: root.music-tt-arm-r; tt-lift: root.music-tt-lift; tape-rem: root.music-tape-rem;
                     scroll: root.music-inst[slot.n].scroll; scroll-speed: root.music-inst[slot.n].scroll-speed; settings: root.music-settings && root.page == i;
                     holds: root.music-inst[slot.n].holds; wood: root.music-inst[slot.n].wood; woods: root.music-woods;
-                    shown: root.page == i && !root.screensaver-on;
+                    shown: root.page == i && !root.pages-away;
                 }
                 if slot.kind == "timers": TimersPage {
                     timers: root.timers-inst[slot.n].list; ringing: root.timers-ringing; ring-label: root.timers-ring-label; ring-over: root.timers-ring-over;
@@ -1281,7 +1284,7 @@ export component AppWindow inherits Window {
                     edit: root.timers-edit && root.page == i; edit-new: root.timers-edit-new; edit-timer: root.timers-edit-timer; edit-h <=> root.timers-edit-h; edit-m <=> root.timers-edit-m; edit-days: root.timers-edit-days;
                     edit-label: root.timers-edit-label; edit-sound: root.timers-edit-sound; edit-ha-sound: root.timers-edit-ha-sound; ha-sounds: root.timers-ha-sounds; edit-keyboard: root.timers-edit-keyboard && root.page == i; kb-layer: root.timers-kb-layer; kb-layout: root.kb-layout;
                     edit-info: root.timers-edit-info; edit-tint: root.timers-edit-tint;
-                    on-screen: i == root.shown-page && !root.screensaver-on; snooze-h: root.timers-snooze-h; ring-h: root.timers-ring-h; cells: root.timers-grid;
+                    on-screen: i == root.shown-page && !root.pages-away; snooze-h: root.timers-snooze-h; ring-h: root.timers-ring-h; cells: root.timers-grid;
                     covered: root.web-shown;
                 }
                 if slot.kind == "thermostat" && slot.variant == 3: FastLane {
@@ -1296,7 +1299,7 @@ export component AppWindow inherits Window {
                     picker: root.thermo-picker && root.page == i; sheet: root.thermo-sheet && root.page == i;
                     settings: root.thermo-settings && root.page == i; look: slot.variant; pulse: root.thermo-pulse; clock-h: root.thermo-clock-h; clock-m: root.thermo-clock-m; key-down: root.thermo-key-down; fahrenheit: root.thermo-fahrenheit;
                     grid: root.home-fl-grid; fl-scene: root.home-fl-scene; fl-cars: root.home-fl-cars-on;
-                    shown: root.page == i && !root.screensaver-on;
+                    shown: root.page == i && !root.pages-away;
                     look-names: [Words.line("ui.looks.thermostat.0"), Words.line("ui.looks.thermostat.1"), Words.line("ui.looks.thermostat.2"), Words.line("ui.looks.thermostat.3")];
                     scene-names: [Words.line("ui.looks.thermostat.4"), Words.line("ui.looks.thermostat.5"), Words.line("ui.looks.thermostat.6"), Words.line("ui.looks.thermostat.7")];
                     cars-name: Words.line("ui.looks.thermostat.8");
@@ -1304,7 +1307,7 @@ export component AppWindow inherits Window {
                 if slot.kind == "quick": QuickPage {
                     look: slot.variant; tiles: root.quick-inst[slot.n].tiles; title: root.quick-inst[slot.n].title; mood: root.quick-inst[slot.n].mood;
                     placard: root.quick-placard;
-                    sheet <=> root.quick-sheet; settings <=> root.quick-settings; on-screen: root.page == i && !root.screensaver-on;
+                    sheet <=> root.quick-sheet; settings <=> root.quick-settings; on-screen: root.page == i && !root.pages-away;
                     sheet-tile: root.quick-sheet-tile; sheet-index: root.quick-sheet-index; details: root.quick-details; settings-tape: root.quick-settings-tape;
                     mixer-panel: root.quick-mixer-panel; fader: root.quick-fader;
                     deck-panel: root.quick-inst[slot.n].deck-panel; toggle-up: root.quick-toggle-up; toggle-down: root.quick-toggle-down; lever-frames: root.quick-lever-frames; lamp-glow: root.quick-lamp-glow; lamp-spec: root.quick-lamp-spec;
@@ -1319,11 +1322,11 @@ export component AppWindow inherits Window {
                     ring: root.cam-ring && slot.n == root.cam-ring-n; ring-frame: root.cam-ring-frame; ring-bg: root.cam-ring-bg; ring-title: root.cam-ring-title; ring-sub: root.cam-ring-sub;
                     ring-state: root.cam-ring-state; can-open: root.cam-can-open; can-talk: root.cam-can-talk; hold: root.cam-hold; pulse: root.cam-pulse;
                     replies: root.cam-replies && slot.n == root.cam-ring-n; reply-list: root.cam-reply-list;
-                    on-screen: i == root.page && !root.screensaver-on;
+                    on-screen: i == root.page && !root.pages-away;
                 }
                 if slot.kind == "calendar": CalendarPage {
                     live: home-slot.on-view;
-                    on-screen: i == root.page && !root.screensaver-on;
+                    on-screen: i == root.page && !root.pages-away;
                     look: slot.variant; board-rows: root.cal-inst[slot.n].board-rows; board-clock: root.cal-board-clock; board-date: root.cal-board-date;
                     board-ticker: root.cal-board-ticker; board-epoch: root.cal-board-epoch; board-empty: root.cal-board-empty; tear-month: root.cal-tear-month; tear-day: root.cal-tear-day;
                     tear-weekday: root.cal-tear-weekday; tear-sunday: root.cal-tear-sunday; tear-info: root.cal-tear-info; tear-events: root.cal-inst[slot.n].tear-events;
@@ -1354,7 +1357,7 @@ export component AppWindow inherits Window {
                     // (the menus and the adding form are the page on screen's)
                     scroll: root.todo-scroll; picker: root.todo-picker && root.page == i; settings: root.todo-settings && root.page == i;
                     pend-look: root.page == i ? root.todo-pend-look : -1;
-                    menu-stamp: root.todo-menu-stamp; menu-tapes: root.todo-menu-tapes; on-screen: i == root.shown-page && !root.screensaver-on;
+                    menu-stamp: root.todo-menu-stamp; menu-tapes: root.todo-menu-tapes; on-screen: i == root.shown-page && !root.pages-away;
                     empty-title: root.todo-empty-title; empty-sub: root.todo-empty-sub;
                     adding: root.todo-adding && root.page == i; draft: root.todo-draft; can-due: root.todo-can-due; due-pick: root.todo-due-pick; due-picked: root.todo-due-picked;
                     kb-layer: root.todo-kb-layer; kb-layout: root.kb-layout; look: slot.variant; note-draft: root.todo-note-draft; note-on: root.todo-note-on; can-note: root.todo-can-note; stamp: root.todo-stamp;
@@ -1370,7 +1373,7 @@ export component AppWindow inherits Window {
                     card: root.info-card && root.page == i; card-note: root.info-card-note; card-index: root.info-card-index; card-count: root.info-card-count;
                     critical: root.info-critical; crit-title: root.info-crit-title; crit-message: root.info-crit-message; crit-icon: root.info-crit-icon;
                     crit-source: root.info-crit-source; crit-hold: root.info-crit-hold; crit-pulse: root.info-crit-pulse; settings: root.info-settings && root.page == i;
-                    current: i == root.page && !root.screensaver-on; minute: root.info-minute; finish: root.info-inst[slot.n].finish;
+                    current: i == root.page && !root.pages-away; minute: root.info-minute; finish: root.info-inst[slot.n].finish;
                     pager-empty: root.info-pager-empty; news-ticker: root.info-news-ticker; news-epoch: root.info-news-epoch; news-empty: root.info-news-empty;
                     fridge-door: root.info-fridge-door; fridge-empty: root.info-fridge-empty;
                     pager-body: root.info-inst[slot.n].pager-body; pager-led: root.info-pager-led; pager-first: root.info-pager-first; crit-button: root.info-crit-button;
@@ -1612,9 +1615,11 @@ export component AppWindow inherits Window {
     }
     // the dashboard came over the pages: their menus close (nobody sees them there, and they would hold the strip back)
     callback dashboard-shown();
+    // the pages came back from under the dashboard (what fetches only for a page on screen starts again)
+    callback dashboard-gone();
     changed web-shown => {
         root.shade-settle();
-        if root.web-shown { root.dashboard-shown(); }
+        if root.web-shown { root.dashboard-shown(); } else { root.dashboard-gone(); }
     }
     Timer {
         interval: 250ms;

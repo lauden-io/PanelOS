@@ -315,9 +315,10 @@ pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
         }
         g.borrow().clone()
     });
-    // the cameras page on screen (only it gets frames)
+    // the cameras page on screen (only it gets frames; not under the screensaver or the dashboard)
     let slots = ui.get_pages();
-    let on = slint::Model::row_data(&slots, ui.get_page().max(0) as usize).filter(|p| p.kind == "camera" && !ui.get_screensaver_on());
+    let on = slint::Model::row_data(&slots, ui.get_page().max(0) as usize)
+        .filter(|p| p.kind == "camera" && !ui.get_screensaver_on() && !ui.get_web_shown());
     let shown = on.as_ref().map(|p| p.n.max(0) as usize);
     let entities = match (shown, &guest) {
         (Some(n), Some((entity, _))) if n == pages.len() => vec![entity.clone()],

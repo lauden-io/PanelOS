@@ -4981,6 +4981,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_dashboard_shown(move || {
         if let Some(ui) = weak.upgrade() {
             close_page_sheets(&ui);
+            // a cameras page under the dashboard gets no frames
+            with_state(|s| cam::refresh(&ui, s));
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_dashboard_gone(move || {
+        if let Some(ui) = weak.upgrade() {
+            with_state(|s| cam::refresh(&ui, s));
         }
     });
     let weak = ui.as_weak();

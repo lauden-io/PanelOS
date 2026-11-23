@@ -673,9 +673,13 @@ impl Platform for PanelPlatform {
 
             let flip_pending = self.display.borrow().flip_pending();
             let web_waiting = WEB_NEXT.lock().unwrap().is_some() && !flip_pending;
+            // while the web view's frames go straight to the screen the UI draws nothing, so what its last frame
+            // animated (the pages under the dashboard, a fading strip) asks for no turn of the loop: the loop would
+            // only spin
+            let ui_draws = !direct || UI_UNTIL_WEB.with(|u| u.get()).is_some_and(|until| Instant::now() < until);
             let mut timeout_ms: i32 = if web_waiting {
                 0
-            } else if self.window.has_active_animations() || glass_frames() {
+            } else if ui_draws && (self.window.has_active_animations() || glass_frames()) {
                 // GPU: the next frame is drawn while this one waits for its flip
                 // (the renderer blocks before its swap), so draw again at once.
                 if cfg!(feature = "gpu") {
