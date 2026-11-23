@@ -5,8 +5,8 @@
 // space: the sequence, then the start-up part to the finished picture, then
 // the waiting loop, at least once and on while the panel app is not ready.
 // A child process plays the start-up tone from the same file on the same
-// clock (boot_sound), unless the panel's settings switch it off or its volume
-// is 0.
+// clock (boot_sound), at its own volume, unless the panel's settings switch
+// it off or set its volume to 0.
 //
 // Hand-over, in two steps:
 // 1. The panel app sends SIGUSR1 when it wants the display. Once Wi-Fi is up
@@ -63,6 +63,7 @@
 #define GIVE_UP 300.0 /* seconds from the start without a request from the app */
 #define KEEP 15.0     /* seconds the last picture stays without SIGTERM */
 #define SETTINGS "/mnt/persist/nspanel/settings.json" /* the app's settings (app/src/settings.rs) */
+#define BOOT_VOLUME 30                                /* percent, the app's default of boot_volume */
 #define PERSIST "/mnt/persist"                        /* mounted by S10persist */
 #define SOUND_RATE 48000
 #define SOUND_SETUP 0.5 /* seconds before the tone's start: settings, mixer, speaker */
@@ -396,10 +397,11 @@ static int persist_mounted(void)
 #define SOUND_OFF (-1)     /* switched off in the settings */
 #define SOUND_UNKNOWN (-2) /* the settings cannot be read */
 
-// The panel's volume for the boot sound (percent), from the app's settings:
-// boot_sound (on by default) and volume (the app's default 80). No settings
-// file on the mounted settings partition (a new panel): the defaults. Settings
-// that cannot be read (the partition not mounted, an unreadable or odd file):
+// The boot sound's volume (percent), from the app's settings: boot_sound (on
+// by default) and boot_volume (the boot sound's own level, BOOT_VOLUME by
+// default; no other volume of the panel changes it). No settings file on the
+// mounted settings partition (a new panel): the defaults. Settings that cannot
+// be read (the partition not mounted, an unreadable or odd file):
 // SOUND_UNKNOWN, no sound then.
 static int sound_volume(void)
 {
@@ -407,7 +409,7 @@ static int sound_volume(void)
 		return SOUND_UNKNOWN;
 	int fd = open(SETTINGS, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
-		return errno == ENOENT ? 80 : SOUND_UNKNOWN;
+		return errno == ENOENT ? BOOT_VOLUME : SOUND_UNKNOWN;
 	struct stat st;
 	char *text = NULL;
 	ssize_t got = -1;
@@ -421,13 +423,13 @@ static int sound_volume(void)
 		while (isspace((unsigned char)*start))
 			start++;
 		const char *on = *start == '{' ? json_key(start, "boot_sound") : NULL;
-		const char *v = *start == '{' ? json_key(start, "volume") : NULL;
+		const char *v = *start == '{' ? json_key(start, "boot_volume") : NULL;
 		if (*start != '{' || (on && strncmp(on, "true", 4) && strncmp(on, "false", 5)))
 			volume = SOUND_UNKNOWN;
 		else if (on && !strncmp(on, "false", 5))
 			volume = SOUND_OFF;
 		else if (!v)
-			volume = 80;
+			volume = BOOT_VOLUME;
 		else if (isdigit((unsigned char)*v))
 			volume = (int)(strtol(v, NULL, 10) > 100 ? 100 : strtol(v, NULL, 10));
 	}
@@ -498,6 +500,22 @@ static int ctl_set(int fd, const char *name, long value, const char *item)
 			v.value.integer.value[c] = value;
 	}
 	return ioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &v);
+}
+
+// The values of an integer mixer control in *v (its id filled in): the number
+// of channels, or -1.
+static int ctl_get(int fd, const char *name, struct snd_ctl_elem_value *v)
+{
+	struct snd_ctl_elem_info info;
+	memset(&info, 0, sizeof info);
+	info.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+	snprintf((char *)info.id.name, sizeof info.id.name, "%s", name);
+	if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_INFO, &info) || info.type != SNDRV_CTL_ELEM_TYPE_INTEGER || info.count == 0 ||
+	    info.count > 128)
+		return -1;
+	memset(v, 0, sizeof *v);
+	v->id = info.id;
+	return ioctl(fd, SNDRV_CTL_IOCTL_ELEM_READ, v) ? -1 : (int)info.count;
 }
 
 static struct snd_mask *hw_mask(struct snd_pcm_hw_params *p, int n) { return &p->masks[n - SNDRV_PCM_HW_PARAM_FIRST_MASK]; }
@@ -603,45 +621,14 @@ static int pcm_write(int fd, const int16_t *frames, unsigned n)
 	return ioctl(fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) || x.result != (snd_pcm_sframes_t)n ? -1 : 0;
 }
 
-// The boot sound, in a child process (the pictures go on meanwhile): the tone
-// file plays from its first frame at `start` (CLOCK_MONOTONIC, the clock of
-// the pictures), its tail left out. The speaker is set up SOUND_SETUP before
-// and started by hand at that moment; a late start drops as much of the
+// The tone on the opened speaker: the tone file plays from its first frame at
+// `start` (CLOCK_MONOTONIC, the clock of the pictures), its tail left out. The
+// speaker is started by hand at that moment; a late start drops as much of the
 // tone's silent start, so the tone stays on time. Logged with how far off the
 // start was.
-static void boot_sound(const uint8_t *tone, uint32_t lead, uint32_t frames, double start)
+static void play_tone(int fd, unsigned period, unsigned buffer, const uint8_t *tone, uint32_t lead, uint32_t frames,
+		      double start, int volume)
 {
-	sleep_until(start - SOUND_SETUP);
-	int volume = sound_volume(), card = -1, fd = -1;
-	if (volume == 0 || volume == SOUND_OFF) {
-		klogf(volume ? "boot sound switched off" : "boot sound: volume 0");
-		return;
-	}
-	if (volume == SOUND_UNKNOWN) {
-		klogf("boot sound: the settings cannot be read, no sound");
-		return;
-	}
-	if ((card = sound_card()) < 0) {
-		klogf("boot sound: no sound card");
-		return;
-	}
-	// The speaker path (S30audio sets it too, a boot before) and the panel's
-	// volume (the app sets the same when it starts).
-	char path[32];
-	snprintf(path, sizeof path, "/dev/snd/controlC%d", card);
-	int ctl = open(path, O_RDWR | O_CLOEXEC);
-	int mixed = ctl >= 0 && !ctl_set(ctl, "Playback Mux", 0, "SPK") && !ctl_set(ctl, "Master Playback Volume", codec_volume(volume), NULL);
-	if (ctl >= 0)
-		close(ctl);
-	if (!mixed) {
-		klogf("boot sound: the mixer cannot be set");
-		return;
-	}
-	unsigned period = 0, buffer = 0;
-	if ((fd = pcm_open(card, &period, &buffer)) < 0) {
-		klogf("boot sound: the speaker cannot be opened (%s)", strerror(errno));
-		return;
-	}
 	int16_t *chunk = malloc((size_t)period * 4);
 	uint32_t total = lead + frames;
 	sleep_until(start - SOUND_FILL);
@@ -651,7 +638,6 @@ static void boot_sound(const uint8_t *tone, uint32_t lead, uint32_t frames, doub
 	if (!chunk || at >= lead) {
 		klogf("boot sound: %s", chunk ? "too late, not played" : "no memory");
 		free(chunk);
-		close(fd);
 		return;
 	}
 	for (unsigned n; at < total && at - from < buffer; at += n) {
@@ -676,12 +662,59 @@ static void boot_sound(const uint8_t *tone, uint32_t lead, uint32_t frames, doub
 	if (started && !broke)
 		ioctl(fd, SNDRV_PCM_IOCTL_DRAIN);
 	free(chunk);
-	close(fd);
 	if (broke)
 		klogf("boot sound broke off (%s)", strerror(errno));
 	else
 		klogf("boot sound at %d %%: started %.1f ms after its time (%.0f ms of its silent start dropped), buffer %u frames",
 		      volume, off * 1e3, from * 1e3 / SOUND_RATE, buffer);
+}
+
+// The boot sound, in a child process (the pictures go on meanwhile), set up
+// SOUND_SETUP before `start`. The speaker plays it at the boot sound's own
+// level: the codec's volume is set to it for the tone and set back afterwards
+// to what it was (S30audio's or the app's), unless something changed it
+// meanwhile (then that stays).
+static void boot_sound(const uint8_t *tone, uint32_t lead, uint32_t frames, double start)
+{
+	sleep_until(start - SOUND_SETUP);
+	int volume = sound_volume(), card = -1, fd = -1;
+	if (volume == 0 || volume == SOUND_OFF) {
+		klogf(volume ? "boot sound switched off" : "boot sound: volume 0");
+		return;
+	}
+	if (volume == SOUND_UNKNOWN) {
+		klogf("boot sound: the settings cannot be read, no sound");
+		return;
+	}
+	if ((card = sound_card()) < 0) {
+		klogf("boot sound: no sound card");
+		return;
+	}
+	unsigned period = 0, buffer = 0;
+	if ((fd = pcm_open(card, &period, &buffer)) < 0) {
+		klogf("boot sound: the speaker cannot be opened (%s)", strerror(errno));
+		return;
+	}
+	// the speaker path (S30audio sets it too, a moment after the start) and the boot sound's level
+	char path[32];
+	snprintf(path, sizeof path, "/dev/snd/controlC%d", card);
+	int ctl = open(path, O_RDWR | O_CLOEXEC);
+	struct snd_ctl_elem_value before, now_set;
+	long level = codec_volume(volume);
+	int channels = ctl >= 0 ? ctl_get(ctl, "Master Playback Volume", &before) : -1;
+	if (channels < 0 || ctl_set(ctl, "Playback Mux", 0, "SPK") || ctl_set(ctl, "Master Playback Volume", level, NULL)) {
+		klogf("boot sound: the mixer cannot be set");
+	} else {
+		play_tone(fd, period, buffer, tone, lead, frames, start, volume);
+		int same = ctl_get(ctl, "Master Playback Volume", &now_set) == channels;
+		for (int c = 0; same && c < channels; c++)
+			same = now_set.value.integer.value[c] == level;
+		if (same && ioctl(ctl, SNDRV_CTL_IOCTL_ELEM_WRITE, &before))
+			klogf("boot sound: the volume cannot be set back");
+	}
+	if (ctl >= 0)
+		close(ctl);
+	close(fd);
 }
 
 int main(int argc, char **argv)
