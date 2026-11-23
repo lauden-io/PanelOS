@@ -605,7 +605,7 @@ fn serve(
             return Ok(());
         }
         while let Some((kind, payload)) = stream.take_frame()? {
-            if std::env::var_os("NSPANEL_API_DEBUG").is_some() && kind != 106 {
+            if crate::dev::flag("NSPANEL_API_DEBUG") && kind != 106 {
                 eprintln!("nspanel-app: API rx type {kind} ({} bytes)", payload.len());
             }
             match handle_basic(&mut stream, kind, &payload)? {

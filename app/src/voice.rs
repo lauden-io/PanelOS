@@ -621,7 +621,7 @@ fn hear_over_ring(samples: Vec<i16>, tx: &mpsc::Sender<String>) {
 /// is also written there (16 kHz mono WAV, the last 20 kept), to compare recognition settings afterwards.
 fn dump_ring_piece(samples: &[i16]) {
     let dir = std::path::Path::new("/tmp/nspanel-ring-dump");
-    if !dir.is_dir() {
+    if !crate::dev::ON || !dir.is_dir() {
         return;
     }
     static N: AtomicU32 = AtomicU32::new(0);
@@ -1249,7 +1249,7 @@ pub fn spawn(
         // Development: NSPANEL_AEC_DUMP=<file> writes microphone and processed
         // samples (interleaved, 16 kHz, s16le) for checking the echo canceller
         // (nothing while the microphones are muted).
-        let mut aec_dump = std::env::var("NSPANEL_AEC_DUMP").ok().and_then(|p| std::fs::File::create(p).ok());
+        let mut aec_dump = crate::dev::env("NSPANEL_AEC_DUMP").and_then(|p| std::fs::File::create(p).ok());
         let mut state = State::Idle;
         let mut since = Instant::now();
         let mut conversation_id = String::new();
@@ -1328,8 +1328,8 @@ pub fn spawn(
             }
             if warm_check.elapsed() > Duration::from_secs(1) {
                 warm_check = Instant::now();
-                FORCE_WARM.store(std::path::Path::new("/tmp/nspanel-aec-warm").exists(), Ordering::Relaxed);
-                FORCE_COLD.store(std::path::Path::new("/tmp/nspanel-aec-cold").exists(), Ordering::Relaxed);
+                FORCE_WARM.store(crate::dev::file("/tmp/nspanel-aec-warm"), Ordering::Relaxed);
+                FORCE_COLD.store(crate::dev::file("/tmp/nspanel-aec-cold"), Ordering::Relaxed);
             }
             aec.process(&mono[..frames], &player.echo, &mut clean);
             // the first 3 s of a ring: how much of it the canceller takes out, per 100 ms
@@ -1579,7 +1579,7 @@ pub fn spawn(
                 tts_hold = None;
             }
 
-            if state == State::Idle && test_audio.is_none() {
+            if crate::dev::ON && state == State::Idle && test_audio.is_none() {
                 const TEST: &str = "/tmp/nspanel-voice-test.wav";
                 if let Ok(bytes) = std::fs::read(TEST) {
                     let _ = std::fs::remove_file(TEST);
@@ -1657,7 +1657,7 @@ pub fn spawn(
                     hear_over_ring(piece, &ring_tx);
                 }
                 // Development: the follow-up test file is also speech over a ringing timer.
-                if let Ok(bytes) = std::fs::read("/tmp/nspanel-voice-followup.wav") {
+                if let Some(bytes) = crate::dev::ON.then(|| std::fs::read("/tmp/nspanel-voice-followup.wav").ok()).flatten() {
                     let _ = std::fs::remove_file("/tmp/nspanel-voice-followup.wav");
                     if let Some((16000, 1, data)) = parse_wav(&bytes) {
                         eprintln!("nspanel-app: voice test (over the ring) with {} bytes", data.len());
@@ -1731,7 +1731,7 @@ pub fn spawn(
                         engine.reset();
                         wake_level = WakeLevel::new();
                         eprintln!("nspanel-app: voice: follow-up listening");
-                        if test_follow_up.is_none() {
+                        if crate::dev::ON && test_follow_up.is_none() {
                             if let Ok(bytes) = std::fs::read("/tmp/nspanel-voice-followup.wav") {
                                 let _ = std::fs::remove_file("/tmp/nspanel-voice-followup.wav");
                                 if let Some((16000, 1, data)) = parse_wav(&bytes) {

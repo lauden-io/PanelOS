@@ -235,7 +235,7 @@ impl WebView {
             .env("TZ", tz)
             .stdin(Stdio::null());
         // Development aid: WebKit's own switches (WEBKIT_*) from the app's environment.
-        for (key, value) in std::env::vars().filter(|(k, _)| k.starts_with("WEBKIT_")) {
+        for (key, value) in std::env::vars().filter(|(k, _)| crate::dev::ON && k.starts_with("WEBKIT_")) {
             cmd.env(key, value);
         }
         // SAFETY: only async-signal-safe calls between fork and exec.

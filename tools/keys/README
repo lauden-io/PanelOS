@@ -1,0 +1,6 @@
+The public keys every PanelOS image trusts for updates from Home Assistant (<name>.pem, Ed25519, PEM
+SubjectPublicKeyInfo): the release key and its offline backup. tools/build_image.sh copies them into the image
+(/etc/panelos/keys), together with the builder's own key when one is given (PANELOS_BUILDER_KEY).
+
+Only public keys belong here. The private keys stay with their owner, passphrase-protected
+(tools/panelos_package.py keygen; docs/security.md, "Updates").

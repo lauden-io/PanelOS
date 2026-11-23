@@ -304,7 +304,7 @@ impl GpuWindow {
             #[allow(unreachable_patterns)]
             _ => false,
         };
-        if std::env::var_os("NSPANEL_FRAME_STATS").is_some() {
+        if crate::dev::flag("NSPANEL_FRAME_STATS") {
             FRAME_STATS.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let gl_surface = OpenGLSurface::new_with_config(handles.clone(), handles, size, None, config, Some(&filter))?;

@@ -57,7 +57,10 @@ glow = { version = "0.18", optional = true }
 skia-safe = { version = "=0.157.0", default-features = false, features = ["gl"], optional = true }
 
 [features]
-default = []
+default = ["dev-aids"]
+# The development aids (app/src/dev.rs, docs/security.md): the touch FIFO, the test files and switches, the
+# screenshot signal, the development log copies. A release build leaves them out (--no-default-features).
+dev-aids = []
 # The UI on the GPU (Mesa from the web bundle); without it the software renderer draws.
 gpu = ["dep:i-slint-renderer-skia", "dep:gbm", "dep:drm014", "dep:glutin", "dep:raw-window-handle", "dep:glow", "dep:skia-safe"]
 

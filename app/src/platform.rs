@@ -191,7 +191,12 @@ extern "C" fn on_sigterm(_: libc::c_int) {
 pub fn install_screenshot_signal() {
     // SAFETY: the handlers only store to atomics.
     unsafe {
-        libc::signal(libc::SIGUSR1, on_sigusr1 as *const () as libc::sighandler_t);
+        // a screenshot to /tmp on SIGUSR1: a development aid; a release build ignores the signal
+        if crate::dev::ON {
+            libc::signal(libc::SIGUSR1, on_sigusr1 as *const () as libc::sighandler_t);
+        } else {
+            libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+        }
         libc::signal(libc::SIGUSR2, on_sigusr2 as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_sigterm as *const () as libc::sighandler_t);
     }
@@ -309,7 +314,7 @@ fn pinch_touches(start: u64, x: f32, y: f32, d1: f32, d2: f32, ms: f32) -> Vec<(
 
 impl PanelPlatform {
     pub fn new(window: Rc<UiWindow>, display: Rc<RefCell<Display>>, touch: Option<Touch>) -> Self {
-        let dev_input = std::env::var("NSPANEL_DEV_INPUT").ok().and_then(|path| {
+        let dev_input = crate::dev::env("NSPANEL_DEV_INPUT").and_then(|path| {
             let c = std::ffi::CString::new(path).ok()?;
             // SAFETY: mkfifo/open on a C string path.
             unsafe {

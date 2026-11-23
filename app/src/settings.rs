@@ -209,7 +209,7 @@ impl Default for Settings {
 }
 
 fn path() -> String {
-    std::env::var("NSPANEL_SETTINGS").unwrap_or_else(|_| format!("{PERSIST_DIR}/settings.json"))
+    crate::dev::env("NSPANEL_SETTINGS").unwrap_or_else(|| format!("{PERSIST_DIR}/settings.json"))
 }
 
 /// A file next to the settings (the same folder, so a second instance with its own settings keeps its own).

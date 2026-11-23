@@ -20,6 +20,7 @@ mod camera;
 mod clock;
 mod config;
 mod connlog;
+mod dev;
 mod device_options;
 mod devlog;
 mod display;
@@ -3964,7 +3965,7 @@ fn tick(ui: &AppWindow) {
         // Proximity test view: on while the file exists. Its first line is
         // the integration time to test (a change of the line learns the
         // resting level anew), the rest a prompt shown above the reading.
-        let content = std::fs::read_to_string(PROXIMITY_TEST_FILE).ok();
+        let content = dev::ON.then(|| std::fs::read_to_string(PROXIMITY_TEST_FILE).ok()).flatten();
         let test = content.as_deref().map(|c| c.lines().next().unwrap_or("").trim().to_string());
         if let Some(c) = content.as_deref() {
             ui.set_prox_test_prompt(c.lines().skip(1).collect::<Vec<_>>().join("\n").into());
@@ -3993,7 +3994,7 @@ fn tick(ui: &AppWindow) {
         if s.touch_test_manual && s.touch_started.is_some_and(|t| t.elapsed() > Duration::from_secs(90)) {
             s.touch_test_manual = false;
         }
-        let touch_test = std::path::Path::new(TOUCH_TEST_FILE).exists() || s.touch_test_manual || s.touch_close_at.is_some();
+        let touch_test = dev::file(TOUCH_TEST_FILE) || s.touch_test_manual || s.touch_close_at.is_some();
         if touch_test != s.touch_test {
             s.touch_test = touch_test;
             s.touch_test_step = 0;
@@ -4548,7 +4549,7 @@ fn handle_act(ui: &AppWindow, what: &str, value: &str) {
 /// The login file. NSPANEL_AUTH: another one (with NSPANEL_CONFIG and NSPANEL_SETTINGS: a second
 /// Home Assistant for tests, the panel's own login untouched).
 fn auth_file() -> PathBuf {
-    PathBuf::from(std::env::var("NSPANEL_AUTH").unwrap_or_else(|_| format!("{PERSIST_DIR}/ha_auth.json")))
+    PathBuf::from(dev::env("NSPANEL_AUTH").unwrap_or_else(|| format!("{PERSIST_DIR}/ha_auth.json")))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -4933,7 +4934,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
     // NSPANEL_NO_VOICE: no microphone, wake words or player (measurements).
-    if std::env::var_os("NSPANEL_NO_VOICE").is_none() {
+    if !dev::flag("NSPANEL_NO_VOICE") {
         let weak = ui.as_weak();
         voice::spawn(
             to_api_tx,
@@ -5287,7 +5288,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     refresh_pages(&ui);
 
     // NSPANEL_NO_WEB: no web view (measurements).
-    if web::available() && std::env::var_os("NSPANEL_NO_WEB").is_none() {
+    if web::available() && !dev::flag("NSPANEL_NO_WEB") {
         // Only the newest frame matters: one UI job at a time takes it.
         type Latest = Option<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, webstats::FrameTimes)>;
         let latest: Arc<std::sync::Mutex<Latest>> = Arc::default();
