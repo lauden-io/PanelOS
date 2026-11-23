@@ -35,6 +35,7 @@ mod glass_gl;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod ha;
+mod handover;
 mod home_edit;
 mod hw;
 mod icons;
@@ -2602,10 +2603,6 @@ fn handle_voice_ui(ui: &AppWindow, event: voice::VoiceUi) {
 
 // ---------------------------------------------------------------- start-up
 
-const SPLASH_PIDFILE: &str = "/var/run/nspanel-splash.pid";
-
-const SPLASH_DONE: &str = "/var/run/nspanel-splash.done";
-
 /// Longest wait for the clock and the first Home Assistant data before the UI
 /// takes the display anyway (Home Assistant or the network is down).
 const READY_TIMEOUT: Duration = Duration::from_secs(25);
@@ -2661,22 +2658,6 @@ fn wait_until_ready(events: &mpsc::Receiver<Event>) -> Vec<Event> {
         buffered.len()
     );
     buffered
-}
-
-/// Asks the boot splash (nspanel-splash) to hand the display over and waits
-/// until it has (at most 40 s). Its pid.
-fn splash_handoff() -> Option<i32> {
-    let pid: i32 = std::fs::read_to_string(SPLASH_PIDFILE).ok()?.trim().parse().ok()?;
-    // SAFETY: plain kill(2).
-    if unsafe { libc::kill(pid, libc::SIGUSR1) } != 0 {
-        return None;
-    }
-    let started = Instant::now();
-    while !std::path::Path::new(SPLASH_DONE).exists() && started.elapsed() < Duration::from_secs(40) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    eprintln!("nspanel-app: display taken over from the boot splash after {} ms", started.elapsed().as_millis());
-    Some(pid)
 }
 
 /// Home Assistant URLs to try for what was typed: as given with a scheme or a
@@ -4615,10 +4596,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
 
-    // The boot splash owns the display until now: it shows the finished logo,
-    // gives up DRM master and keeps the picture until this app has drawn.
-    let splash = splash_handoff();
+    // The boot splash owns the display until now. It gives up DRM master, and
+    // its picture stays on the screen while the app starts (opening the
+    // display changes nothing on it) until the first frame (handover.rs).
+    let splash = handover::take_display();
     let display = Rc::new(RefCell::new(display::Display::open("/dev/dri/card0")?));
+    let start_display = Rc::clone(&display);
     // Display buffers the web helper renders into while the web view is all
     // there is on the screen.
     let web_buffers = display.borrow_mut().create_web_buffers(3);
@@ -4676,19 +4659,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ModelRc::new(VecModel::from(texts::list(&place).iter().map(|l| slint::SharedString::from(l.as_str())).collect::<Vec<_>>()))
     });
     ui.global::<Words>().on_line(|place| texts::nth(&place, 0).into());
-    // Hand-over picture: the splash's last frame (same logo, same pixels),
-    // then it fades over the UI.
-    {
-        // intro.rgba (tools/splash/storyboard.py): u16 x, y, w, h + RGBA.
-        let raw: &[u8] = include_bytes!("../assets/intro.rgba");
-        let rd = |i: usize| u16::from_le_bytes([raw[i], raw[i + 1]]) as u32;
-        let (x, y, w, h) = (rd(0), rd(2), rd(4), rd(6));
-        let mut pic = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-        pic.make_mut_bytes().copy_from_slice(&raw[8..8 + (w * h * 4) as usize]);
-        ui.set_intro_logo(slint::Image::from_rgba8_premultiplied(pic));
-        ui.set_intro_x(x as f32);
-        ui.set_intro_y(y as f32);
-    }
     // Loading screen background (dashboard mode).
     {
         let mut reader = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../ui/images/loading.png")[..]))
@@ -4716,30 +4686,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     // While the start-up picture still covers the screen, every page is drawn
-    // once (one per frame), then the picture fades. At most 1.5 s.
+    // once (one per frame), then the picture opens onto them. At most 1.5 s
+    // (the wait for the splash's finished picture right before the first frame
+    // not counted); it stays at least 300 ms, and 600 ms after the splash's
+    // picture stood.
     let intro = slint::Timer::default();
     let weak = ui.as_weak();
-    let warm_started = Instant::now();
+    let warm_started = Rc::new(std::cell::Cell::new(Instant::now()));
+    let warm_from = Rc::clone(&warm_started);
+    let hold_until: Rc<std::cell::Cell<Option<Instant>>> = Rc::new(std::cell::Cell::new(None));
+    let hold = Rc::clone(&hold_until);
+    let first_tick: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
     let warm_next = std::cell::Cell::new(0i32);
     intro.start(slint::TimerMode::Repeated, Duration::from_millis(20), move || {
         let Some(ui) = weak.upgrade() else { return };
+        let first = first_tick.get().unwrap_or_else(|| {
+            let t = Instant::now();
+            first_tick.set(Some(t));
+            t
+        });
         let n = ui.get_pages().row_count() as i32;
         let k = warm_next.get();
-        if k < n && warm_started.elapsed() < Duration::from_millis(1500) {
+        let warm = warm_from.get().elapsed();
+        if k < n && warm < Duration::from_millis(1500) {
             ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
             warm_next.set(k + 1);
             return;
         }
         if ui.get_intro() {
             ui.set_warm_page(-1);
-            if warm_started.elapsed() >= Duration::from_millis(250) {
+            let held = hold.get().is_none_or(|t| Instant::now() >= t);
+            if first.elapsed() >= Duration::from_millis(300) && held {
+                eprintln!("nspanel-app: start-up picture opens ({k} of {n} pages drawn under it)");
                 ui.set_intro(false);
             }
         }
     });
     let intro_end = slint::Timer::default();
     let weak = ui.as_weak();
-    // The picture goes once it has faded (500 ms after the warm-up).
+    // The picture goes once it has opened (StartHandover: at most 900 ms), and the splash with it.
     intro_end.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_intro() || !ui.get_intro_visible() {
@@ -4754,18 +4739,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t
             }
         });
-        if from.elapsed() < Duration::from_millis(650) {
+        if from.elapsed() < Duration::from_millis(1000) {
             return;
         }
         ui.set_intro_visible(false);
         // the app's own frames are on the screen (an update's health check waits for it)
         update::FIRST_FRAME.store(true, Ordering::SeqCst);
-        if let Some(pid) = splash {
-            // SAFETY: plain kill(2).
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-            let _ = std::fs::remove_file(SPLASH_PIDFILE);
+        if let Some(splash) = splash {
+            splash.release();
         }
     });
+    // Right before the first frame: the splash ends on its finished picture, the start-up picture.
+    let first_frame = move |ui: &AppWindow| {
+        let start = handover::start_picture(ui, &start_display.borrow(), splash.as_ref());
+        warm_started.set(warm_started.get() + start.waited);
+        hold_until.set(start.still_at.map(|t| t + Duration::from_millis(600)));
+    };
 
     let phrase = wake_phrase(&settings.wake_words);
     let device = shared.device.clone();
@@ -5245,6 +5234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("nspanel-app: not configured ({e}): setup screen");
             ui.set_paired(true);
             start_setup(&ui, mdns_browser, &e);
+            first_frame(&ui);
             ui.run()?;
             return Ok(());
         }
@@ -5534,6 +5524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let _ = VERSION;
+    first_frame(&ui);
     ui.run()?;
     Ok(())
 }

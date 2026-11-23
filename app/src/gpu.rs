@@ -463,7 +463,7 @@ impl GpuWindow {
                 libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19);
             }
             let started = std::time::Instant::now();
-            let rgb = read_dmabuf(&fd, width, height, stride);
+            let rgb = crate::display::read_dmabuf(&fd, width, height, stride);
             drop(fd);
             done.store(true, Ordering::Release);
             if FRAME_STATS.load(Ordering::Relaxed) {
@@ -520,43 +520,6 @@ fn flip_done(display: &Rc<RefCell<Display>>, buffers: &Buffers) {
         }
         buffers.pending.borrow_mut().take();
     }
-}
-
-/// What a scanout buffer shows, read through its dma-buf (XRGB8888, linear):
-/// RGB rows top down. Runs off the UI thread; the buffer is not drawn into
-/// meanwhile (it is on screen, or held by [`Buffers::retire`]).
-fn read_dmabuf(fd: &OwnedFd, width: u32, height: u32, stride: u32) -> Option<Vec<u8>> {
-    use std::os::fd::AsRawFd;
-    const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
-    const SYNC_READ: u64 = 1;
-    const SYNC_END: u64 = 4;
-    let len = (stride * height) as usize;
-    // SAFETY: a read-only shared mapping of the whole buffer, unmapped below.
-    let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
-    if ptr == libc::MAP_FAILED {
-        return None;
-    }
-    let sync = |flags: u64| {
-        // SAFETY: DMA_BUF_IOCTL_SYNC with a struct dma_buf_sync { u64 flags }.
-        unsafe { libc::ioctl(fd.as_raw_fd(), DMA_BUF_IOCTL_SYNC as _, &flags as *const u64) };
-    };
-    sync(SYNC_READ);
-    // One copy out of the (uncached) mapping, then the conversion in cached memory.
-    let mut raw = vec![0u8; len];
-    // SAFETY: the mapping is `len` bytes long and readable.
-    raw.copy_from_slice(unsafe { std::slice::from_raw_parts(ptr as *const u8, len) });
-    sync(SYNC_READ | SYNC_END);
-    // SAFETY: unmaps the mapping made above.
-    unsafe { libc::munmap(ptr, len) };
-    let (w, h, s) = (width as usize, height as usize, stride as usize);
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        // XRGB8888 little endian: B, G, R, X.
-        for px in raw[y * s..y * s + w * 4].chunks_exact(4) {
-            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-        }
-    }
-    Some(rgb)
 }
 
 /// Blocks until no page flip is pending (inside rendering, before the swap).

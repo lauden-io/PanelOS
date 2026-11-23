@@ -1,0 +1,237 @@
+//! Start-up hand-over from the boot splash (nspanel-splash).
+//!
+//! 1. The app asks for the display (SIGUSR1) once it has something current to
+//!    show. The splash gives up DRM master and creates DONE ("<ms until its
+//!    finished picture> <fade-back ms>"); its buffer stays on the screen and it
+//!    plays on while the app opens the display, starts the GPU and builds the
+//!    UI (opening the display changes nothing on the screen).
+//! 2. Right before its first frame the app sends SIGUSR2: the splash ends on
+//!    its finished picture and creates STILL. The app reads the screen, and
+//!    when it shows that picture (assets/start.rgba holds the same pixels in
+//!    layers, from tools/splash/storyboard.py) the first frame is it to the
+//!    pixel; `StartHandover` (ui/loading.slint) then opens it onto the pages.
+//!    Another picture on the screen (an older splash) is shown as it is and
+//!    fades. Without a splash (the app restarted) the start-up picture is the
+//!    finished picture from the layers.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::display::{self, Display};
+use crate::AppWindow;
+
+const PIDFILE: &str = "/var/run/nspanel-splash.pid";
+const DONE: &str = "/var/run/nspanel-splash.done";
+const STILL: &str = "/var/run/nspanel-splash.still";
+
+/// Longest wait for the splash to give up the display.
+const DONE_TIMEOUT: Duration = Duration::from_secs(40);
+/// Longest wait for its finished picture beyond the time it announced.
+const STILL_SLACK: Duration = Duration::from_millis(1000);
+/// Longest wait for its finished picture in any case.
+const STILL_MAX: Duration = Duration::from_secs(15);
+
+/// The finished picture in layers: the mark without its last dot, the last dot, the name.
+const LAYERS: &[u8] = include_bytes!("../assets/start.rgba");
+
+/// The splash after it gave up the display.
+#[derive(Clone, Copy)]
+pub struct Splash {
+    pid: i32,
+    done_at: Instant,
+    /// Until its finished picture stands, from `done_at` (None: an older splash, whose picture
+    /// stays as it is).
+    left: Option<Duration>,
+}
+
+/// What the app's first frame shows.
+pub struct StartPicture {
+    /// The splash's picture stood (STILL) at this time.
+    pub still_at: Option<Instant>,
+    /// The time spent waiting for it.
+    pub waited: Duration,
+}
+
+/// Asks the boot splash to hand the display over and waits until it has
+/// (at most 40 s). None without a splash.
+pub fn take_display() -> Option<Splash> {
+    let pid: i32 = std::fs::read_to_string(PIDFILE).ok()?.trim().parse().ok()?;
+    // SAFETY: plain kill(2).
+    if unsafe { libc::kill(pid, libc::SIGUSR1) } != 0 {
+        return None;
+    }
+    let started = Instant::now();
+    while !Path::new(DONE).exists() && started.elapsed() < DONE_TIMEOUT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let text = std::fs::read_to_string(DONE).unwrap_or_default();
+    let ms: Vec<u64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let left = ms.first().map(|&until| Duration::from_millis(until + ms.get(1).copied().unwrap_or(0)));
+    eprintln!("nspanel-app: display taken over from the boot splash after {} ms", started.elapsed().as_millis());
+    Some(Splash { pid, done_at: Instant::now(), left })
+}
+
+impl Splash {
+    /// The app's first frame is ready: the splash ends on its finished picture.
+    /// Waits until it stands; None when it did not come in time (or an older splash).
+    fn finish(&self) -> Option<Instant> {
+        let left = self.left?;
+        // SAFETY: plain kill(2).
+        unsafe { libc::kill(self.pid, libc::SIGUSR2) };
+        let until = self.done_at + (left + STILL_SLACK).min(STILL_MAX);
+        let until = until.max(Instant::now() + STILL_SLACK);
+        while !Path::new(STILL).exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let still = Path::new(STILL).exists();
+        eprintln!(
+            "nspanel-app: splash picture {} {} ms after the hand-over",
+            if still { "still" } else { "not still" },
+            self.done_at.elapsed().as_millis()
+        );
+        still.then(Instant::now)
+    }
+
+    /// The splash may go: the app's start-up picture has gone.
+    pub fn release(&self) {
+        // SAFETY: plain kill(2).
+        unsafe { libc::kill(self.pid, libc::SIGTERM) };
+        let _ = std::fs::remove_file(PIDFILE);
+    }
+}
+
+/// One layer of the finished picture: x, y, width, height, premultiplied RGBA.
+struct Layer<'a> {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    rgba: &'a [u8],
+}
+
+/// The layers of assets/start.rgba (u16 count, then per layer u16 x, y, w, h + RGBA).
+fn layers(raw: &[u8]) -> Vec<Layer<'_>> {
+    let rd = |i: usize| raw.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32);
+    let mut out = Vec::new();
+    let Some(n) = rd(0) else { return out };
+    let mut at = 2;
+    for _ in 0..n {
+        let (Some(x), Some(y), Some(w), Some(h)) = (rd(at), rd(at + 2), rd(at + 4), rd(at + 6)) else { break };
+        let len = (w * h * 4) as usize;
+        let Some(rgba) = raw.get(at + 8..at + 8 + len) else { break };
+        out.push(Layer { x, y, w, h, rgba });
+        at += 8 + len;
+    }
+    out
+}
+
+/// The finished picture as the layers give it on black: RGB rows top down.
+fn composed(layers: &[Layer], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut rgb = vec![0u8; w * h * 3];
+    for l in layers {
+        for row in 0..l.h as usize {
+            for col in 0..l.w as usize {
+                let (x, y) = (l.x as usize + col, l.y as usize + row);
+                if x >= w || y >= h {
+                    continue;
+                }
+                let src = &l.rgba[(row * l.w as usize + col) * 4..][..3];
+                let dst = &mut rgb[(y * w + x) * 3..][..3];
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = (*d).max(*s);
+                }
+            }
+        }
+    }
+    rgb
+}
+
+/// How many pixels of two RGB pictures differ.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(3).zip(b.chunks_exact(3)).filter(|(p, q)| p != q).count() + a.len().abs_diff(b.len()) / 3
+}
+
+fn image(l: &Layer) -> slint::Image {
+    let pic = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(l.rgba, l.w, l.h);
+    slint::Image::from_rgba8_premultiplied(pic)
+}
+
+/// Right before the first frame: the splash ends on its finished picture, and
+/// the start-up picture is set from what the screen shows then.
+pub fn start_picture(ui: &AppWindow, display: &Display, splash: Option<&Splash>) -> StartPicture {
+    let started = Instant::now();
+    let still_at = splash.and_then(Splash::finish);
+    let waited = started.elapsed();
+    let parts = layers(LAYERS);
+    if let [mark, dot, name] = &parts[..] {
+        ui.set_start_mark(image(mark));
+        ui.set_start_dot(image(dot));
+        ui.set_start_name(image(name));
+        ui.set_start_mark_x(mark.x as f32);
+        ui.set_start_mark_y(mark.y as f32);
+        ui.set_start_dot_x(dot.x as f32);
+        ui.set_start_dot_y(dot.y as f32);
+        ui.set_start_name_x(name.x as f32);
+        ui.set_start_name_y(name.y as f32);
+    } else {
+        eprintln!("nspanel-app: start-up picture layers missing ({} found)", parts.len());
+    }
+    let read_from = Instant::now();
+    let screen = match display.picture_on_screen() {
+        Ok(screen) => screen,
+        Err(e) => {
+            eprintln!("nspanel-app: the picture on the screen cannot be read: {e}");
+            None
+        }
+    };
+    let lit = screen.as_ref().and_then(|(w, h, rgb)| display::lit_part(*w, *h, rgb).map(|part| (*w, *h, rgb, part)));
+    match lit {
+        Some((w, h, rgb, (x, y, pw, ph, rgba))) => {
+            let differ = differing(rgb, &composed(&parts, w, h));
+            eprintln!(
+                "nspanel-app: start-up picture read from the screen in {} ms: {}",
+                read_from.elapsed().as_millis(),
+                if differ == 0 { "the finished logo, to the pixel".to_string() } else { format!("{differ} pixels differ from the finished logo") }
+            );
+            if differ != 0 {
+                // another picture (an older splash): shown as it is, then it fades
+                let pic = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, pw, ph);
+                ui.set_start_picture(slint::Image::from_rgba8(pic));
+                ui.set_start_picture_x(x as f32);
+                ui.set_start_picture_y(y as f32);
+                ui.set_start_style(1);
+            }
+        }
+        None => eprintln!("nspanel-app: no picture on the screen: the start-up picture is the finished logo"),
+    }
+    StartPicture { still_at, waited }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_layers_give_the_finished_logo() {
+        let l = layers(LAYERS);
+        assert_eq!(l.len(), 3, "mark, last dot, name");
+        for layer in &l {
+            assert_eq!(layer.rgba.len(), (layer.w * layer.h * 4) as usize);
+            assert!(layer.x + layer.w <= 480 && layer.y + layer.h <= 480);
+            // premultiplied: no colour above its alpha
+            assert!(layer.rgba.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        }
+        let rgb = composed(&l, 480, 480);
+        assert_eq!(differing(&rgb, &rgb), 0);
+        // the last dot is where the opening starts (ui/loading.slint StartHandover: 272, 219)
+        assert_eq!((l[1].x + l[1].w / 2, l[1].y + l[1].h / 2), (272, 219));
+        assert!(display::lit_part(480, 480, &rgb).is_some());
+    }
+
+    #[test]
+    fn a_broken_layer_file_gives_no_layers() {
+        assert!(layers(&[]).is_empty());
+        assert!(layers(&[3, 0, 1, 0]).is_empty());
+    }
+}

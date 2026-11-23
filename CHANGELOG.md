@@ -21,6 +21,9 @@
 - The app caps the CPU's top clock while nothing needs it (pages 816 MHz, dashboard and screensaver 1008 MHz, dark screen 600 MHz) and lifts it at once for a touch, voice, sound, music, a ring or a loading dashboard; a guard raises a cap the load outgrows. Development: `/tmp/nspanel-cpu-free` turns it off.
 - A microphone buffer that runs over is logged.
 
+### Panel app
+- No black screen between the start logo and the start page.
+
 ### Build
 - `tools/panelos_package.py` builds an update package, makes the signing keys (passphrase-protected), signs a package after checking every part, and checks one.
 - `tools/build_image.sh`: `RELEASE=1` builds the release image without the development aids (no SSH key or server, the app without its `dev-aids` feature and without private details in its log, a kernel without `/dev/mem`, debugfs and magic SysRq); `PACKAGE=1` also builds the update package; `PARTS_ONLY=1` builds only a package's parts, without a panel's stock resource partition.
