@@ -9,18 +9,25 @@
 4. The line draws itself (render_splash.Reveal: straight segments, the join
    appears with the inner roof).
 5. The small logotype with the slogan fades in under the logo.
-Then, until Wi-Fi is up and the panel app takes over, the small logotype dims
-and a soft light band runs across it (the UI may wait for the network, the
-panel is no use without it; the glow shows that it is working). Timings are
-1.5x the first version, at 60 fps, so the motion stays smooth.
+Timings are 1.5x the first version, at 60 fps, so the motion stays smooth.
+6. The PanelOS logo takes over (the start-up part): the logotype and the
+   white line fade, the red disc shrinks into the first dot of the PanelOS
+   mark (LAUDEN red to Signal), the mark writes itself with the timing of
+   MorseWrite (app/ui/loading.slint; the last dot with the brand film's small
+   overshoot), the name rises in under it (the stacked logo, mark unit 16 px).
+Then, until the panel app has started (it may wait for the network, the
+panel is no use without it), the name dims and a soft light band runs across
+it; the player fades back to the finished picture before the app's first
+frame. The app starts from that picture (app/assets/start.rgba, the same
+pixels in layers) and opens it onto its pages.
 
 Writes for the panel:
   splash.bin      delta frames for nspanel-splash (format: see write_bin)
-  intro.rgba      the last frame's logo + text block for the app's hand-over
+  start.rgba      the finished PanelOS picture in layers for the app (format: see write_layers)
   bootlogo.bmp    the first picture for the stock U-Boot (logo.bmp in the resource)
   preview.gif     the sequence (with --preview)
 
-Usage: python storyboard.py <assets dir> <out dir> [--preview]
+Usage: python storyboard.py <assets dir> <branding dir> <out dir> [--preview]
 """
 
 import math
@@ -37,9 +44,9 @@ import svgraster as sr
 SIZE = rs.SIZE
 FPS = 60                      # the panel refreshes at ~61 Hz
 SLOW = 1.5                    # 1.5x the first timing
-DIM = 0.6                     # waiting: logotype brightness outside the light band
+DIM = 0.6                     # waiting: the name's brightness outside the light band
 BAND = 14.0                   # light band width (Gaussian sigma, px)
-FADE_S = 0.4                  # done picture <-> dimmed logotype
+FADE_S = 0.4                  # finished picture <-> dimmed name
 SWEEP_S = 1.2                 # one pass of the light band
 PAUSE_S = 0.4                 # dimmed pause between passes
 LOOP_STEP = 2                 # light band frames every 2 ticks (30 fps)
@@ -50,6 +57,24 @@ SMALL_H = 22                  # step 5: small logotype letter height (half of 44
 TEXT_GAP = 16                 # logo bottom -> small logotype top
 SLOGAN = 0.8                  # slogan brightness (letters are white)
 RED, WHITE = rs.RED, rs.WHITE
+# Step 6 (times from the LAUDEN done picture, s): the stacked PanelOS logo at a 16 px mark unit, centred.
+U = 16                        # mark unit (MorseWrite on the loading and connecting screens)
+MX, MY = 200, 179             # the mark's top left (80 x 48)
+DOT1 = (MX + 8, MY + 8)       # the first dot's centre (the shrunk LAUDEN disc)
+DOT2 = (MX + 72, MY + 40)     # the last dot's centre
+WORD_X = 131.5625             # the name: left edge, baseline, 40 px per wordmark unit (cap 40 px)
+WORD_BASE = MY + 241.607 / 2
+WORD_K = 40.0
+WORD_RISE = U * 0.25          # the name rises in by a quarter unit
+SIGNAL = np.array((0xFF, 0x4A, 0x1C), np.float32)
+PAPER = np.array((0xF5, 0xF3, 0xEE), np.float32)
+T_HOLD = 0.8                  # the LAUDEN done picture holds
+T_TXT = (0.8, 1.1)            # LAUDEN's name, slogan and white line fade (smoothstep)
+T_SHRINK = (0.9, 1.5)         # the disc shrinks to the first dot (ease-in-out cubic), red to Signal
+T_BASE = 1.34                 # MorseWrite's round starts (its first dot is the shrunk disc)
+T_WORD = (2.65, 0.45)         # the name rises in (start, length; ease-out cubic)
+T_DONE = 3.1                  # the finished PanelOS picture
+REST_S = 0.3                  # it holds this long before the waiting light starts
 
 
 def ease(t):
@@ -167,39 +192,177 @@ def build(assets):
         img = paint(img, s_slogan, WHITE * SLOGAN, a)
         img = paint(img, s_house, RED, a)
         add(img)
-    done = len(frames) - 1
-    # Block for the app's hand-over picture (logo + text).
-    block = (int(tsx) - 2, LOGO_CY - rs.DISC // 2 - 2,
-             int(math.ceil(total_w * ss_)) + 5, rs.DISC + TEXT_GAP + int(math.ceil(2604.5 * ss_)) + 5)
+    done_layers = dict(disc=disc, white=white, letters=s_letters, slogan=s_slogan, house=s_house)
+    return frames, done_layers
 
-    # Waiting for Wi-Fi: the small logotype dims (not the slogan), a light band
-    # runs across it, a dimmed pause, again. Loop entry and exit fade from and
-    # to the done picture, which is also the app's first picture.
-    def q(img):
-        return np.clip(img + 0.5, 0, 255).astype(np.uint8)
 
-    def word(bright):                    # bright: per column, 0..1
-        bb = bright[None, :, None]
-        img = paint(logo_img, s_slogan, WHITE * SLOGAN)
-        a = s_letters[..., None]
-        img = img * (1 - a) + WHITE[None, None, :] * bb * a
-        a = s_house[..., None]
-        return img * (1 - a) + RED[None, None, :] * bb * a
+def ease_out(x):
+    return 1 - (1 - min(max(x, 0.0), 1.0)) ** 3
 
-    d_img = frames[-1][0]
-    u_img = q(word(np.full(SIZE, DIM, np.float32)))
+
+def ease_in_out(x):
+    x = min(max(x, 0.0), 1.0)
+    return 4 * x ** 3 if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
+
+
+def smooth(x):
+    return ease(min(max(x, 0.0), 1.0))
+
+
+def logo_at(logo_svg, cx, cy, k):
+    """The LAUDEN logo's disc and white line (coverage), drawn k times its size around (cx, cy),
+    the way render_splash.logo_layers draws them (8x supersampled polygons, box filtered)."""
+    from PIL import ImageDraw
+    subs = rs.parse_path(logo_svg)
+    ss = rs.SS
+    big = SIZE * ss
+    d = rs.DISC * k * ss
+    scale = d / rs.VIEW
+    ox, oy = cx * ss - d / 2, cy * ss - d / 2
+
+    def poly(sub):
+        return [(ox + x * scale, oy + y * scale) for x, y in sub]
+
+    disc = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(disc).polygon(poly(subs[0]), fill=255)
+    white = Image.new("L", (big, big), 0)
+    dw = ImageDraw.Draw(white)
+    dw.polygon(poly(subs[1]), fill=255)
+    dw.polygon(poly(subs[2]), fill=0)
+
+    def to(im):
+        return np.asarray(im.resize((SIZE, SIZE), Image.BOX), np.float32) / 255.0
+    return to(disc), to(white)
+
+
+def pill(x, y, w, h, ss=16):
+    """Coverage (full canvas) of a rectangle with fully rounded ends (radius h / 2), supersampled."""
+    r = h / 2
+    x0, y0 = int(math.floor(x)), int(math.floor(y))
+    x1, y1 = int(math.ceil(x + w)), int(math.ceil(y + h))
+    sx = x0 + (np.arange((x1 - x0) * ss) + 0.5) / ss
+    sy = y0 + (np.arange((y1 - y0) * ss) + 0.5) / ss
+    px, py = np.meshgrid(sx, sy)
+    cx = np.clip(px, x + r, x + w - r)
+    inside = (px - cx) ** 2 + (py - (y + r)) ** 2 <= r * r
+    cov = inside.reshape(y1 - y0, ss, x1 - x0, ss).mean(axis=(1, 3)).astype(np.float32)
+    full = np.zeros((SIZE, SIZE), np.float32)
+    full[y0:y1, x0:x1] = cov
+    return full
+
+
+class Logo:
+    """Step 6: the PanelOS logo taking over from the LAUDEN done picture, as a picture at time t
+    (seconds from the done picture), plus the coverage of its parts once it is finished."""
+
+    def __init__(self, assets, branding, done_layers):
+        self.logo_svg = (assets / "logo.svg").read_text(encoding="utf-8")
+        self.word = sr._subpaths((branding / "wordmark-path.txt").read_text(encoding="utf-8").strip())
+        self.L = done_layers
+        self.cache = {}
+
+    def disc_at(self, s):
+        cx = SIZE / 2 + (DOT1[0] - SIZE / 2) * s
+        cy = LOGO_CY + (DOT1[1] - LOGO_CY) * s
+        k = (rs.DISC + (U - rs.DISC) * s) / rs.DISC
+        key = ("disc", round(s, 9))
+        if key not in self.cache:
+            self.cache[key] = logo_at(self.logo_svg, cx, cy, k)
+        return self.cache[key]
+
+    def name_at(self, dy):
+        key = ("name", round(dy, 9))
+        if key not in self.cache:
+            self.cache[key] = place(self.word, WORD_K, WORD_X, WORD_BASE + dy, "evenodd")
+        return self.cache[key]
+
+    def parts(self, t):
+        """[(coverage, colour, alpha, part)] in drawing order; part names the finished picture's layers."""
+        out = []
+        f_txt = 1 - smooth((t - T_TXT[0]) / (T_TXT[1] - T_TXT[0]))
+        s = ease_in_out((t - T_SHRINK[0]) / (T_SHRINK[1] - T_SHRINK[0]))
+        disc, white = self.disc_at(s)
+        color = np.array([round(a + (b - a) * s) for a, b in zip((255, 0, 0), (0xFF, 0x4A, 0x1C))], np.float32)
+        out.append((disc, color, 1.0, "mark"))
+        if f_txt > 0:
+            out.append((disc * white, WHITE, f_txt, None))
+            out.append((self.L["letters"], WHITE, f_txt, None))
+            out.append((self.L["slogan"], WHITE * SLOGAN, f_txt, None))
+            out.append((self.L["house"], RED, f_txt, None))
+        ms = (t - T_BASE) * 1000
+
+        def grow(start, length):
+            return ease_out((ms - start) / length)
+        if ms >= 200:
+            out.append((pill(MX + 2 * U, MY, max(U, 3 * U * grow(200, 300)), U), PAPER, 1.0, "mark"))
+        if ms >= 600:
+            out.append((pill(MX, MY + 2 * U, max(U, 3 * U * grow(600, 300)), U), PAPER, 1.0, "mark"))
+        if ms >= 1000:
+            p = (ms - 1000) / 160
+            sc = ease_out(p) * (1 + 0.12 * math.sin(min(p, 1.0) * math.pi))
+            if sc > 0:
+                r = U / 2 * sc
+                out.append((pill(DOT2[0] - r, DOT2[1] - r, 2 * r, 2 * r), SIGNAL, 1.0, "dot"))
+        wa = ease_out((t - T_WORD[0]) / T_WORD[1])
+        if wa > 0:
+            out.append((self.name_at(WORD_RISE * (1 - wa)), PAPER, wa, "name"))
+        return out
+
+    def picture(self, t, name_bright=None):
+        img = np.zeros((SIZE, SIZE, 3), np.float32)
+        for cov, color, alpha, part in self.parts(t):
+            if part == "name" and name_bright is not None:
+                a = cov[..., None]
+                img = img * (1 - a) + color[None, None, :] * name_bright[None, :, None] * a
+            else:
+                img = paint(img, cov, color, alpha)
+        return img
+
+    def layers(self):
+        """The finished picture's layers: mark (without its last dot), last dot, name: each the
+        coverage of its parts (they do not overlap)."""
+        cov = {"mark": np.zeros((SIZE, SIZE), np.float32), "dot": None, "name": None}
+        for c, _, _, part in self.parts(T_DONE):
+            if part == "mark":
+                cov["mark"] = np.maximum(cov["mark"], c)
+            elif part:
+                cov[part] = c
+        return cov
+
+
+def q(img):
+    return np.clip(img + 0.5, 0, 255).astype(np.uint8)
+
+
+def logo_part(logo):
+    """D (LAUDEN done) -> P (PanelOS finished): one picture per tick, equal ones merged into holds."""
+    out = [(None, int(T_HOLD * FPS) - 1)]          # D holds (its own record already held one tick)
+    n = int(round((T_DONE - T_HOLD) * FPS))
+    for f in range(1, n + 1):
+        img = q(logo.picture(T_HOLD + f / FPS))
+        if out[-1][0] is not None and np.array_equal(out[-1][0], img):
+            out[-1] = (img, out[-1][1] + 1)
+        else:
+            out.append((img, 1))
+    return out
+
+
+def waiting(logo, p_img):
+    """While the app starts: the name dims, a light band runs across it, a dimmed pause, again.
+    The loop starts and ends on the dimmed picture; the player fades back to P itself."""
     xs = np.arange(SIZE, dtype=np.float32) + 0.5
-    x_from, x_to = tsx - 3 * BAND, tsx + total_w * ss_ + 3 * BAND
+    u_img = q(logo.picture(T_DONE, np.full(SIZE, DIM, np.float32)))
     k = int(FADE_S * FPS)
-    fade_in = [(q(d_img * (1 - ease(f / k)) + u_img * ease(f / k)), 1) for f in range(1, k)] + [(u_img, 1)]
-    fade_out = [(q(u_img * (1 - ease(f / k)) + d_img * ease(f / k)), 1) for f in range(1, k)] + [(d_img, 1)]
+    fade_in = [(q(p_img * (1 - ease(f / k)) + u_img * ease(f / k)), 1) for f in range(1, k)] + [(u_img, 1)]
+    x0, x1, _, _ = sr.bounds(logo.word)
+    x_from, x_to = WORD_X + x0 * WORD_K - 3 * BAND, WORD_X + x1 * WORD_K + 3 * BAND
     loop = []
     steps = int(SWEEP_S * FPS / LOOP_STEP)
     for f in range(1, steps + 1):
         xc = x_from + (x_to - x_from) * f / steps
-        loop.append((q(word(DIM + (1 - DIM) * np.exp(-((xs - xc) / BAND) ** 2))), LOOP_STEP))
+        loop.append((q(logo.picture(T_DONE, DIM + (1 - DIM) * np.exp(-((xs - xc) / BAND) ** 2))), LOOP_STEP))
     loop.append((u_img, int(PAUSE_S * FPS)))        # ends on the dimmed picture: loops without a seam
-    return frames, done, block, (fade_in, loop, fade_out)
+    return fade_in, loop
 
 
 def delta(prev, img):
@@ -221,70 +384,92 @@ def delta(prev, img):
     return b"".join(body)
 
 
-def write_bin(frames, done, waiting, path):
-    """splash.bin v3: "NSPA", u16 version=3, u16 fps, u16 sequence records,
-    u16 done record, u16 fade-in records, u16 loop records, u16 fade-out
-    records; then the records in that order, each u16 hold (ticks of 1/fps),
-    u32 bytes, spans against the previous picture:
-      sequence  black -> ... -> D (done picture)
-      fade-in   D -> ... -> U (dimmed logotype)
-      loop      U -> light band frames -> U (so it repeats without a seam)
-      fade-out  U -> ... -> D
+def write_bin(frames, part, fade_in, loop, path):
+    """splash.bin v4: "NSPA", u16 version=4, u16 fps, u16 sequence records,
+    u16 part records, u16 fade-in records, u16 loop records, u16 fade-back
+    ticks, u16 rest ticks; then the records in that order, each u16 hold
+    (ticks of 1/fps), u32 bytes, spans against the previous picture:
+      sequence  black -> ... -> D (LAUDEN done picture)
+      part      D -> ... -> P (PanelOS finished picture, the app's first frame)
+      fade-in   P -> ... -> W (the name dimmed)
+      loop      W -> light band frames -> W (so it repeats without a seam)
+    P holds for the rest ticks before the waiting starts; the player fades
+    back to P over the fade-back ticks from wherever the waiting is.
     """
-    fade_in, loop, fade_out = waiting
-    out = [b"NSPA", struct.pack("<HHHHHHH", 3, FPS, len(frames), done, len(fade_in), len(loop), len(fade_out))]
+    out = [b"NSPA", struct.pack("<HHHHHHHH", 4, FPS, len(frames), len(part), len(fade_in), len(loop),
+                                int(FADE_S * FPS), int(REST_S * FPS))]
     prev = np.zeros((SIZE, SIZE, 3), np.uint8)
-    for part in (frames, fade_in, loop, fade_out):
-        for img, hold in part:
+    for records in (frames, part, fade_in, loop):
+        for img, hold in records:
+            img = prev if img is None else img
             data = delta(prev, img)
             out.append(struct.pack("<HI", hold, len(data)) + data)
             prev = img
-    assert np.array_equal(fade_in[-1][0], loop[-1][0]) and np.array_equal(fade_out[-1][0], frames[-1][0])
+    assert np.array_equal(fade_in[-1][0], loop[-1][0])
+    Path(path).write_bytes(b"".join(out))
+
+
+def write_layers(p_img, cov, path):
+    """start.rgba: u16 layer count, then per layer u16 x, y, w, h and w x h
+    premultiplied RGBA (the finished picture's pixels, alpha = coverage): the
+    mark without its last dot, the last dot, the name. On black they give the
+    finished picture exactly."""
+    out = [struct.pack("<H", 3)]
+    shown = np.zeros_like(p_img)
+    for name in ("mark", "dot", "name"):
+        c = cov[name]
+        ys, xs = np.nonzero(c > 0)
+        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        rgb = p_img[y0:y1, x0:x1].copy()
+        rgb[c[y0:y1, x0:x1] <= 0] = 0
+        alpha = np.clip(np.floor(c[y0:y1, x0:x1] * 255 + 0.5), 0, 255).astype(np.uint8)
+        alpha = np.maximum(alpha, rgb.max(axis=2))       # premultiplied: no channel above alpha
+        out.append(struct.pack("<HHHH", x0, y0, x1 - x0, y1 - y0) + np.dstack([rgb, alpha]).tobytes())
+        shown[y0:y1, x0:x1] = np.maximum(shown[y0:y1, x0:x1], rgb)
+    assert np.array_equal(shown, p_img), "the layers do not give the finished picture"
     Path(path).write_bytes(b"".join(out))
 
 
 def main():
-    assets, out = Path(sys.argv[1]), Path(sys.argv[2])
+    assets, branding, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
-    frames, done, (bx, by, bw, bh), waiting = build(assets)
-    write_bin(frames, done, waiting, out / "splash.bin")
+    frames, done_layers = build(assets)
+    logo = Logo(assets, branding, done_layers)
+    # the start-up part begins on the LAUDEN done picture to the pixel
+    assert np.array_equal(q(logo.picture(T_HOLD)), frames[-1][0]), "step 6 does not start on the done picture"
+    part = logo_part(logo)
+    p_img = part[-1][0]
+    assert np.array_equal(p_img, q(logo.picture(T_DONE)))
+    fade_in, loop = waiting(logo, p_img.astype(np.float32))
+    write_bin(frames, part, fade_in, loop, out / "splash.bin")
+    write_layers(p_img, logo.layers(), out / "start.rgba")
     # Bootloader logo: the first picture, 480x480 8-bit palette BMP like the stock logo.bmp.
-    logo = Image.fromarray(frames[0][0]).quantize(256, dither=Image.Dither.NONE)
-    pal = logo.getpalette()[:768]
-    logo.putpalette(pal + [0] * (768 - len(pal)))     # always 256 entries, as in the stock file
-    logo.save(out / "bootlogo.bmp")
-    last = frames[-1][0]
-    crop = last[by:by + bh, bx:bx + bw]
-    rgba = np.dstack([crop, np.full(crop.shape[:2], 255, np.uint8)])
-    (out / "intro.rgba").write_bytes(struct.pack("<HHHH", bx, by, bw, bh) + rgba.tobytes())
+    logo_bmp = Image.fromarray(frames[0][0]).quantize(256, dither=Image.Dither.NONE)
+    pal = logo_bmp.getpalette()[:768]
+    logo_bmp.putpalette(pal + [0] * (768 - len(pal)))     # always 256 entries, as in the stock file
+    logo_bmp.save(out / "bootlogo.bmp")
     if "--preview" in sys.argv:
         imgs, durs = [], []
-        for img, hold in frames:
+        prev = None
+        for img, hold in frames + part + fade_in + loop + loop:
+            img = prev if img is None else img
             imgs.append(Image.fromarray(img))
             durs.append(int(1000 * hold / FPS))
-        imgs.append(imgs[-1])
-        durs.append(1000)
-        fade_in, loop, fade_out = waiting
-        for img, hold in fade_in + loop + loop + fade_out:
-            imgs.append(Image.fromarray(img))
-            durs.append(int(1000 * hold / FPS))
-        imgs.append(imgs[-1])
+            prev = img
+        imgs.append(Image.fromarray(p_img))
         durs.append(1500)
         # GIF delays are in 10 ms steps: merge 60 fps frames in pairs for the preview
         imgs, durs = imgs[::2], [a + b for a, b in zip(durs[::2], durs[1::2] + [0])]
         imgs[0].save(out / "preview.gif", save_all=True, append_images=imgs[1:], duration=durs, loop=0)
-        n = len(frames)
-        keys = [0, n * 3 // 10, n * 45 // 100, n // 2, n * 6 // 10, n * 75 // 100, n - 1, n + 40, n + 55]
-        imgs = [Image.fromarray(img) for img, _ in frames + fade_in + loop]
+        keys = [T_HOLD, 1.0, 1.2, 1.4, 1.6, 2.0, 2.4, 2.8, T_DONE]
         strip = Image.new("RGB", (SIZE * len(keys) + 6 * (len(keys) - 1), SIZE), (60, 60, 60))
-        for i, k in enumerate(keys):
-            strip.paste(imgs[min(k, len(imgs) - 1)], (i * (SIZE + 6), 0))
+        for i, t in enumerate(keys):
+            strip.paste(Image.fromarray(q(logo.picture(t))), (i * (SIZE + 6), 0))
         strip.save(out / "keyframes.png")
     size = (out / "splash.bin").stat().st_size
-    fade_in, loop, _ = waiting
-    print(f"{len(frames)} frames ({sum(h for _, h in frames) / FPS:.2f} s), done at {done}, "
-          f"loop {len(loop)} records ({sum(h for _, h in loop) / FPS:.2f} s), "
-          f"splash.bin {size} bytes, block {bw}x{bh} at {bx},{by}")
+    print(f"{len(frames)} frames ({sum(h for _, h in frames) / FPS:.2f} s), "
+          f"part {len(part)} records ({sum(h for _, h in part) / FPS:.2f} s), "
+          f"loop {len(loop)} records ({sum(h for _, h in loop) / FPS:.2f} s), splash.bin {size} bytes")
 
 
 if __name__ == "__main__":

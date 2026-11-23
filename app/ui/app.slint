@@ -37,7 +37,7 @@ import { StatusScreen, StatusPage, TopStrip } from "status.slint";
 import { VoicePage } from "voice.slint";
 import { QuickTile, QuickGroup, QuickDetails, QuickPage } from "quick.slint";
 import { SetRow, SetBar, SetSeg, SetSection, SettingsLayer } from "settings.slint";
-import { WebLoading, PullToRefresh } from "loading.slint";
+import { WebLoading, PullToRefresh, StartHandover } from "loading.slint";
 import { AlarmNow } from "clocks.slint";
 
 export { WxIcons }
@@ -657,10 +657,21 @@ export component AppWindow inherits Window {
     in property <image> win-out;
     in property <WinRect> win-out-rect;
     in property <bool> win-out-show: true;   // the panel's volume at 0 (a crossed speaker on the top bar)
-    // Hand-over from the boot splash
-    in property <image> intro-logo;
-    in property <length> intro-x;
-    in property <length> intro-y;
+    // Hand-over from the boot splash: the start-up picture (StartHandover) covers the pages until
+    // they are drawn once; intro false opens it onto them, intro-visible false removes it
+    in property <int> start-style: 0;
+    in property <image> start-mark;
+    in property <length> start-mark-x;
+    in property <length> start-mark-y;
+    in property <image> start-dot;
+    in property <length> start-dot-x;
+    in property <length> start-dot-y;
+    in property <image> start-name;
+    in property <length> start-name-x;
+    in property <length> start-name-y;
+    in property <image> start-picture;
+    in property <length> start-picture-x;
+    in property <length> start-picture-y;
     in-out property <bool> intro: true;
     in-out property <bool> intro-visible: true;
     // Start-up: the page drawn once under the opaque start-up picture, so its
@@ -1984,15 +1995,24 @@ export component AppWindow inherits Window {
     }
 
     // Hand-over from the boot splash
-    if root.intro-visible: Rectangle {
-        background: #000000;
-        opacity: root.intro ? 1 : 0;
-        animate opacity { duration: 500ms; easing: ease-in-out; }
-        Image {
-            x: root.intro-x;
-            y: root.intro-y;
-            source: root.intro-logo;
-        }
+    if root.intro-visible: StartHandover {
+        covering: root.intro;
+        style: root.start-style;
+        // a waiting screen under it: its mark's place (ConnectingScreen, OfflineScreen, WebLoading)
+        glide-to: root.connecting || root.offline-cause > 0 ? 156px
+            : root.web-shown && root.web-overlay && root.web-loading ? 216px : -1px;
+        mark: root.start-mark;
+        mark-x: root.start-mark-x;
+        mark-y: root.start-mark-y;
+        dot: root.start-dot;
+        dot-x: root.start-dot-x;
+        dot-y: root.start-dot-y;
+        name: root.start-name;
+        name-x: root.start-name-x;
+        name-y: root.start-name-y;
+        picture: root.start-picture;
+        picture-x: root.start-picture-x;
+        picture-y: root.start-picture-y;
     }
     // the theme crossfade's picture of the screen before the switch, over everything
     if root.shot-k > 0.001: Image { x: 0; y: 0; width: root.width; height: root.height; source: root.theme-shot; opacity: root.shot-k; }
