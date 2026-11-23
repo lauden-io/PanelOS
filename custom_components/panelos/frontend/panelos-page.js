@@ -102,6 +102,15 @@ const TIMER_FUNCTIONS = [["timer", "Timers"], ["alarm", "Alarms"], ["stopwatch",
 const SW_LOOKS = [[0, "Plain"], [1, "Chronograph"], [2, "Timing tower"], [3, "LCD watch"], [4, "Nixie"]];
 const ALARM_LOOKS = [[0, "Plain"], [1, "Twin-bell"], [2, "Sunrise"], [3, "Clock radio"], [4, "24-hour dial"]];
 const VOICE_LOOKS = ["Plain", "Terminal", "Comic", "Oscilloscope"];
+// Automatic updates (updates.py): off (by hand), or downloaded by itself and then the restart asked for, at a time picked
+// for each update, or within a time window.
+const AUTO_UPDATES = [["off", "Off"], ["ask", "Ask to restart"], ["time", "At a time I pick"], ["window", "In a time window"]];
+// What an update on its way is doing (its step in updates.py and in the panel's report)
+const UPDATE_STEPS = {
+  fetching: "Downloading to Home Assistant", requested: "Sent to the panel", downloading: "Downloading", verifying: "Checking",
+  writing: "Writing", restarting: "Restarting", testing: "Starting the new version", repairing: "Repairing its files",
+};
+const UPDATE_CANCELLABLE = ["downloading", "verifying", "ready_to_restart"];
 // Option ids of the selects Home Assistant makes for a voice satellite, by the names Home Assistant shows for them
 const VOICE_OPTION_NAMES = { preferred: "Preferred", default: "Default", relaxed: "Relaxed", aggressive: "Aggressive", no_wake_word: "No wake word" };
 
@@ -751,6 +760,12 @@ button { cursor: pointer; }
 .lead .mdi { --mdc-icon-size: 21px; }
 .lead.on { background: var(--signal-soft); color: var(--signal); }
 .below { padding: 0 0 14px; margin-top: -4px; }
+/* an update's progress: the slider's track, lit as far as it got (moving while the percent is not known) */
+.ubar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; margin: -2px 0 14px; position: relative; }
+.ubar > i { display: block; height: 100%; border-radius: 3px; background: var(--signal); transition: width .4s; }
+.ubar.ind > i { width: 30%; position: absolute; animation: ubar 1.4s ease-in-out infinite; }
+@keyframes ubar { from { left: -30%; } to { left: 100%; } }
+.notes { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
 
 /* controls */
 .seg { position: relative; display: inline-flex; flex-wrap: wrap; background: var(--raised); border-radius: 20px; padding: 3px; gap: 2px; max-width: 100%; }
@@ -4797,6 +4812,7 @@ class PanelOSPage extends HTMLElement {
             { sub: p.panel_user || null, info: "Only this user and administrators can connect as this panel. After Forget, the next user that is not an administrator to connect as this panel is kept." }),
         this._row("What it can do", null, { stack: true, sub: p.caps_reported ? "As the panel reports it" : "Not reported yet: treated as an NSPanel Pro" }),
         h("div", { class: "below muted" }, this._caps(p).map((c) => CAP_NAMES[c] || c).join(" · "))),
+      this._updateCard(p),
       this._card("Wi-Fi", {},
         this._row("Signal", h("span", { style: { display: "inline-flex", gap: "10px", alignItems: "center" } }, bars, h("span", { class: "muted num" }, typeof rssi === "number" ? `${rssi} dBm` : "–"))),
         this._row("Roaming", this._toggle(st.wifi_roaming !== false, (v) => this._options(p, { wifi_roaming: v }, { optimistic: (x) => { x.wifi_roaming = v; } }), { label: "Roaming" }),
@@ -4846,6 +4862,173 @@ class PanelOSPage extends HTMLElement {
     } catch (err) {
       this._toast(err.message || String(err), null, true);
     }
+  }
+
+  // -- software updates (updates.py) ----------------------------------------------------------
+
+  // A time Home Assistant noted (ISO), in Home Assistant's time zone: { time: "HH:MM", day: "24 Nov" or null for today }.
+  _whenParts(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || Number.isNaN(d.getTime())) return null;
+    const tz = this._hass?.config?.time_zone || undefined;
+    const fmt = (x, o) => {
+      try { return new Intl.DateTimeFormat("en-GB", { ...o, timeZone: tz }).format(x); } catch (_e) { return new Intl.DateTimeFormat("en-GB", o).format(x); }
+    };
+    const day = { day: "numeric", month: "short", year: "numeric" };
+    const time = fmt(d, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return { time, day: fmt(d, day) === fmt(new Date(), day) ? null : fmt(d, { day: "numeric", month: "short" }) };
+  }
+
+  // the same as one text: the time today, else the day and the time
+  _when(iso) {
+    const w = this._whenParts(iso);
+    return w ? (w.day ? `${w.day}, ${w.time}` : w.time) : "";
+  }
+
+  _mb(bytes) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  }
+
+  _updateCard(p) {
+    const u = p.update;
+    if (!u) return null;
+    const g = this._data.updates || {};
+    const rep = u.report || {};
+    const st = this._settings(p);
+    const au = st.auto_update || { mode: "off", from: "02:00", to: "05:00" };
+    const setAuto = (changes) => this._options(p, { auto_update: changes }, { optimistic: (x) => { x.auto_update = { ...(x.auto_update || au), ...changes }; } });
+    const working = this._ui.updBusy === p.entry_id;
+    const off = !p.connected || working;
+    const ready = rep.state === "ready_to_restart" && rep.target;
+    const other = rep.slots ? rep.slots[rep.slot === "boot" ? "recovery" : "boot"] : null;
+    const { offer, blocked } = u;
+    const notesBtn = (c) => (c && (c.notes || c.url)
+      ? this._btn("Release notes", () => this._openSheet({ kind: "notes", panel: p.entry_id, version: c.version }), { cls: "small", icon: "text-box-outline" }) : null);
+    const checked = g.checking ? "Checking…" : g.error || (g.checked ? `Checked ${this._when(g.checked)}` : null);
+    const available = h("span", { style: { display: "inline-flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
+      offer?.source === "local" ? h("span", { class: "tag" }, "Your build") : null,
+      offer?.prerelease ? h("span", { class: "tag" }, "Pre-release") : null,
+      h("span", { class: offer ? "num wrap" : "muted wrap" }, offer ? offer.version : "Up to date"),
+      notesBtn(offer));
+    let status = null;
+    let bar = null;
+    if (u.busy) {
+      const pct = typeof u.progress === "number" ? u.progress : null;
+      status = this._row(`${UPDATE_STEPS[u.step] || "Updating"}${u.target ? ` PanelOS ${u.target}` : ""}`, pct != null ? h("span", { class: "muted num" }, `${pct} %`) : null);
+      bar = h("div", { class: `ubar${pct == null ? " ind" : ""}`, role: "progressbar", "aria-label": "Update progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct != null ? String(pct) : null },
+        h("i", { style: { width: pct != null ? `${pct}%` : null } }));
+    } else if (ready) {
+      status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: "It installs when the panel restarts" });
+    }
+    const picked = this._whenParts(u.restart_at && u.restart_at.version === rep.target ? u.restart_at.at : null);
+    const restartAt = ready && au.mode === "time"
+      ? this._row("Restart at", this._text(picked ? picked.time : "", (v) => this._update(p, "restart_at", { time: v || null }), { type: "time", cls: "time", label: "Restart at" }),
+        { sub: picked ? (picked.day ? `On ${picked.day}` : "Today") : null })
+      : null;
+    const res = u.result;
+    const resWhen = res ? [res.version ? `PanelOS ${res.version}` : null, this._when(res.at)].filter(Boolean).join(", ") : "";
+    const result = res
+      ? (res.ok
+        ? this._row("Last update", h("span", { class: "muted wrap" }, "Installed"), { sub: resWhen })
+        : this._row("Last update failed", null, { sub: res.error ? `${resWhen}: ${res.error}` : resWhen }))
+      : null;
+    const acts = [];
+    if (u.supported && ready) acts.push(this._btn("Restart now", () => this._update(p, "restart"), { cls: "primary", icon: "restart", disabled: off }));
+    else if (u.supported && offer && !u.busy) acts.push(this._btn(`Install ${offer.version}`, () => this._update(p, "install", { version: offer.version }), { cls: "primary", icon: "download", disabled: off }));
+    if (u.supported && UPDATE_CANCELLABLE.includes(rep.state)) acts.push(this._btn("Cancel", () => this._update(p, "cancel"), { icon: "close", disabled: off }));
+    if (rep.rollback_available && other && !u.busy) acts.push(this._armed(`rollback:${p.entry_id}`, `Roll back to ${other}`, "Tap again to roll back", () => this._update(p, "rollback"), { icon: "history", disabled: off }));
+    const own = (g.packages || []).filter((x) => x.source === "local");
+    const up = this._ui.pkgUp;
+    const file = h("input", { type: "file", hidden: true, accept: ".tar,application/x-tar",
+      onchange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; this._uploadPackage(f); } });
+    return this._card("Software", {
+      info: "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update, checks its signature and writes it beside the running system; it then restarts into it, and goes back to the previous version by itself if the new one does not start properly.",
+      acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
+    },
+    this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
+    u.supported || offer ? this._row("Available", available, { sub: checked }) : null,
+    blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
+    !u.supported && !blocked ? this._row("Updates", null, { sub: "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the command-line tools first; after that it updates from here." }) : null,
+    status,
+    bar,
+    restartAt,
+    u.error && !u.busy ? this._row("Automatic update not started", null, { sub: u.error }) : null,
+    result,
+    acts.length ? h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", padding: "10px 0 14px" } }, acts) : null,
+    u.supported ? this._row("Automatic updates", this._dropdown(AUTO_UPDATES, au.mode, (v) => setAuto({ mode: v }), { label: "Automatic updates" }),
+      { info: "Off: an update installs only when you start it. The others download a new version by themselves and install it; the panel restarts into it after you agree (Ask to restart), at the time you pick for that update, or within the time window, always at a quiet moment: nobody touching it for two minutes, no ring, no voice, nothing playing. An update you start yourself restarts the same way; with Off, at the next quiet moment." }) : null,
+    u.supported && au.mode === "window" ? this._row("Time window", this._times(au.from, au.to, (f, t) => setAuto({ from: f, to: t }))) : null,
+    this._more(`upd:${p.entry_id}`,
+      this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
+        { sub: "Every panel", info: "Also offers the test versions published on GitHub as pre-releases." }),
+      this._row("Your own package", h("span", null, file, this._btn("Upload a package", () => file.click(), { cls: "small", icon: "upload", disabled: Boolean(up) })),
+        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar). Home Assistant checks it, keeps it in its cache folder, which backups leave out, and offers it to the panels. A file put into the folder panelos/updates in Home Assistant's configuration folder is taken in the same way. A panel installs only packages signed with a key it trusts: an image you built goes onto a panel with the command-line tools first." }),
+      up ? this._row(up.name, h("span", { class: "muted" }, icon("loading", "spin")), { sub: "Uploading…" }) : null,
+      own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") })),
+      (g.refused || []).map((x) => this._row(x.name, this._btn("Forget", () => this._update(null, "forget", { name: x.name }), { cls: "small ghost" }),
+        { cls: "atop", sub: `Not taken: ${x.reason}` }))));
+  }
+
+  // A command of the update card: on one panel (p), or for every panel (p = null).
+  async _update(p, action, extra = {}) {
+    this._ui.updBusy = p ? p.entry_id : "all";
+    this._render();
+    try {
+      await this._hass.callWS({ type: "panelos/page/update", action, ...(p ? { entry_id: p.entry_id } : {}), ...extra });
+      const done = p ? {
+        install: `${this._pname(p)} is getting PanelOS ${extra.version}`, restart: `Restarting ${this._pname(p)}…`,
+        rollback: `${this._pname(p)} goes back to the previous version`, cancel: "Update cancelled",
+      }[action] : null;
+      if (done) this._toast(done);
+      return true;
+    } catch (err) {
+      this._toast(err.message || String(err), null, true);
+      return false;
+    } finally {
+      this._ui.updBusy = null;
+      this._render();
+    }
+  }
+
+  // A package built by its user: POST /api/panelos/update/upload; the answer says its version or why it was refused.
+  async _uploadPackage(file) {
+    if (!file) return;
+    const g = this._data.updates || {};
+    if (!/\.tar$/i.test(file.name)) { this._toast("A PanelOS package is a .tar file.", null, true); return; }
+    if (g.upload_max && file.size > g.upload_max) { this._toast(`Packages up to ${this._mb(g.upload_max)} only.`, null, true); return; }
+    const form = new FormData();
+    form.append("file", file);
+    this._ui.pkgUp = { name: file.name };
+    this._render();
+    try {
+      const res = await this._authFetch("/api/panelos/update/upload", { method: "POST", body: form });
+      let body = null;
+      try { body = await res.json(); } catch (_err) { body = null; }
+      if (!res.ok || !body?.ok) throw new Error(body?.reason || body?.message || `Not uploaded (HTTP ${res.status}).`);
+      this._toast(`PanelOS ${body.version} is ready to install`);
+    } catch (err) {
+      this._toast(err.message || String(err), null, true);
+    }
+    this._ui.pkgUp = null;
+    this._render();
+  }
+
+  // A version's release notes (GitHub's, as plain text: headings, paragraphs and lists).
+  _sheet_notes(sh, p) {
+    const u = p?.update || {};
+    const c = [u.offer, u.blocked].find((x) => x && x.version === sh.version);
+    const blocks = [];
+    let para = [];
+    const flush = () => { if (para.length) blocks.push(h("p", { class: "notes" }, para.join("\n"))); para = []; };
+    for (const raw of String(c?.notes || "").replace(/\r/g, "").split("\n")) {
+      const line = raw.replace(/\*\*(.+?)\*\*/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+      const head = line.match(/^#{1,6}\s+(.*)$/);
+      if (head) { flush(); blocks.push(h("h3", null, head[1])); } else if (!line.trim()) flush(); else para.push(line);
+    }
+    flush();
+    return this._sheetFrame(`PanelOS ${sh.version}`, blocks.length ? h("div", { class: "sec" }, blocks) : h("p", { class: "muted notes" }, "No release notes."),
+      [c?.url ? this._btn("On GitHub", () => window.open(c.url, "_blank", "noopener"), { icon: "open-in-new" }) : null, h("span", { class: "grow" }),
+        this._btn("Done", () => this._closeSheet(), { cls: "primary" })]);
   }
 
   // -- all panels ---------------------------------------------------------------------------
