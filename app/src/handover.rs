@@ -1,12 +1,13 @@
 //! Start-up hand-over from the boot splash (nspanel-splash).
 //!
 //! 1. The app asks for the display (SIGUSR1) once it has something current to
-//!    show. The splash gives up DRM master and creates DONE ("<ms until its
-//!    finished picture> <fade-back ms>"); its buffer stays on the screen and it
+//!    show. The splash gives up DRM master and creates DONE ("<ms until it may
+//!    end its waiting> <fade-back ms>"); its buffer stays on the screen and it
 //!    plays on while the app opens the display, starts the GPU and builds the
 //!    UI (opening the display changes nothing on the screen).
 //! 2. Right before its first frame the app sends SIGUSR2: the splash ends on
-//!    its finished picture and creates STILL. The app reads the screen, and
+//!    its finished picture (after its waiting light ran at least once) and
+//!    creates STILL. The app reads the screen, and
 //!    when it shows that picture (assets/start.rgba holds the same pixels in
 //!    layers, from tools/splash/storyboard.py) the first frame is it to the
 //!    pixel; `StartHandover` (ui/loading.slint) then opens it onto the pages.
