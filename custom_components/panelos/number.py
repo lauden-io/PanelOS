@@ -1,4 +1,4 @@
-"""Number of a panel: manual backlight brightness."""
+"""Numbers of a panel: manual backlight brightness, the boot sound's volume."""
 
 from __future__ import annotations
 
@@ -17,6 +17,18 @@ DESCRIPTIONS = {
         icon="mdi:brightness-6",
         entity_category=EntityCategory.CONFIG,
         native_min_value=1,
+        native_max_value=100,
+        native_step=1,
+        native_unit_of_measurement=PERCENTAGE,
+        mode=NumberMode.SLIDER,
+    ),
+    # The boot sound's own level (no other volume of the panel changes it).
+    "boot_volume": NumberEntityDescription(
+        key="boot_volume",
+        translation_key="boot_volume",
+        icon="mdi:volume-medium",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=0,
         native_max_value=100,
         native_step=1,
         native_unit_of_measurement=PERCENTAGE,

@@ -1,4 +1,5 @@
-"""Switches of a panel: screen on/off, automatic brightness, wake on approach, child lock, rain on the glass, lightning."""
+"""Switches of a panel: screen on/off, automatic brightness, wake on approach, child lock, rain on the glass, lightning,
+boot sound."""
 
 from __future__ import annotations
 
@@ -41,6 +42,13 @@ DESCRIPTIONS = {
         key="lightning",
         translation_key="lightning",
         icon="mdi:weather-lightning",
+        entity_category=EntityCategory.CONFIG,
+    ),
+    # The tone when the panel starts (its level: the boot_volume number).
+    "boot_sound": SwitchEntityDescription(
+        key="boot_sound",
+        translation_key="boot_sound",
+        icon="mdi:volume-high",
         entity_category=EntityCategory.CONFIG,
     ),
 }

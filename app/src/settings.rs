@@ -58,6 +58,10 @@ pub struct Settings {
     pub child_lock: bool,
     /// The time format of every clock time the panel shows: true 24-hour, false 12-hour.
     pub time_24h: bool,
+    /// The tone at start-up (the boot splash reads it: nspanel-splash.c).
+    pub boot_sound: bool,
+    /// The tone's own level, percent (codec digital volume, as `volume`); no other volume changes it.
+    pub boot_volume: u8,
 }
 
 /// What the web view shows in dashboard mode.
@@ -204,6 +208,8 @@ impl Default for Settings {
             touch_offset: (0.0, 0.0),
             child_lock: false,
             time_24h: true,
+            boot_sound: true,
+            boot_volume: 30,
         }
     }
 }
@@ -276,5 +282,16 @@ mod tests {
         assert_eq!((s.theme.as_str(), s.volume), ("dark", 40));
         assert_eq!(s.assistant.weather_entity, "weather.example");
         assert!(!serde_json::to_string(&s).unwrap().contains("tile_entities"));
+    }
+
+    #[test]
+    fn the_boot_splash_finds_its_settings() {
+        // nspanel-splash.c reads these two keys of the saved file's top level: true / false and a whole number
+        let s = Settings { volume: 35, boot_sound: false, boot_volume: 45, ..Settings::default() };
+        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!((v["boot_sound"].clone(), v["boot_volume"].clone()), (serde_json::json!(false), serde_json::json!(45)));
+        // a file of an earlier version: on, at 30 % (the splash's BOOT_VOLUME), whatever the speaker volume
+        let old = serde_json::from_str::<Settings>(r#"{"volume": 40}"#).unwrap();
+        assert_eq!((old.boot_sound, old.boot_volume), (true, 30));
     }
 }

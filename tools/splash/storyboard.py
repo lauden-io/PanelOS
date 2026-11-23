@@ -15,14 +15,17 @@ Timings are 1.5x the first version, at 60 fps, so the motion stays smooth.
    mark (LAUDEN red to Signal), the mark writes itself with the timing of
    MorseWrite (app/ui/loading.slint; the last dot with the brand film's small
    overshoot), the name rises in under it (the stacked logo, mark unit 16 px).
-Then, until the panel app has started (it may wait for the network, the
-panel is no use without it), the name dims and a soft light band runs across
-it; the player fades back to the finished picture before the app's first
-frame. The app starts from that picture (app/assets/start.rgba, the same
-pixels in layers) and opens it onto its pages.
+   The start-up tone (branding/kit/sound/panelos-start-up.wav, P in Morse)
+   sounds with the mark: each element's onset with the picture in which that
+   part of the mark appears (the player starts the sound on the same clock).
+Then the name dims and a soft light band runs across it, at least once and
+on until the panel app has started (it may wait for the network, the panel
+is no use without it); the player fades back to the finished picture before
+the app's first frame. The app starts from that picture (app/assets/start.rgba,
+the same pixels in layers) and opens it onto its pages.
 
 Writes for the panel:
-  splash.bin      delta frames for nspanel-splash (format: see write_bin)
+  splash.bin      delta frames and the tone for nspanel-splash (format: see write_bin)
   start.rgba      the finished PanelOS picture in layers for the app (format: see write_layers)
   bootlogo.bmp    the first picture for the stock U-Boot (logo.bmp in the resource)
   preview.gif     the sequence (with --preview)
@@ -42,7 +45,7 @@ import render_splash as rs
 import svgraster as sr
 
 SIZE = rs.SIZE
-FPS = 60                      # the panel refreshes at ~61 Hz
+FPS = 60                      # the panel refreshes at 60.1 Hz (REFRESH_HZ)
 SLOW = 1.5                    # 1.5x the first timing
 DIM = 0.6                     # waiting: the name's brightness outside the light band
 BAND = 14.0                   # light band width (Gaussian sigma, px)
@@ -75,6 +78,11 @@ T_BASE = 1.34                 # MorseWrite's round starts (its first dot is the 
 T_WORD = (2.65, 0.45)         # the name rises in (start, length; ease-out cubic)
 T_DONE = 3.1                  # the finished PanelOS picture
 REST_S = 0.3                  # it holds this long before the waiting light starts
+TONE = "kit/sound/panelos-start-up.wav"  # in the branding folder (build_brand.py tone_wav)
+SOUND_RATE = 48000
+# The panel's display mode (16 MHz pixel clock, 517 x 515 pixels in all): 60.1 pictures a second. The player draws
+# straight into the scanned-out buffer, so a drawn part shows on average half a refresh later.
+REFRESH_HZ = 16e6 / (517 * 515)
 
 
 def ease(t):
@@ -365,6 +373,56 @@ def waiting(logo, p_img):
     return fade_in, loop
 
 
+def tone(branding):
+    """The start-up tone as the brand kit has it: (mono samples from its first sound to its last, the silent
+    frames before them, the onset of each Morse element in frames from the file's start). Both channels of
+    the file are the same."""
+    import wave
+    with wave.open(str(branding / TONE), "rb") as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (2, 2, SOUND_RATE), "not 48 kHz 16-bit stereo"
+        a = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)
+    assert np.array_equal(a[:, 0], a[:, 1]), "the tone's channels differ"
+    m = a[:, 0]
+    nz = np.nonzero(m)[0]
+    # the elements: runs of sound more than 10 ms apart (a sine has single zero samples)
+    breaks = np.nonzero(np.diff(nz) > SOUND_RATE // 100)[0]
+    onsets = [int(nz[0])] + [int(nz[b + 1]) for b in breaks]
+    return m[nz[0]:nz[-1] + 1].copy(), int(nz[0]), onsets
+
+
+def appearances(frames, part):
+    """When the mark's later parts first show (ticks from the start of the play): the first dash, the second
+    dash, the last dot. Each at the first picture of the start-up part in which the middle of that part of the
+    mark lights again after it was black (the LAUDEN disc covers all three spots first)."""
+    spots = [(MY + U // 2, MX + 2 * U + U // 2), (MY + 2 * U + U // 2, MX + U // 2), (DOT2[1], DOT2[0])]
+    found, black = [None] * 3, [False] * 3
+    tick, prev = sum(h for _, h in frames), frames[-1][0]
+    for img, hold in part:
+        img = prev if img is None else img
+        for i, (y, x) in enumerate(spots):
+            lit = img[y, x].any()
+            if not lit:
+                black[i] = True
+            elif black[i] and found[i] is None:
+                found[i] = tick
+        tick += hold
+        prev = img
+    assert None not in found, "a part of the mark never appears"
+    return found
+
+
+def sound_start(frames, part, onsets):
+    """Seconds from the start of the play at which the tone file's first frame is due at the speaker, so that
+    each element sounds as its part of the mark shows (the first dot is the shrunk disc: its onset is
+    MorseWrite's round start, 200 ms before the first dash, as in the file)."""
+    shown = appearances(frames, part)
+    heard = [o - onsets[1] for o in onsets[1:]]
+    # the mark writes itself with the tone's timing: dash, dash, dot 0.4 s and 0.8 s after the first dash
+    assert [round((t - shown[0]) / FPS * SOUND_RATE) for t in shown] == heard, (shown, heard)
+    assert len(onsets) == 4 and onsets[1] - onsets[0] == round(0.2 * SOUND_RATE), onsets
+    return shown[0] / FPS + 0.5 / REFRESH_HZ - onsets[1] / SOUND_RATE
+
+
 def delta(prev, img):
     """Spans of changed pixels: u16 y, u16 x, u16 n, n x RGB."""
     changed = np.any(img != prev, axis=2)
@@ -384,20 +442,28 @@ def delta(prev, img):
     return b"".join(body)
 
 
-def write_bin(frames, part, fade_in, loop, path):
-    """splash.bin v4: "NSPA", u16 version=4, u16 fps, u16 sequence records,
+def write_bin(frames, part, fade_in, loop, sound, path):
+    """splash.bin v5: "NSPA", u16 version=5, u16 fps, u16 sequence records,
     u16 part records, u16 fade-in records, u16 loop records, u16 fade-back
-    ticks, u16 rest ticks; then the records in that order, each u16 hold
-    (ticks of 1/fps), u32 bytes, spans against the previous picture:
+    ticks, u16 rest ticks, u32 sound start (microseconds from the start of the
+    play at which the tone file's first frame is due at the speaker), u32
+    silent frames at the tone's start (not stored), u32 tone frames; then the
+    records in that order, each u16 hold (ticks of 1/fps), u32 bytes, spans
+    against the previous picture:
       sequence  black -> ... -> D (LAUDEN done picture)
       part      D -> ... -> P (PanelOS finished picture, the app's first frame)
       fade-in   P -> ... -> W (the name dimmed)
-      loop      W -> light band frames -> W (so it repeats without a seam)
-    P holds for the rest ticks before the waiting starts; the player fades
-    back to P over the fade-back ticks from wherever the waiting is.
+      loop      W -> light band frames -> W (its last record is the pause, so
+                it repeats without a seam)
+    then the tone frames, 48 kHz mono s16. P holds for the rest ticks before
+    the waiting starts; the light band runs across the name at least once;
+    the player fades back to P over the fade-back ticks from wherever the
+    waiting is.
     """
-    out = [b"NSPA", struct.pack("<HHHHHHHH", 4, FPS, len(frames), len(part), len(fade_in), len(loop),
-                                int(FADE_S * FPS), int(REST_S * FPS))]
+    samples, lead, start = sound
+    out = [b"NSPA", struct.pack("<HHHHHHHH", 5, FPS, len(frames), len(part), len(fade_in), len(loop),
+                                int(FADE_S * FPS), int(REST_S * FPS)),
+           struct.pack("<III", round(start * 1e6), lead, len(samples))]
     prev = np.zeros((SIZE, SIZE, 3), np.uint8)
     for records in (frames, part, fade_in, loop):
         for img, hold in records:
@@ -406,6 +472,7 @@ def write_bin(frames, part, fade_in, loop, path):
             out.append(struct.pack("<HI", hold, len(data)) + data)
             prev = img
     assert np.array_equal(fade_in[-1][0], loop[-1][0])
+    out.append(samples.astype("<i2").tobytes())
     Path(path).write_bytes(b"".join(out))
 
 
@@ -441,7 +508,9 @@ def main():
     p_img = part[-1][0]
     assert np.array_equal(p_img, q(logo.picture(T_DONE)))
     fade_in, loop = waiting(logo, p_img.astype(np.float32))
-    write_bin(frames, part, fade_in, loop, out / "splash.bin")
+    samples, lead, onsets = tone(branding)
+    start = sound_start(frames, part, onsets)
+    write_bin(frames, part, fade_in, loop, (samples, lead, start), out / "splash.bin")
     write_layers(p_img, logo.layers(), out / "start.rgba")
     # Bootloader logo: the first picture, 480x480 8-bit palette BMP like the stock logo.bmp.
     logo_bmp = Image.fromarray(frames[0][0]).quantize(256, dither=Image.Dither.NONE)
@@ -469,7 +538,8 @@ def main():
     size = (out / "splash.bin").stat().st_size
     print(f"{len(frames)} frames ({sum(h for _, h in frames) / FPS:.2f} s), "
           f"part {len(part)} records ({sum(h for _, h in part) / FPS:.2f} s), "
-          f"loop {len(loop)} records ({sum(h for _, h in loop) / FPS:.2f} s), splash.bin {size} bytes")
+          f"loop {len(loop)} records ({sum(h for _, h in loop) / FPS:.2f} s), "
+          f"tone {len(samples) / SOUND_RATE:.2f} s from {start:.4f} s + {lead / SOUND_RATE:.4f} s, splash.bin {size} bytes")
 
 
 if __name__ == "__main__":

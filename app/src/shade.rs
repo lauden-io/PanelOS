@@ -76,6 +76,8 @@ pub fn fill(ui: &AppWindow) {
         ui.set_set_saver_options(crate::pages::new_model("set_saver_options", savers));
         ui.set_set_saver_index(s.settings.screensaver_index());
         ui.set_set_saver_style(if s.settings.screensaver_style == "black" { 1 } else { 0 });
+        ui.set_set_boot_sound(s.settings.boot_sound);
+        ui.set_set_boot_volume(s.settings.boot_volume as f32 / 100.0);
         // the about page
         let host = s.config.as_ref().map(|c| c.ha_host_port()).unwrap_or_default();
         let ip = crate::pairing::local_ip_towards(if host.is_empty() { "8.8.8.8:53" } else { &host }).map(|ip| ip.to_string());
@@ -239,7 +241,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
             }
             ui.set_set_view(view);
         }
-        // the display page: theme (0 light, 1 dark, 2 auto), time format (0 24-hour, 1 12-hour), screensaver
+        // the display page: theme (0 light, 1 dark, 2 auto), time format (0 24-hour, 1 12-hour), screensaver, boot sound and its volume
         "set.theme.mode" => {
             crate::on_setting(ui, "theme", match value { "0" => "light", "1" => "dark", _ => "auto" });
             with_state(|s| crate::update_theme(ui, s));
@@ -255,6 +257,15 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
         }
         "set.saver.style" => {
             crate::on_setting(ui, "screensaver_style", if value == "1" { "black" } else { "clock" });
+            fill(ui);
+        }
+        "set.bootsound" => {
+            let on = with_state(|s| s.settings.boot_sound);
+            crate::on_setting(ui, "boot_sound", if on { "false" } else { "true" });
+            fill(ui);
+        }
+        "set.bootvolume" => {
+            crate::on_setting(ui, "boot_volume", &format!("{}", (v.clamp(0.0, 1.0) * 100.0).round() as u8));
             fill(ui);
         }
         // the voice page: the first or the second wake word (the second's 0 = none)

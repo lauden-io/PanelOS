@@ -3706,7 +3706,7 @@ fn report_device(s: &mut UiState) {
     let before = (
         (d.theme.clone(), d.brightness, d.auto_brightness, d.screensaver_seconds, d.screensaver_style.clone()),
         (d.proximity_wake, d.screen_on, d.dashboard.clone(), d.presence, d.display_mode.clone(), d.volume),
-        (d.mic_muted, d.alarms.clone(), d.child_lock, d.rain_on_glass, d.lightning, d.time_24h, d.wake_words.clone()),
+        (d.mic_muted, d.alarms.clone(), d.child_lock, d.rain_on_glass, d.lightning, d.time_24h, d.wake_words.clone(), (d.boot_sound, d.boot_volume)),
     );
     d.theme = s.settings.theme.clone();
     d.time_24h = s.settings.time_24h;
@@ -3718,6 +3718,8 @@ fn report_device(s: &mut UiState) {
     d.child_lock = s.settings.child_lock;
     d.rain_on_glass = s.settings.rain_on_glass;
     d.lightning = s.settings.lightning;
+    d.boot_sound = s.settings.boot_sound;
+    d.boot_volume = s.settings.boot_volume;
     d.screen_on = !s.screensaver;
     d.dashboard = s.shared.dashboard.lock().unwrap().clone();
     d.presence = s.proximity.near();
@@ -3733,7 +3735,7 @@ fn report_device(s: &mut UiState) {
     let after = (
         (d.theme.clone(), d.brightness, d.auto_brightness, d.screensaver_seconds, d.screensaver_style.clone()),
         (d.proximity_wake, d.screen_on, d.dashboard.clone(), d.presence, d.display_mode.clone(), d.volume),
-        (d.mic_muted, d.alarms.clone(), d.child_lock, d.rain_on_glass, d.lightning, d.time_24h, d.wake_words.clone()),
+        (d.mic_muted, d.alarms.clone(), d.child_lock, d.rain_on_glass, d.lightning, d.time_24h, d.wake_words.clone(), (d.boot_sound, d.boot_volume)),
     );
     if lux_changed {
         d.lux = s.lux.map(|l| l.round());
@@ -4286,6 +4288,15 @@ fn on_setting(ui: &AppWindow, key: &str, value: &str) {
             }
             // "24" or "12"
             "time_format" => s.settings.time_24h = value != "12",
+            "boot_sound" => {
+                s.settings.boot_sound = value == "true";
+                ui.set_set_boot_sound(s.settings.boot_sound);
+            }
+            // the boot sound's own level, percent
+            "boot_volume" => {
+                s.settings.boot_volume = value.parse::<u8>().unwrap_or(30).min(100);
+                ui.set_set_boot_volume(s.settings.boot_volume as f32 / 100.0);
+            }
             "display_mode" => {
                 if matches!(value, "dashboard" | "assistant") {
                     s.settings.display_mode = value.to_string();

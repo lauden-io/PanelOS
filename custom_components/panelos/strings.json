@@ -211,6 +211,9 @@
     "number": {
       "brightness": {
         "name": "Brightness"
+      },
+      "boot_volume": {
+        "name": "Boot sound volume"
       }
     },
     "select": {
@@ -268,6 +271,9 @@
       },
       "lightning": {
         "name": "Lightning"
+      },
+      "boot_sound": {
+        "name": "Boot sound"
       }
     },
     "notify": {

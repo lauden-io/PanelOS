@@ -35,7 +35,7 @@
 
 ## Home Assistant entities (see docs/home_assistant.md)
 
-On the panel's device (PanelOS integration): screen, dashboard, theme, screensaver after, screensaver style, display mode, time format, brightness, automatic brightness, wake on approach, child lock, rain on the glass, lightning, illuminance, presence, SoC temperature, Wi-Fi signal, IP address, app version, restart, reboot, notifications (notify). On the voice device (ESPHome): the Assist satellite, media player, volume, microphone switch, wake word sensors, panel user.
+On the panel's device (PanelOS integration): screen, dashboard, theme, screensaver after, screensaver style, display mode, time format, brightness, automatic brightness, wake on approach, child lock, rain on the glass, lightning, boot sound, boot sound volume, illuminance, presence, SoC temperature, Wi-Fi signal, IP address, app version, restart, reboot, notifications (notify). On the voice device (ESPHome): the Assist satellite, media player, volume, microphone switch, wake word sensors, panel user.
 
 Later: last touch, current page, stop audio, auto brightness limits, wake sensitivity.
 

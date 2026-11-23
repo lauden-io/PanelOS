@@ -168,6 +168,7 @@ These are in the development build; they make testing and debugging possible wit
 | `/tmp/nspanel-gpu-off` | the image's software-rendered app instead of the GPU app (`S90nspanel-app`) | root only |
 | `/tmp/nspanel-proximity-test` | proximity test view (`docs/bringup.md`) | root only |
 | `/tmp/nspanel-touch-test` | touch test view (`docs/bringup.md`) | root only |
+| `/tmp/nspanel-cpu-free` | the CPU clock is not capped (`app/src/cpuclock.rs`), for measurements | root only |
 | `NSPANEL_API_DEBUG` | API message log | root only |
 | `NSPANEL_AEC_DUMP` | the microphones and the echo canceller's output written to a file | root only; the speech it records stays in the file; nothing is recorded while the microphone is muted |
 | `NSPANEL_FRAME_STATS`, `NSPANEL_NO_WEB`, `NSPANEL_NO_VOICE`, `PANELOS_GLASS` | frame times in the log; no web view; no microphones, wake words or player; the rain-on-glass GPU pass off | root only |
