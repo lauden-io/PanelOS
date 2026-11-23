@@ -37,6 +37,7 @@
 
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
+- A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
 
 ### Panel app
 - No black screen between the start logo and the start page.

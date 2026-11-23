@@ -201,6 +201,9 @@ const ACCENTS = ["#FF4A1C", "#F5F3EE", "#FFB020", "#3CCB7F", "#2E9BFF", "#B06CFF
 // Timers: the panel's own colour for the 1st … 6th timer, and the colours to choose from.
 const TIMER_TINTS = ["#ff5a36", "#ffb21e", "#3d9bff", "#2fd27a", "#c86bfa", "#ff4fa0"];
 const TIMER_PALETTE = ["#ff5a36", "#FF4A1C", "#ffb21e", "#ffd319", "#2fd27a", "#01ffc3", "#00e5ff", "#3d9bff", "#8a5cff", "#c86bfa", "#ff4fa0", "#F5F3EE"];
+// Calendars: the panel's own colour by the calendar's place among a page's calendars, for the ones without a colour
+// in Home Assistant (app/src/cal.rs TINTS).
+const CAL_TINTS = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
 
 // Status screen kinds (the panel has its own texts and pictures for each).
 const STATUS_CATS = [
@@ -912,6 +915,10 @@ input[type=range]:disabled { opacity: .4; cursor: default; }
 .sw.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--signal); }
 .sw.wood { border-radius: 10px; width: 52px; height: 34px; }
 .sw.panel { background: conic-gradient(#FF4A1C, #FFB020, #3CCB7F, #2E9BFF, #B06CFF, #FF4A1C); }
+/* a row's colour in an option list (a calendar's): a rim that shows on white and black ones in both themes */
+.sw.dot { width: 12px; height: 12px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent); }
+.sw.dot.none { box-shadow: none; }
+@media (pointer: coarse) { .sw.dot { width: 14px; height: 14px; } }
 .sw-lab { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); border: 0; background: none; padding: 0; max-width: 72px; text-align: center; }
 .sw-lab.on { color: var(--text); font-weight: 600; }
 
@@ -2424,7 +2431,7 @@ class PanelOSPage extends HTMLElement {
   // "All" / "None" from 5 options, "Done" on touch. Over 12 options a search field. Keys: ↓ / Enter / Space open,
   // ↑ / ↓ move, Enter picks, Esc closes, a letter jumps to the next match.
   //   single: options [[value, label, disabled?]], value, onchange(value)
-  //   multi:  items [{ on, label, onclick }] (each row toggles itself)
+  //   multi:  items [{ on, label, onclick, swatch? }] (each row toggles itself; swatch: see _mi)
   _dd({ label = "Choose", key = null, full = false, disabled = false, multi = false }, rows, current, onpick) {
     const id = key || `dd:${label}:${rows.length}`;
     const open = this._ui.dd === id && !disabled;
@@ -2467,6 +2474,7 @@ class PanelOSPage extends HTMLElement {
       h("div", { class: "ddl" }, shown.map((r) => h("button", { class: `ddr${(multi ? r.on : r.value === current) ? " on" : ""}`, type: "button", role: "option", disabled: Boolean(r.disabled),
         "aria-selected": (multi ? r.on : r.value === current) ? "true" : "false", onclick: () => pick(r) },
         multi ? this._ckBox(r.on, String(r.label)) : (r.value === current ? icon("check") : h("span", { class: "sp" })),
+        r.swatch !== undefined ? h("span", { class: `sw dot${r.swatch ? "" : " none"}`, style: { background: r.swatch || null }, "aria-hidden": "true" }) : null,
         h("span", { class: "t" }, r.label)))),
       multi ? h("div", { class: "dddone" }, this._btn("Done", close, { cls: "primary" })) : null) : null;
     return h("div", { class: `ddw${full ? " full" : ""}`, "data-dd": id }, field, menu);
@@ -2507,8 +2515,10 @@ class PanelOSPage extends HTMLElement {
     return h("div", { class: "below" }, this._dd({ label, key, full, multi: true }, items.filter(Boolean), null, null));
   }
 
-  _mi(on, label, onclick) {
-    return { on: Boolean(on), label, onclick };
+  // swatch (optional): a colour shown beside the row's name; null keeps its place empty (the names stay in line with
+  // the rows that have one); without it the row has none
+  _mi(on, label, onclick, swatch) {
+    return { on: Boolean(on), label, onclick, swatch };
   }
 
   // -- jelly motion (spec 28.15) -------------------------------------------------------
@@ -4226,6 +4236,7 @@ class PanelOSPage extends HTMLElement {
     const wall = Array.isArray(o.wall_calendars) ? o.wall_calendars : ents;
     const hidden = Array.isArray(o.hidden_calendars) ? o.hidden_calendars.filter((x) => ents.includes(x)) : [];
     return [this._card("Calendars", { info: "The calendars the page shows." },
+      // each calendar in the colour the panel gives it (Home Assistant's, else the panel's own by its place)
       all.length ? this._multi({ label: "Calendars", key: `cals:${p.entry_id}:${i}` }, all.map((e) => this._mi(ents.includes(e.id), e.name, () => {
         const next = ents.includes(e.id) ? ents.filter((x) => x !== e.id) : [...ents, e.id];
         if (next.length > 8) { this._toast("At most 8 calendars"); return; }
@@ -4233,14 +4244,14 @@ class PanelOSPage extends HTMLElement {
         if (Array.isArray(opts.wall_calendars)) opts.wall_calendars = opts.wall_calendars.filter((x) => next.includes(x));
         if (Array.isArray(opts.hidden_calendars)) opts.hidden_calendars = opts.hidden_calendars.filter((x) => next.includes(x));
         this._setPage(p, i, { entities: next, options: opts });
-      }))) : h("div", { class: "empty" }, "No calendars in Home Assistant."),
+      }, this._calTint(p, e.id, ents.indexOf(e.id))))) : h("div", { class: "empty" }, "No calendars in Home Assistant."),
       // shown on the panel: also chosen with the panel's chip; at least one stays on
       ents.length > 1 ? this._row("Shown on the panel", null, { stack: true }) : null,
-      ents.length > 1 ? this._multi({ label: "Shown on the panel", key: `shown:${p.entry_id}:${i}` }, ents.map((id) => this._mi(!hidden.includes(id), this._ename(id), () => {
+      ents.length > 1 ? this._multi({ label: "Shown on the panel", key: `shown:${p.entry_id}:${i}` }, ents.map((id, k) => this._mi(!hidden.includes(id), this._ename(id), () => {
         const next = hidden.includes(id) ? hidden.filter((x) => x !== id) : [...hidden, id];
         if (next.length >= ents.length) { this._toast("At least one calendar stays on the panel"); return; }
         this._setPageOption(p, i, "hidden_calendars", next.length ? next : undefined);
-      }))) : null,
+      }, this._calTint(p, id, k)))) : null,
       (page.variant || 0) === 3 && ents.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here. The wall calendar writes in its own five pens, not in the calendars' colours: light colours would be unreadable on its paper." }) : null,
       (page.variant || 0) === 3 && ents.length ? this._multi({ label: "Written on the wall calendar", key: `wall:${p.entry_id}:${i}` }, ents.map((id) => this._mi(wall.includes(id), this._ename(id), () => {
         const next = wall.includes(id) ? wall.filter((x) => x !== id) : [...wall, id];
@@ -5377,12 +5388,17 @@ class PanelOSPage extends HTMLElement {
     };
   }
 
+  // A calendar's colour on the panel (app/src/cal.rs colour_of): the one set in Home Assistant, else the panel's own by
+  // its place `i` among the page's calendars; null for a calendar without either (not on the page).
+  _calTint(p, id, i) {
+    const set = this._settings(p).calendar_colours || {};
+    return set[id] || (i >= 0 ? CAL_TINTS[i % CAL_TINTS.length] : null);
+  }
+
   // The next (or current) event of the calendars, from their own states (as app/src/cal.rs next_event), in the
   // calendar's colour set in Home Assistant, else the panel's own.
   _nextEvent(p, calendars) {
-    const own = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
-    const set = this._settings(p).calendar_colours || {};
-    const tints = calendars.map((id, i) => set[id] || own[i % own.length]);
+    const tints = calendars.map((id, i) => this._calTint(p, id, i));
     const now = Date.now();
     let best = null;
     calendars.forEach((id, i) => {
