@@ -9,6 +9,12 @@
 #   the app checks its health (Wi-Fi, Home Assistant, its screen, its bundles)
 #   and then makes it the default. If that has not happened within 180 s, the
 #   panel restarts into the previous version, which reports the failure.
+# - With the stock Android kept the boot command says recovery again as soon
+#   as the new version is written (it is the only PanelOS left, so every
+#   start, a power cut too, brings it up): the guard then waits for the app
+#   to remove the note after its health check, and when that has not
+#   happened within 180 s it clears the boot command before the restart, so
+#   the stock Android comes up, as after a one-shot test boot.
 # - Started from the boot partition (after a roll back, or after a failed
 #   update) the boot partition is the default: nothing to guard.
 # - A test boot by hand ("nspanel-bootmode android", then "reboot-to
@@ -47,13 +53,31 @@ running_slot() {
 
 case "$1" in
 start)
-	nspanel-bootmode status 2>/dev/null | grep -q "open system" && exit 0
+	open=""
+	nspanel-bootmode status 2>/dev/null | grep -q "open system" && open=1
+	[ -n "$open" ] && [ ! -f "$NOTE" ] && exit 0
 	slot=$(running_slot)
 	version=$(cat /etc/panelos-version 2>/dev/null)
 	if [ -f "$NOTE" ]; then
 		tried=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$NOTE")
 		if [ "$slot" != recovery ] || [ -z "$version" ] || [ "$tried" != "$version" ]; then
 			# a note this system did not start as: the app reports the failed update
+			exit 0
+		fi
+		if [ -n "$open" ]; then
+			log "start of $version (update, the default already): restarting into the boot partition unless its health check passes within $GUARD s"
+			(
+				i=0
+				while [ $i -lt $GUARD ]; do
+					[ -f "$NOTE" ] || { log "$version passed its health check"; exit 0; }
+					sleep 1
+					i=$((i + 1))
+				done
+				log "$version did not pass its health check within $GUARD s, restarting into the boot partition"
+				nspanel-bootmode android >/dev/null 2>&1
+				sync
+				reboot
+			) &
 			exit 0
 		fi
 		log "test boot of $version (update): restarting into the previous version unless it becomes the default within $GUARD s"

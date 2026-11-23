@@ -1,0 +1,70 @@
+#!/bin/sh
+# An update that waits for its restart (app/src/update.rs): the new version is written to the recovery partition and
+# checked, the note "trying V" on the settings partition says "ready", and the boot command is clear, so a start brings
+# up the boot partition, the version that runs now. A start the update did not ask for (a power cut, a crash, a plain
+# reboot) goes straight on into the new version here, before the boot splash: the note says "unasked" from then on
+# and the panel restarts with the update's own one-shot test start, so the new version's health check and the fall
+# back to this version stay as they are, and the start-up picture plays once. The note changes before the restart:
+# once per update. (The app does the same for a start that got past this script.)
+#
+# With the stock Android kept, the boot command says recovery again once the new version is written (it is the only
+# PanelOS left): such a start brings it up directly, and nothing is done here. A normal start (the boot command says
+# recovery) costs one read of the misc partition.
+
+MNT=/mnt/persist
+NOTE=$MNT/nspanel/update/trying.json
+
+log() { echo "<5>nspanel-update: $*" > /dev/kmsg; }
+
+# The partition with this name (shell builtins only: this runs on every start).
+find_part() {
+	for d in /sys/class/block/mmcblk0p*; do
+		while read -r line; do
+			if [ "$line" = "PARTNAME=$1" ]; then
+				echo "/dev/${d##*/}"
+				return 0
+			fi
+		done < "$d/uevent"
+	done
+	return 1
+}
+
+# Whether the image header in a partition carries this panelos.id (the header's command line: 512 bytes at offset 64,
+# then 1024 at 608).
+holds_id() {
+	dd if="$1" bs=32 skip=2 count=51 2>/dev/null | tr '\000' ' ' | tr ' ' '\n' | grep -qx "panelos.id=$2"
+}
+
+case "$1" in
+start) ;;
+*) exit 0 ;;
+esac
+
+misc=$(find_part misc) || exit 0
+# the open system is the default: no update waits for its restart (writing one clears the boot command)
+[ "$(dd if="$misc" bs=512 skip=32 count=1 2>/dev/null | head -c 32 | tr -d '\000')" = "boot-recovery" ] && exit 0
+running=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^panelos\.id=//p' | head -1)
+[ -n "$running" ] || exit 0
+boot=$(find_part boot) && recovery=$(find_part recovery) && cache=$(find_part cache) || exit 0
+# this system runs from the boot partition: the version that wrote the update (or the one rolled back to)
+holds_id "$boot" "$running" || exit 0
+mkdir -p "$MNT"
+mount -t ext4 -o rw,noatime "$cache" "$MNT" 2>/dev/null || exit 0
+version=""
+if [ -f "$NOTE" ] && grep -q '"phase":"ready"' "$NOTE"; then
+	id=$(sed -n 's/.*"id":"\([0-9a-f]*\)".*/\1/p' "$NOTE")
+	version=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$NOTE")
+	# the new version in recovery, not the one that runs: from now on the note says this start went on
+	if [ -n "$id" ] && [ "$id" != "$running" ] && holds_id "$recovery" "$id" &&
+		sed -i 's/"phase":"ready"/"phase":"unasked"/' "$NOTE" && sync && grep -q '"phase":"unasked"' "$NOTE"; then
+		log "PanelOS $version waits for its restart: going straight on into it (one-shot test start)"
+		umount "$MNT"
+		reboot-to recovery
+		# the restart did not start: the update keeps waiting
+		mount -t ext4 -o rw,noatime "$cache" "$MNT" 2>/dev/null &&
+			sed -i 's/"phase":"unasked"/"phase":"ready"/' "$NOTE" && sync
+		log "the restart into PanelOS $version did not start; it keeps waiting"
+	fi
+fi
+umount "$MNT" 2>/dev/null
+exit 0

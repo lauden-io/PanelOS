@@ -11,7 +11,10 @@
 //! 4. The BCB is cleared (the default is now boot, the previous version), the new image (the package's kernel and
 //!    ramdisk with this panel's own second stage, `bootimg.rs`) is written to recovery and read back.
 //! 5. V's bundles go to `<data>/panelos/system/V` (immutable), next to the running and the previous version's.
-//! 6. Ready: the restart waits for a quiet moment (or comes at once when asked); `reboot-to recovery`.
+//! 6. Ready: the restart follows Home Assistant's automatic update setting (at once from its Restart now; at a quiet
+//!    moment; after the panel's own card: a 15 s countdown or a question with a day and time picker, `Card`), then
+//!    `reboot-to recovery`. A start the update did not ask for (a power cut) goes straight on into the new version
+//!    with the same one-shot start (`S00pending-update` before the splash, `startup` for one that got past it).
 //! 7. The new system finds the note, checks its health (Wi-Fi, Home Assistant logged in, first frame, its bundles)
 //!    and then makes itself the default (`nspanel-bootmode open`). `S41testboot` restarts it when that has not
 //!    happened 180 s into the boot: the panel then comes up from boot with the previous version, which finds the
@@ -19,9 +22,11 @@
 //!
 //! With the stock Android kept (Android in boot) there is room for one PanelOS only, so there is no A/B: the new
 //! version is written over the running one in recovery, nothing is copied to boot, and there is no roll back. The
-//! one-shot test boot stays (it costs nothing): a failed one ends in Android, which is still reachable over ADB. Once
-//! the new image is written, the running version's bundles are removed (its set and the files from before the sets;
-//! the running app keeps reading them until the restart, see `retire_sets`), and only the new version's are kept.
+//! new version is the only PanelOS left once it is written, so the boot command is set back to recovery then: every
+//! start brings it up (a power cut too), its start counts as the test start, and `S41testboot` clears the boot command
+//! again when its health check fails, so the stock Android comes up, which is still reachable over ADB. Once the new
+//! image is written, the running version's bundles are removed (its set and the files from before the sets; the
+//! running app keeps reading them until the restart, see `retire_sets`), and only the new version's are kept.
 //! Bundles that do not fit beside the running ones are fetched by the new version after its health check
 //! (`check_set`), followed by one restart at a quiet moment that puts them in use.
 
@@ -119,6 +124,10 @@ pub struct Status {
     pub rollback_available: bool,
     pub free_bytes: Option<u64>,
     pub keys: Value,
+    /// The restart's plan while an update waits for it (`restart` in the report).
+    pub plan: Option<Plan>,
+    /// The latest choice on the panel about this update (`choice` in the report, for the integration's history).
+    pub choice: Option<Choice>,
 }
 
 impl Status {
@@ -135,8 +144,84 @@ impl Status {
             "rollback_available": self.rollback_available,
             "free_bytes": self.free_bytes,
             "keys": self.keys,
+            "restart": self.plan.as_ref().map(|p| json!({
+                "card": p.card.map(Card::name),
+                "at": p.at,
+                "picked": p.picked,
+                "postponed": p.postponed,
+            })),
+            "choice": self.choice.as_ref().map(|c| json!({
+                "id": c.id,
+                "what": c.what,
+                "card": c.card.map(Card::name),
+                "at": c.at,
+                "time": c.time,
+            })),
         })
     }
+}
+
+/// The card the panel shows before an update's restart (the integration's automatic updates): a 15 s countdown that
+/// restarts by itself ("Off" after an install started in Home Assistant, "In a time window"), or a question without
+/// one ("At a time I pick"), whose "later" picks a day and a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Card {
+    Countdown,
+    Ask,
+}
+
+impl Card {
+    pub fn name(self) -> &'static str {
+        match self {
+            Card::Countdown => "countdown",
+            Card::Ask => "ask",
+        }
+    }
+}
+
+/// An answer on the panel's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The accent button: the restart now.
+    Now,
+    /// The normal button on the countdown card: not now ("Off": only Home Assistant restarts it from then on; in a
+    /// time window: the next window).
+    Later,
+    /// The countdown ran out.
+    Timeout,
+    /// A restart time picked on the panel (seconds since the epoch).
+    Set(u64),
+}
+
+/// How the update that waits restarts (kept in the note, so an app restart keeps it).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Plan {
+    /// The card the panel shows first.
+    pub card: Option<Card>,
+    /// The end of the time window a countdown card came in (seconds since the epoch).
+    pub until: Option<u64>,
+    /// A restart time (seconds since the epoch): the first quiet moment from then, no card.
+    pub at: Option<u64>,
+    /// Where it was picked: "panel" or "ha".
+    pub picked: Option<String>,
+    /// Postponed on the panel: "off" (only Home Assistant's Restart now restarts it) or "window" (not in this window).
+    pub postponed: Option<String>,
+}
+
+/// A choice on the panel (or what the panel did by itself) about the update that waits: "now", "later", "timeout",
+/// "set" (a time picked), "time" (the picked time came), "unasked" (a start the update did not ask for went straight on
+/// into the new version). Numbered per update, kept in the note.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Choice {
+    pub id: u64,
+    pub what: String,
+    #[serde(default)]
+    pub card: Option<Card>,
+    #[serde(default)]
+    pub at: Option<u64>,
+    pub time: u64,
 }
 
 /// The panel's partitions and tools (or a fake one in the tests).
@@ -199,7 +284,8 @@ pub struct Note {
     pub from: String,
     /// The new image's `panelos.id`.
     pub id: String,
-    /// "writing", "ready" (written, waiting for the restart), "restarting".
+    /// "writing", "ready" (written, waiting for the restart), "restarting", "unasked" (a start the update did not ask
+    /// for went straight on into the new version: `S00pending-update`, `startup`).
     pub phase: String,
     pub boot_id: String,
     pub time: u64,
@@ -208,6 +294,12 @@ pub struct Note {
     /// The stock Android kept: bundles that did not fit beside the running version's come after the health check.
     #[serde(default)]
     pub bundles_later: bool,
+    /// How the restart comes.
+    #[serde(default)]
+    pub plan: Plan,
+    /// The latest choice on the panel.
+    #[serde(default)]
+    pub choice: Option<Choice>,
 }
 
 /// How far the test boot's health check came (written by the new system as each check passes, and as they change).
@@ -291,6 +383,13 @@ pub enum Command {
     Stage { version: String, files_url: String },
     /// `within`: seconds left of the time window it came in (a quiet moment only until then).
     Restart { now: bool, within: Option<u64> },
+    /// A restart that shows the panel's card first: the countdown at the first quiet moment (within `within`), or the
+    /// question the next time the panel is in use.
+    Ask { card: Card, within: Option<u64> },
+    /// A restart time picked in Home Assistant (seconds since the epoch): the first quiet moment from then, no card.
+    RestartAt { at: u64 },
+    /// The panel's card was answered (from the app, not from Home Assistant).
+    Answer(Answer),
     Rollback,
     Cancel,
 }
@@ -321,7 +420,20 @@ pub fn command_of(event: &Value) -> Option<Command> {
             };
             Some(Command::Stage { version, files_url })
         }
-        "restart" => Some(Command::Restart { now: u["when"] == "now", within: u["within"].as_u64() }),
+        "restart" => {
+            let within = u["within"].as_u64();
+            if u["when"] == "now" {
+                return Some(Command::Restart { now: true, within });
+            }
+            if let Some(at) = u["at"].as_u64() {
+                return Some(Command::RestartAt { at });
+            }
+            Some(match u["card"].as_str() {
+                Some("countdown") => Command::Ask { card: Card::Countdown, within },
+                Some("ask") => Command::Ask { card: Card::Ask, within },
+                _ => Command::Restart { now: false, within },
+            })
+        }
         "rollback" => Some(Command::Rollback),
         "cancel" => Some(Command::Cancel),
         _ => None,
@@ -407,6 +519,12 @@ pub struct Updater<S: System, F: Fetch> {
     cancel: &'static AtomicBool,
     /// A restart asked for.
     restart_asked: Option<RestartAsked>,
+    /// How the update that waits restarts (the note keeps it).
+    plan: Plan,
+    /// The latest choice on the panel (the note keeps it).
+    choice: Option<Choice>,
+    /// The panel's card is on the screen (the app says).
+    pub card_up: fn() -> bool,
     /// The test boot's note while its health check runs.
     testing: Option<Note>,
     health_seen: HealthSeen,
@@ -439,6 +557,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
             rollback_available: false,
             free_bytes: None,
             keys: update_pkg::keys_report(&keys),
+            plan: None,
+            choice: None,
         };
         Updater {
             sys,
@@ -449,6 +569,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
             status,
             cancel,
             restart_asked: None,
+            plan: Plan::default(),
+            choice: None,
+            card_up: || false,
             testing: None,
             health_seen: HealthSeen::default(),
             check_set_at: None,
@@ -529,8 +652,45 @@ impl<S: System, F: Fetch> Updater<S, F> {
     fn set_state(&mut self, state: State, progress: Option<u8>) {
         self.status.state = state;
         self.status.progress = progress;
+        self.status.plan = (state == State::ReadyToRestart).then(|| self.plan.clone());
+        self.status.choice = self.choice.clone();
         self.refresh();
         (self.on_status)(&self.status);
+    }
+
+    /// The plan and the latest choice into the note (an app restart keeps them) and the report.
+    fn save_plan(&mut self) {
+        let path = self.paths.notes.join("trying.json");
+        if let Some(mut note) = read_json::<Note>(&path) {
+            note.plan = self.plan.clone();
+            note.choice = self.choice.clone();
+            if let Err(e) = write_json(&path, &note) {
+                eprintln!("nspanel-app: update: keeping the restart's plan: {e}");
+            }
+        }
+        self.status.plan = (self.status.state == State::ReadyToRestart).then(|| self.plan.clone());
+        self.status.choice = self.choice.clone();
+        (self.on_status)(&self.status);
+    }
+
+    /// A choice on the panel (or what it did by itself), numbered on from the last one.
+    fn choose(&mut self, what: &str, card: Option<Card>, at: Option<u64>) {
+        let id = self.choice.as_ref().map_or(0, |c| c.id) + 1;
+        eprintln!("nspanel-app: update: {what}{}", card.map(|c| format!(" ({} card)", c.name())).unwrap_or_default());
+        self.choice = Some(Choice { id, what: what.into(), card, at, time: self.sys.now() });
+    }
+
+    /// The card the app shows now for the update that waits (None: none).
+    pub fn card_wanted(&self) -> Option<Card> {
+        if self.status.state != State::ReadyToRestart || self.plan.postponed.is_some() || self.plan.at.is_some() || self.restart_asked.is_some_and(|a| a.now) {
+            return None;
+        }
+        self.plan.card
+    }
+
+    /// The target version and the running one (the card's texts).
+    pub fn versions(&self) -> (Option<String>, String) {
+        (self.status.target.clone(), self.running.clone())
     }
 
     fn set_progress(&mut self, progress: u8) {
@@ -569,6 +729,13 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     self.forget_note();
                     self.fail_now(&note.version.clone(), format!("The update to {} stopped while it was being written (the panel's app ended). Install it again.", note.version));
                 } else {
+                    // the plan of the restart and the window a countdown card came in, as before the app ended
+                    self.plan = note.plan.clone();
+                    self.choice = note.choice.clone();
+                    if let Some(until) = self.plan.until {
+                        let left = until.saturating_sub(self.sys.now());
+                        self.restart_asked = Some(RestartAsked { now: false, until: Some(Instant::now() + Duration::from_secs(left)) });
+                    }
                     self.set_state(State::ReadyToRestart, None);
                 }
                 return;
@@ -577,16 +744,37 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 eprintln!("nspanel-app: update: test boot of {}: health check for {GUARD_SECS} s", note.version);
                 self.health_seen = HealthSeen { version: note.version.clone(), ..Default::default() };
                 let _ = write_json(&self.paths.notes.join("health.json"), &self.health_seen);
+                self.choice = note.choice.clone();
+                if note.phase == "ready" || note.phase == "unasked" {
+                    // not the update's own restart: a start it did not ask for went straight on into this version
+                    // (S00pending-update, `startup`; with the stock Android kept the boot command says recovery)
+                    self.choose("unasked", None, None);
+                }
                 self.testing = Some(note);
                 self.set_state(State::Testing, None);
                 return;
             }
             let recovery_holds_it = slots.recovery.as_ref().and_then(Header::panelos_id) == Some(note.id.as_str());
             if note.phase == "ready" && recovery_holds_it && !self.sys.bcb_open().unwrap_or(true) {
-                // a restart before the update's own one (a power cut): written and checked, still ready
+                // a start the update did not ask for (a power cut, a crash) while it waited for its restart: written
+                // and checked, so the panel goes straight on into it, with its one-shot test start and without a
+                // card (S00pending-update does this before the boot splash; this is for a start that got past it)
+                self.choice = note.choice.clone();
                 note.boot_id = boot_id;
-                let _ = write_json(&self.paths.notes.join("trying.json"), &note);
-                self.set_state(State::ReadyToRestart, None);
+                note.phase = "unasked".into();
+                if let Err(e) = write_json(&self.paths.notes.join("trying.json"), &note) {
+                    eprintln!("nspanel-app: update: PanelOS {} waits for its restart; the note cannot be changed ({e})", note.version);
+                    self.set_state(State::ReadyToRestart, None);
+                    return;
+                }
+                eprintln!("nspanel-app: update: a start PanelOS {} did not ask for: going straight on into it (one-shot)", note.version);
+                self.set_state(State::Restarting, None);
+                if let Err(e) = self.sys.restart(true) {
+                    note.phase = "ready".into();
+                    let _ = write_json(&self.paths.notes.join("trying.json"), &note);
+                    self.status.error = Some(format!("The restart failed: {e}"));
+                    self.set_state(State::ReadyToRestart, None);
+                }
                 return;
             }
             let reason = self.failure_reason(&note);
@@ -757,9 +945,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 self.restart_for_bundles = false;
                 self.status.error = None;
                 self.status.target = Some(version.clone());
+                self.restart_asked = None;
+                self.plan = Plan::default();
+                self.choice = None;
                 match self.stage(&version, &files_url) {
                     Ok(()) => {
-                        self.restart_asked = None;
                         self.set_state(State::ReadyToRestart, None);
                     }
                     Err(Stop::Cancelled) => {
@@ -777,17 +967,44 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     // in a time window: a quiet moment only until the window ends
                     let until = within.map(|s| Instant::now() + Duration::from_secs(s.min(WITHIN_MOST)));
                     self.restart_asked = Some(RestartAsked { now, until });
+                    // the latest restart Home Assistant asked for replaces the plan before (a card, a time, a
+                    // postponement); its Restart now comes at once, without a card
+                    self.plan = Plan::default();
                     // (a window missed before is done with)
                     self.status.error = None;
+                    self.save_plan();
                 } else {
                     eprintln!("nspanel-app: update: restart asked while {}", self.status.state.name());
                 }
             }
+            Command::Ask { card, within } => {
+                if self.status.state == State::ReadyToRestart && !self.restart_asked.is_some_and(|a| a.now) {
+                    let within = within.map(|s| s.min(WITHIN_MOST));
+                    self.restart_asked = Some(RestartAsked { now: false, until: within.map(|s| Instant::now() + Duration::from_secs(s)) });
+                    self.plan = Plan { card: Some(card), until: within.map(|s| self.sys.now() + s), ..Plan::default() };
+                    self.status.error = None;
+                    self.save_plan();
+                } else {
+                    eprintln!("nspanel-app: update: restart card asked while {}", self.status.state.name());
+                }
+            }
+            Command::RestartAt { at } => {
+                if self.status.state == State::ReadyToRestart && !self.restart_asked.is_some_and(|a| a.now) {
+                    // picked in Home Assistant: the same value as a time picked on the panel, the later pick wins
+                    self.restart_asked = None;
+                    self.plan = Plan { at: Some(at), picked: Some("ha".into()), ..Plan::default() };
+                    self.status.error = None;
+                    self.save_plan();
+                } else {
+                    eprintln!("nspanel-app: update: restart time asked while {}", self.status.state.name());
+                }
+            }
+            Command::Answer(a) => self.answer(a),
             Command::Rollback => self.rollback(),
             Command::Cancel => match self.status.state {
                 State::ReadyToRestart if self.status.android_kept => {
-                    // written over the running version: there is nothing to go back to, and with the boot command
-                    // clear the next start would be the stock Android; the update goes on with its restart
+                    // written over the running version: there is nothing to go back to (the next start brings up the
+                    // new version anyway); the update goes on with its restart
                     let version = self.status.target.clone().unwrap_or_default();
                     eprintln!("nspanel-app: update: cancel refused, PanelOS {version} is written over the running version already");
                     self.status.error = Some(format!(
@@ -799,6 +1016,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     // the BCB stays clear: the next restart starts boot, the version that runs now
                     self.forget_note();
                     self.restart_asked = None;
+                    self.plan = Plan::default();
+                    self.choice = None;
                     self.status.target = None;
                     self.status.error = None;
                     self.set_state(State::Idle, None);
@@ -849,6 +1068,75 @@ impl<S: System, F: Fetch> Updater<S, F> {
         }
     }
 
+    /// The panel's card was answered.
+    fn answer(&mut self, a: Answer) {
+        if self.status.state != State::ReadyToRestart {
+            eprintln!("nspanel-app: update: card answered ({a:?}) while {}", self.status.state.name());
+            return;
+        }
+        let card = self.plan.card;
+        match a {
+            Answer::Now | Answer::Timeout => {
+                if card.is_none() {
+                    eprintln!("nspanel-app: update: card answered ({a:?}) without a card asked for");
+                    return;
+                }
+                self.choose(if a == Answer::Now { "now" } else { "timeout" }, card, None);
+                self.plan.card = None;
+                self.restart_into_new();
+            }
+            Answer::Later => {
+                if card != Some(Card::Countdown) {
+                    return;
+                }
+                // "In a time window": not in this one (Home Assistant asks again in the next); "Off" (no window): no
+                // card ever again for this update, only Home Assistant's Restart now restarts it
+                let postponed = if self.plan.until.is_some() { "window" } else { "off" };
+                self.restart_asked = None;
+                self.choose("later", card, None);
+                self.plan = Plan { postponed: Some(postponed.into()), ..Plan::default() };
+                self.save_plan();
+            }
+            Answer::Set(at) => {
+                if card != Some(Card::Ask) {
+                    return;
+                }
+                self.restart_asked = None;
+                self.choose("set", card, Some(at));
+                self.plan = Plan { at: Some(at), picked: Some("panel".into()), ..Plan::default() };
+                self.save_plan();
+            }
+        }
+    }
+
+    /// The restart into the waiting version: the note says "restarting", then the one-shot start into recovery while
+    /// the boot command is clear (A/B), else (the stock Android kept: recovery is the default once the new version is
+    /// written) a plain restart.
+    fn restart_into_new(&mut self) {
+        self.restart_asked = None;
+        self.status.error = None;
+        let Some(mut note) = read_json::<Note>(&self.paths.notes.join("trying.json")) else {
+            self.fail_now(&self.status.target.clone().unwrap_or_default(), "The update's note is gone; install it again.".into());
+            return;
+        };
+        note.phase = "restarting".into();
+        note.plan = self.plan.clone();
+        note.choice = self.choice.clone();
+        if let Err(e) = write_json(&self.paths.notes.join("trying.json"), &note) {
+            self.status.error = Some(format!("The restart was not started: {e}"));
+            return;
+        }
+        let one_shot = !self.sys.bcb_open().unwrap_or(false);
+        eprintln!("nspanel-app: update: restarting into PanelOS {}{}", note.version, if one_shot { " (one-shot)" } else { "" });
+        self.set_state(State::Restarting, None);
+        if let Err(e) = self.sys.restart(one_shot) {
+            note.phase = "ready".into();
+            let _ = write_json(&self.paths.notes.join("trying.json"), &note);
+            self.status.error = Some(format!("The restart failed: {e}"));
+            self.set_state(State::ReadyToRestart, None);
+        }
+    }
+
     /// Once a second: a restart waiting for a quiet moment.
     pub fn tick(&mut self, quiet: bool) {
         if self.restart_for_bundles && matches!(self.status.state, State::Idle | State::Installed) {
@@ -874,42 +1162,46 @@ impl<S: System, F: Fetch> Updater<S, F> {
         if self.status.state != State::ReadyToRestart {
             return;
         }
+        // Home Assistant's Restart now: at once, no card
+        if self.restart_asked.is_some_and(|a| a.now) {
+            self.restart_into_new();
+            return;
+        }
+        // a time picked (on the panel or in Home Assistant): the first quiet moment from then, no card
+        if let Some(at) = self.plan.at {
+            if quiet && self.sys.now() >= at {
+                self.choose("time", None, Some(at));
+                self.restart_into_new();
+            }
+            return;
+        }
+        // postponed on the panel: only a new command from Home Assistant brings the restart back
+        if self.plan.postponed.is_some() {
+            return;
+        }
         let Some(asked) = self.restart_asked else { return };
-        if !asked.now {
-            if asked.until.is_some_and(|t| Instant::now() >= t) {
-                // the time window ended without a quiet moment: no restart; Home Assistant asks again in the next one
-                self.restart_asked = None;
-                let version = self.status.target.clone().unwrap_or_default();
-                eprintln!("nspanel-app: update: no quiet moment in the restart's time window; PanelOS {version} stays ready");
-                self.status.error = Some(format!(
-                    "No quiet moment came before the time window ended, so the panel did not restart; PanelOS {version} stays ready for the next window."
-                ));
-                self.set_state(State::ReadyToRestart, None);
+        if asked.until.is_some_and(|t| Instant::now() >= t) {
+            // a countdown card on the screen runs to its end
+            if self.plan.card.is_some() && (self.card_up)() {
                 return;
             }
-            if !quiet {
-                return;
-            }
-        }
-        self.restart_asked = None;
-        self.status.error = None;
-        let Some(mut note) = read_json::<Note>(&self.paths.notes.join("trying.json")) else {
-            self.fail_now(&self.status.target.clone().unwrap_or_default(), "The update's note is gone; install it again.".into());
-            return;
-        };
-        note.phase = "restarting".into();
-        if let Err(e) = write_json(&self.paths.notes.join("trying.json"), &note) {
-            self.status.error = Some(format!("The restart was not started: {e}"));
-            return;
-        }
-        eprintln!("nspanel-app: update: restarting into PanelOS {} (one-shot)", note.version);
-        self.set_state(State::Restarting, None);
-        if let Err(e) = self.sys.restart(true) {
-            note.phase = "ready".into();
-            let _ = write_json(&self.paths.notes.join("trying.json"), &note);
-            self.status.error = Some(format!("The restart failed: {e}"));
+            // the time window ended without a quiet moment: no restart; Home Assistant asks again in the next one
+            self.restart_asked = None;
+            self.plan = Plan::default();
+            let version = self.status.target.clone().unwrap_or_default();
+            eprintln!("nspanel-app: update: no quiet moment in the restart's time window; PanelOS {version} stays ready");
+            self.status.error = Some(format!(
+                "No quiet moment came before the time window ended, so the panel did not restart; PanelOS {version} stays ready for the next window."
+            ));
+            self.save_plan();
             self.set_state(State::ReadyToRestart, None);
+            return;
         }
+        // a card: the app shows it at its moment, and its answer restarts (`answer`)
+        if self.plan.card.is_some() || !quiet {
+            return;
+        }
+        self.restart_into_new();
     }
 
     // ---- stage -----------------------------------------------------------------------------------------------
@@ -1215,6 +1507,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
             time: self.sys.now(),
             android_kept,
             bundles_later,
+            plan: Plan::default(),
+            choice: None,
         }
     }
 
@@ -1284,6 +1578,16 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.install_set(m, manifest, sig, &staging, later)?;
         write_json(&notes, &self.note(m, "ready", slots.android_kept, later))?;
         self.retire_sets(Some(&m.version));
+        if slots.android_kept {
+            // the version that runs now is gone from the panel (written over): from here on every start brings up the
+            // new one, a power cut too, and its start counts as the test start; S41testboot clears the boot command
+            // again when its health check fails, so the stock Android comes up as after a one-shot test start
+            match self.sys.set_bcb_open(true).and_then(|_| self.sys.bcb_open()) {
+                Ok(true) => eprintln!("nspanel-app: update: recovery (PanelOS {}) is the default from now on", m.version),
+                Ok(false) => eprintln!("nspanel-app: update: the boot command did not stay set; a start before the restart brings up the stock Android"),
+                Err(e) => eprintln!("nspanel-app: update: setting the boot command: {e}; a start before the restart brings up the stock Android"),
+            }
+        }
         eprintln!("nspanel-app: update: PanelOS {} written and checked, ready to restart", m.version);
         Ok(())
     }
@@ -1615,10 +1919,58 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 pub static HA_LOGGED_IN: AtomicBool = AtomicBool::new(false);
 pub static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 static NOTICE: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// The card the app is to show for the update that waits (`Updater::card_wanted`).
+static CARD: Mutex<Option<CardWant>> = Mutex::new(None);
+/// The app shows the card now.
+static CARD_UP: AtomicBool = AtomicBool::new(false);
+/// The updater is restarting the panel (the app fades the screen to black).
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+/// The card the app is to show: which, and the versions for its texts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardWant {
+    pub card: Card,
+    /// The waiting version (None when unknown).
+    pub version: Option<String>,
+    /// The running version.
+    pub running: String,
+}
 
 /// The `update` object for the report.
 pub fn report() -> Option<Value> {
     STATUS.lock().unwrap().clone()
+}
+
+/// The card the app is to show now (None: none).
+pub fn card() -> Option<CardWant> {
+    CARD.lock().unwrap().clone()
+}
+
+/// Whether the app shows the card (a countdown card on the screen runs to its end after its window).
+pub fn set_card_up(up: bool) {
+    CARD_UP.store(up, Ordering::Relaxed);
+}
+
+/// The card's answer, for the updater.
+pub fn answer(a: Answer) {
+    COMMANDS.lock().unwrap().push_back(Command::Answer(a));
+}
+
+/// Whether the panel restarts into the new version now.
+pub fn restarting() -> bool {
+    RESTARTING.load(Ordering::Relaxed)
+}
+
+/// The card wanted, as the updater's thread would set it (the UI tests).
+#[cfg(test)]
+pub fn set_card_for_test(want: Option<CardWant>) {
+    *CARD.lock().unwrap() = want;
+}
+
+/// The commands queued for the updater (the UI tests).
+#[cfg(test)]
+pub fn take_commands_for_test() -> Vec<Command> {
+    COMMANDS.lock().unwrap().drain(..).collect()
 }
 
 /// An event on the panel's subscription; true when it was an update command.
@@ -1682,9 +2034,16 @@ pub fn spawn() {
                 }
             };
             u.bundles_in_use = |paths, running| panel::health(paths, running).bundles;
+            u.card_up = || CARD_UP.load(Ordering::Relaxed);
             u.startup();
             loop {
                 *STATUS.lock().unwrap() = Some(u.status.to_json());
+                let want = u.card_wanted().map(|card| {
+                    let (version, running) = u.versions();
+                    CardWant { card, version, running }
+                });
+                *CARD.lock().unwrap() = want;
+                RESTARTING.store(u.status.state == State::Restarting && !u.testing(), Ordering::Relaxed);
                 if let Some(n) = u.notice.take() {
                     *NOTICE.lock().unwrap() = Some(n);
                 }
