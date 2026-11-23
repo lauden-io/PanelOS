@@ -5,13 +5,14 @@
 ### Updates from Home Assistant
 - The panel updates itself from Home Assistant: it fetches a signed package from the integration (resumed where a download broke off), checks the signature and every part, writes the new version to the recovery partition while the running one stays in the boot partition, and restarts into it at a quiet moment. The new version becomes the default only after it has come up, reached Wi-Fi and Home Assistant and shown its screen within three minutes; otherwise the panel goes back to the previous version by itself and reports why. A later Roll back returns to the previous version.
 - Each version's bundles are kept next to the previous version's on the data partition, locked against deletion, checked after each start and fetched again when one is damaged; bundles that did not change are not downloaded again.
-- With the stock Android kept, an update goes to recovery with the same test start, and a failed one ends in Android.
+- An update never installs a version older than the running one; Roll back is the way to the previous version.
+- With the stock Android kept, an update goes to recovery with the same test start, and a failed one ends in Android. An update whose UI and web bundles both changed does not fit there beside the current ones: the panel says so and names the two ways (the command-line install, or removing the stock Android).
 - The panel installs only packages signed with a key built into its system: the project's release key, its backup key, and in a self-built system the builder's own key (`PANELOS_BUILDER_KEY`).
 - Each image carries its version in its header and an id of its kernel and ramdisk on its kernel command line, so the panel knows which partition holds what and which one it was started from.
 
 ### Build
 - `tools/panelos_package.py` builds an update package, makes the signing keys (passphrase-protected), signs a package after checking every part, and checks one.
-- `tools/build_image.sh`: `RELEASE=1` builds the release image without the development aids (no SSH key or server, the app without its `dev-aids` feature, a kernel without `/dev/mem`, debugfs and magic SysRq); `PACKAGE=1` also builds the update package; `PARTS_ONLY=1` builds only a package's parts, without a panel's stock resource partition.
+- `tools/build_image.sh`: `RELEASE=1` builds the release image without the development aids (no SSH key or server, the app without its `dev-aids` feature and without private details in its log, a kernel without `/dev/mem`, debugfs and magic SysRq); `PACKAGE=1` also builds the update package; `PARTS_ONLY=1` builds only a package's parts, without a panel's stock resource partition.
 - A GitHub Actions workflow builds a release's package without any key, for signing on my computer.
 
 ## 0.0.9
