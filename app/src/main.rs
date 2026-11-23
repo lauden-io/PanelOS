@@ -11,6 +11,7 @@ mod alerts;
 mod artwork;
 mod auth;
 mod avatars;
+mod bootimg;
 mod cal;
 mod cam;
 // Camera pictures: JPEG decode, frames through Home Assistant's camera proxy.
@@ -57,6 +58,7 @@ mod thermo;
 mod timezone;
 mod todo;
 mod touch;
+mod update_pkg;
 mod visit;
 mod voice;
 mod warp;

@@ -6,7 +6,10 @@ Defaults match the stock NSPanel Pro boot/recovery images.
 
 Usage:
   mkbootimg_v0.py --kernel Image --ramdisk initrd.gz --second resource.img \
-                  --cmdline "..." -o out.img
+                  --cmdline "..." [--name 0.1.0] -o out.img
+
+--name fills the header's 16-byte name field: PanelOS puts its version there, so each
+slot tells which version it holds (the panel's updater assembles its images the same way).
 """
 import argparse
 import hashlib
@@ -30,6 +33,7 @@ def main() -> int:
     p.add_argument("--ramdisk")
     p.add_argument("--second")
     p.add_argument("--cmdline", default="")
+    p.add_argument("--name", default="")
     p.add_argument("--base", type=lambda x: int(x, 0), default=0x10000000)
     p.add_argument("--kernel-offset", type=lambda x: int(x, 0), default=0x00008000)
     p.add_argument("--ramdisk-offset", type=lambda x: int(x, 0), default=0x01000000)
@@ -51,6 +55,9 @@ def main() -> int:
     cmdline = a.cmdline.encode()
     if len(cmdline) > 512 + 1024 - 1:
         raise ValueError("command line too long")
+    name = a.name.encode()
+    if len(name) > 16:
+        raise ValueError("name longer than 16 bytes")
     main_cmd, extra_cmd = cmdline[:512], cmdline[512:]
     if len(main_cmd) == 512:
         main_cmd, extra_cmd = cmdline[:511], cmdline[511:]
@@ -71,7 +78,7 @@ def main() -> int:
         a.pagesize,
         0,  # header version
         os_version(a.os_version, a.os_patch_level),
-        b"",
+        name,
         main_cmd,
         img_id,
         extra_cmd,
