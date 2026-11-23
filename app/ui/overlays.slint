@@ -1386,13 +1386,17 @@ export component WifiScreen inherits Rectangle {
             }
         }
 
-        // Networks, strongest first, then a hidden one by name.
+        // Networks, strongest first, then a hidden one by name. The list box takes all the room between the header
+        // and the switch however many rows there are (a Flickable without a size of its own is only as tall as its
+        // rows, and the screen's layout would then shrink and stand in the middle).
         Rectangle {
             vertical-stretch: 1;
             border-radius: Theme.radius-small;
             background: Theme.surface;
             clip: true;
             Flickable {
+                width: parent.width;
+                height: parent.height;
                 content-height: list.preferred-height;
                 list := VerticalLayout {
                     for n[i] in root.networks: WifiRow {

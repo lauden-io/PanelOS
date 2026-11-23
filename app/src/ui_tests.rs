@@ -9,7 +9,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 
-use crate::AppWindow;
+use crate::{AppWindow, WifiNet};
 
 thread_local! {
     static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
@@ -196,6 +196,41 @@ fn a_long_press_taken_away_types_nothing() {
     down(&ui, row1_key_x(0), ROW1_Y);
     up(&ui, row1_key_x(0), ROW1_Y);
     assert_eq!(take(&typed), ["q"]);
+}
+
+// ---------------------------------------------------------------- the Wi-Fi list
+
+fn networks(n: usize) -> ModelRc<WifiNet> {
+    let list: Vec<WifiNet> =
+        (0..n).map(|i| WifiNet { ssid: format!("Network {i}").into(), strength: 4 - (i % 4) as i32, secure: true, saved: false }).collect();
+    ModelRc::new(VecModel::from(list))
+}
+
+/// The header's logo at the top left (x 16 … 56 under the 16 px padding; the list box starts below y 60).
+fn logo_rows(buffer: &[Rgb8Pixel]) -> Vec<Rgb8Pixel> {
+    (0..60).flat_map(|y| (16..56).map(move |x| buffer[y * 480 + x])).collect()
+}
+
+#[test]
+fn the_wifi_header_is_in_its_place_while_the_first_scan_runs() {
+    let (ui, window) = start();
+    ui.set_wifi_setup(true);
+    ui.set_wifi_scanning(true);
+    ui.set_wifi_networks(networks(0));
+    run(50);
+    let scanning = frame(&window);
+    keep(&scanning, "wifi-scanning");
+    ui.set_wifi_scanning(false);
+    ui.set_wifi_networks(networks(12));
+    run(50);
+    let listed = frame(&window);
+    keep(&listed, "wifi-listed");
+    assert!(ui.get_wifi_networks().row_count() == 12);
+    assert!(logo_rows(&scanning) == logo_rows(&listed), "the header moved when the list came");
+    // a short list keeps it there too
+    ui.set_wifi_networks(networks(2));
+    run(50);
+    assert!(logo_rows(&frame(&window)) == logo_rows(&listed), "the header moved with a short list");
 }
 
 // ---------------------------------------------------------------- synthwave timers
