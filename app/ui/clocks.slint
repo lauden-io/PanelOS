@@ -183,16 +183,21 @@ export component NixieClock inherits Rectangle {
     property <float> ft;
     Timer { interval: 80ms; running: root.live; triggered => { root.ft = animation-tick() / 1ms; } }
     pure function fl(n: int) -> float { 0.94 + 0.06 * Math.abs(Math.sin(1rad * (root.ft / 37 + n * 1.7)) * Math.sin(1rad * (root.ft / 91 + n))) }
+    // tube n's digit: hours, minutes, seconds, two tubes each
+    pure function digit(n: int) -> int {
+        n == 0 ? root.lead : n == 1 ? Math.mod(root.h, 10) : n == 2 ? Math.floor(root.m / 10) : n == 3 ? Math.mod(root.m, 10)
+            : n == 4 ? Math.floor(root.s / 10) : Math.mod(root.s, 10)
+    }
     fr := Rectangle {
         width: root.fw * 1px; height: root.fh * 1px;
         x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
         transform-scale-x: root.k; transform-scale-y: root.k; transform-origin: { x: self.width / 2, y: self.height / 2 };
         WalnutPlinth { x: 9px; y: 132px; wide: root.show-seconds; }
-        // the digits: 60 px apart in a pair, 16 px for a colon (tube lefts from the board's layout)
-        for t[i] in root.show-seconds ? [{ x: 26, d: root.lead }, { x: 86, d: Math.mod(root.h, 10) }, { x: 162, d: Math.floor(root.m / 10) },
-                { x: 222, d: Math.mod(root.m, 10) }, { x: 298, d: Math.floor(root.s / 10) }, { x: 358, d: Math.mod(root.s, 10) }]
-            : [{ x: 26, d: root.lead }, { x: 86, d: Math.mod(root.h, 10) }, { x: 162, d: Math.floor(root.m / 10) }, { x: 222, d: Math.mod(root.m, 10) }]:
-            NixieGlass { x: t.x * 1px; y: 0; d: t.d; f: root.fl(i); }
+        // the digits: 60 px apart in a pair, 16 px for a colon (tube lefts from the board's layout). The list holds only
+        // the places, so the tubes stay while their digits change (a list with the digits in it was made anew at every
+        // step of the seconds, and every tube with it)
+        for x[i] in root.show-seconds ? [26, 86, 162, 222, 298, 358] : [26, 86, 162, 222]:
+            NixieGlass { x: x * 1px; y: 0; d: root.digit(i); f: root.fl(i); }
         for c in root.show-seconds ? [151, 287] : [151]: Rectangle {
             for yy in [46, 80]: Rectangle {
                 Rectangle { x: (c - 8.5) * 1px; y: (yy - 8.5) * 1px; width: 17px; height: 17px; border-radius: 8.5px; background: #ff6a00; opacity: 0.18; }
