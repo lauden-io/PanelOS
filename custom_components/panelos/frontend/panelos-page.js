@@ -733,7 +733,7 @@ button { cursor: pointer; }
 .state { display: inline-flex; align-items: center; gap: 7px; }
 .state b { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .state.on b { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
-/* the same dot in Signal: something waits in a panel's Software card (by Device, and by the panel in the lists) */
+/* the same dot in Signal: a panel needs attention (_attention: by Device, by the panel in the lists, on the switcher) */
 .state.wait b { background: var(--signal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
 .state.wait.in { margin-left: 8px; vertical-align: middle; }
 .links button .state.wait { margin-left: auto; }
@@ -2247,7 +2247,7 @@ class PanelOSPage extends HTMLElement {
         all ? null : h("div", { class: "links" }, secs.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s), "aria-current": s.id === section ? "page" : null },
           icon(s.icon), s.long || s.name,
           s.id === "pages" ? h("span", { class: "badge" }, this._pages(p).filter((x, i) => i === 0 || !x.hidden).length) : null,
-          s.id === "device" ? this._waitDot(p) : null)))),
+          s.id === "device" ? this._attnDot(p) : null)))),
       h("div", { class: "nav-foot links" },
         h("button", { class: all ? "on" : "", onclick: () => this._go("/all") }, icon("view-grid-outline"), "All panels", h("span", { class: "badge" }, this._panels.length)),
         h("button", { onclick: () => this._startAdd() }, icon("plus"), "Add a panel")));
@@ -2258,7 +2258,7 @@ class PanelOSPage extends HTMLElement {
         this._switcher(p, all),
         h("button", { class: "ib", "aria-label": "More", "aria-haspopup": "menu", onclick: (e) => { e.stopPropagation(); this._moreMenu(e.currentTarget); } }, icon("dots-vertical"))),
       all ? null : h("div", { class: "tabs" }, secs.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s) }, icon(s.icon), s.name,
-        s.id === "device" ? this._waitDot(p) : null))));
+        s.id === "device" ? this._attnDot(p) : null))));
 
     const content = h("div", { class: `content${all ? " wide" : ""}` }, this._view(p, r));
     const narrow = this.getAttribute("size") === "narrow";
@@ -2272,7 +2272,7 @@ class PanelOSPage extends HTMLElement {
           : [...items.map((s) => h("button", { class: s.id === section ? "on" : "", onclick: () => goSec(s) }, icon(s.icon), s.name)),
             // (Device is behind More here)
             h("button", { class: inMore ? "on" : "", onclick: () => this._openSheet({ kind: "more" }) }, icon("dots-horizontal"), inMore ? (secs.find((s) => s.id === section) || {}).name || "More" : "More",
-              secs.some((s) => s.id === "device") && !items.some((s) => s.id === "device") ? this._waitDot(p) : null)]);
+              secs.some((s) => s.id === "device") && !items.some((s) => s.id === "device") ? this._attnDot(p) : null)]);
     }
     const fab = narrow && !all && ["page", "display", "voice", "alerts", "pages"].includes(r.view)
       ? h("button", { class: "fab", "aria-label": "Show the panel's screen", onclick: () => this._openSheet({ kind: "preview", panel: p.entry_id }) }, this._picture(p, { placeholder: false }))
@@ -2375,11 +2375,15 @@ class PanelOSPage extends HTMLElement {
   }
 
   _switcher(p, all) {
+    // the other panels that need attention (all of them on All panels): the list it opens marks them
+    const others = this._panels.length > 1 ? this._panels.filter((x) => (all || x.entry_id !== p?.entry_id) && this._attention(x).length) : [];
+    const waits = others.length === 1 ? `${this._pname(others[0])} needs attention` : `${others.length} panels need attention`;
     const b = h("button", { class: "switcher", "aria-haspopup": "menu", "aria-label": "Choose a panel", onclick: (e) => { e.stopPropagation(); this._panelPicker(b); } },
       all ? h("span", { class: "thumb" }, icon("view-grid-outline")) : h("span", { class: "thumb" }, this._picture(p, { placeholder: false })),
       h("span", { class: "txt" },
         h("b", null, all ? "All panels" : this._pname(p)),
         h("small", null, all ? plural(this._panels.length, "panel", "panels") : [this._pmodel(p), this._parea(p)].filter(Boolean).join(" · "))),
+      others.length ? h("span", { class: "state wait", role: "img", "aria-label": waits, title: waits }, h("b")) : null,
       icon("chevron-down"));
     return b;
   }
@@ -2395,7 +2399,7 @@ class PanelOSPage extends HTMLElement {
       ...this._panels.map((x) => ({
         icon: x.connected ? "monitor-dashboard" : "monitor-off",
         label: this._pname(x),
-        extra: several ? this._waitDot(x) : null,
+        extra: several ? this._attnDot(x) : null,
         run: () => this._go(this._panelPath(x, r.view !== "all" && r.view !== "page" && this._sections(x).some((s) => s.id === r.view) ? r.view : "")),
       })),
       "-",
@@ -4941,22 +4945,37 @@ class PanelOSPage extends HTMLElement {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   }
 
-  // What waits in the panel's Software card, as a short sentence (null: nothing): an update it may install, one ready
-  // for its restart, a failed one, an automatic update that did not start. Not while an update is under way.
-  _updWait(p) {
-    const u = p?.update;
-    if (!u || u.busy) return null;
-    const rep = u.report || {};
-    if (rep.state === "ready_to_restart" && rep.target) return `PanelOS ${rep.target} is ready to restart`;
-    if (rep.state === "failed") return "The last update failed";
-    if (u.error) return "An automatic update did not start";
-    return u.offer ? `PanelOS ${u.offer.version} is available` : null;
+  // What needs the user's attention on a panel, each as a short sentence (none: nothing). The one rule for the dots
+  // by Device, by the panel in the panel lists and the cards of All panels, and on the panel switcher: its entry not
+  // loaded, the panel offline, a failed update, an automatic update that did not start, an update ready for its
+  // restart or one it may install, a package that was not taken (shown on every panel's Software card). Not while an
+  // update is under way.
+  _attention(p) {
+    if (!p) return [];
+    const why = [];
+    if (!p.loaded) why.push(`The entry of ${this._pname(p)} is not loaded`);
+    else if (!p.connected) why.push(`${this._pname(p)} is offline`);
+    const u = p.update;
+    if (u) {
+      const rep = u.report || {};
+      if (!u.busy) {
+        if (rep.state === "failed") why.push("The last update failed");
+        if (u.error) why.push("An automatic update did not start");
+        if (rep.state === "ready_to_restart" && rep.target) why.push(`PanelOS ${rep.target} is ready to restart`);
+        else if (u.offer) why.push(`PanelOS ${u.offer.version} is available`);
+      }
+      const refused = this._data?.updates?.refused || [];
+      if (refused.length) why.push(refused.length === 1 ? "A package was not taken" : `${refused.length} packages were not taken`);
+    }
+    return why;
   }
 
   // The dot that says so (inline: beside a name in running text)
-  _waitDot(p, { inline = false } = {}) {
-    const why = this._updWait(p);
-    return why ? h("span", { class: `state wait${inline ? " in" : ""}`, role: "img", "aria-label": why, title: why }, h("b")) : null;
+  _attnDot(p, { inline = false } = {}) {
+    const why = this._attention(p);
+    if (!why.length) return null;
+    const text = `${why.join(". ")}.`;
+    return h("span", { class: `state wait${inline ? " in" : ""}`, role: "img", "aria-label": text, title: text }, h("b"));
   }
 
   _updateCard(p) {
@@ -5118,7 +5137,7 @@ class PanelOSPage extends HTMLElement {
         const version = x.states?.app_version || x.device?.sw_version;
         return h("div", { class: "pcard", role: "button", tabindex: "0", onclick: () => this._go(this._panelPath(x)), onkeydown: (e) => { if (e.key === "Enter") this._go(this._panelPath(x)); } },
           h("div", { class: "stage" }, this._deviceNode(x, 164)),
-          h("div", { class: "name" }, h("b", null, this._pname(x), panels.length > 1 ? this._waitDot(x, { inline: true }) : null), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
+          h("div", { class: "name" }, h("b", null, this._pname(x), panels.length > 1 ? this._attnDot(x, { inline: true }) : null), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
           h("div", { class: "meta" }, h("span", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · ")), version ? h("span", null, `Version ${version}`) : null,
             h("span", null, plural(this._pages(x).filter((pg, k) => k === 0 || !pg.hidden).length, "page", "pages"))));
       }), h("button", { class: "pcard add", onclick: () => this._startAdd() }, h("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } }, icon("plus"), "Add a panel"))),
@@ -5170,7 +5189,7 @@ class PanelOSPage extends HTMLElement {
     const item = (ic, label, run, sub, dot) => h("button", { onclick: run }, h("span", { class: "lead" }, icon(ic)), h("span", { class: "t" }, h("span", null, label, dot || null), sub ? h("small", null, sub) : null), icon("chevron-right"));
     return this._sheetFrame("More", h("div", { class: "picker-list", style: { maxHeight: "none" } },
       secs.map((s) => item(s.icon, s.long || s.name, () => { this._ui.sheet = null; this._go(this._panelPath(p, s.id)); }, this._pname(p),
-        s.id === "device" ? this._waitDot(p, { inline: true }) : null)),
+        s.id === "device" ? this._attnDot(p, { inline: true }) : null)),
       this._panels.length > 1 ? item("content-copy", "Copy settings to other panels", () => this._openCopy(p)) : null,
       p.device_id ? item("pencil-outline", `Rename ${this._pname(p)}`, () => this._openSheet({ kind: "rename", panel: p.entry_id })) : null,
       item("view-grid-outline", "All panels", () => { this._ui.sheet = null; this._go("/all"); }),
@@ -5182,7 +5201,7 @@ class PanelOSPage extends HTMLElement {
     return this._sheetFrame("Panels", h("div", { class: "picker-list", style: { maxHeight: "none" } },
       this._panels.map((x) => h("button", { class: x.entry_id === r.panel && r.view !== "all" ? "on" : "", onclick: () => { this._ui.sheet = null; this._go(this._panelPath(x)); } },
         h("span", { class: "thumb" }, this._picture(x, { placeholder: false })),
-        h("span", { class: "t" }, h("span", null, this._pname(x), this._panels.length > 1 ? this._waitDot(x, { inline: true }) : null), h("small", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · "))),
+        h("span", { class: "t" }, h("span", null, this._pname(x), this._panels.length > 1 ? this._attnDot(x, { inline: true }) : null), h("small", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · "))),
         h("span", { class: `state${x.connected ? " on" : ""}` }, h("b")))),
       h("button", { onclick: () => { this._ui.sheet = null; this._go("/all"); } }, h("span", { class: "lead" }, icon("view-grid-outline")), h("span", { class: "t" }, h("span", null, "All panels")), icon("chevron-right")),
       h("button", { onclick: () => this._startAdd() }, h("span", { class: "lead" }, icon("plus")), h("span", { class: "t" }, h("span", null, "Add a panel")), icon("chevron-right"))), null);

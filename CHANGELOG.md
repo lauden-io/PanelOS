@@ -38,7 +38,7 @@
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
 - A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
-- A dot by Device on the PanelOS page shows that something waits in the panel's Software card: a version to install, one ready for its restart, or a failed update. With several panels the panel list marks that panel too.
+- A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. With several panels the panel list, the All panels cards and the panel switcher show it too.
 
 ### Panel app
 - No black screen between the start logo and the start page.
