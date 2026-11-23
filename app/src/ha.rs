@@ -272,6 +272,8 @@ fn session(
         auth.invalidate_access();
         return Err(format!("login rejected: {}", answer["message"]));
     }
+    // a new version's health check after an update waits for this
+    crate::update::HA_LOGGED_IN.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let mut next_id: u64 = 1;
     // Who the panel is logged in as: the user's id goes to Home Assistant as the Panel user sensor of the panel's
@@ -468,16 +470,20 @@ fn session(
                         if msg["success"] == false {
                             let why = msg["error"]["message"].as_str().unwrap_or("").to_string();
                             eprintln!("nspanel-app: device report not accepted: {why}");
-                            let (no_alarms, no_music_player, no_wake_words) = (report.no_alarms, report.no_music_player, report.no_wake_words);
+                            let (no_alarms, no_music_player, no_wake_words, no_update) =
+                                (report.no_alarms, report.no_music_player, report.no_wake_words, report.no_update);
                             if why.contains("alarms") && !no_alarms {
                                 // An integration from before the alarms: everything again, without them.
-                                report = Report { linked: true, no_alarms: true, no_music_player, no_wake_words, ..Default::default() };
+                                report = Report { linked: true, no_alarms: true, no_music_player, no_wake_words, no_update, ..Default::default() };
                             } else if why.contains("music_player") && !no_music_player {
                                 // An integration from before the music player: everything again, without it.
-                                report = Report { linked: true, no_alarms, no_music_player: true, no_wake_words, ..Default::default() };
+                                report = Report { linked: true, no_alarms, no_music_player: true, no_wake_words, no_update, ..Default::default() };
                             } else if why.contains("wake_words") && !no_wake_words {
                                 // An integration from before the wake words: everything again, without them.
-                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words: true, ..Default::default() };
+                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words: true, no_update, ..Default::default() };
+                            } else if why.contains("update") && !no_update {
+                                // An integration from before the updates: everything again, without them.
+                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words, no_update: true, ..Default::default() };
                             } else {
                                 // An older integration without panelos/report.
                                 report.linked = false;
@@ -499,6 +505,8 @@ fn session(
                     }
                     Some("event") if msg["id"] == panel_id => {
                         let ev = &msg["event"];
+                        // an update command (stage, restart, roll back, cancel) goes to the updater's thread
+                        crate::update::event(ev);
                         if let Some(config) = ev.get("config") {
                             let found = config.as_object().is_some_and(|m| !m.is_empty());
                             emit(Event::Panel(found.then(|| config.clone())));
@@ -676,6 +684,10 @@ struct Report {
     wake_words: Option<Vec<String>>,
     /// The integration does not take the wake words (older than its wake word selects follow-up).
     no_wake_words: bool,
+    /// The update state last sent (`update.rs`).
+    update: Option<Value>,
+    /// The integration does not take the update state (older than the updates from Home Assistant).
+    no_update: bool,
     pending: HashSet<u64>,
     checked: Option<Instant>,
 }
@@ -703,12 +715,14 @@ impl Report {
         let alarms = (!self.no_alarms && !snapshot.alarms.is_null() && self.alarms.as_ref() != Some(&snapshot.alarms)).then(|| snapshot.alarms.clone());
         let wake_words =
             (!self.no_wake_words && self.wake_words.as_ref() != Some(&snapshot.wake_words)).then(|| snapshot.wake_words.clone());
+        let update = if self.no_update { None } else { crate::update::report().filter(|u| self.update.as_ref() != Some(u)) };
         if states.is_empty()
             && options.is_empty()
             && dashboard.is_none()
             && music_player.is_none()
             && alarms.is_none()
             && wake_words.is_none()
+            && update.is_none()
             && self.device_sent
         {
             return None;
@@ -736,6 +750,10 @@ impl Report {
         if let Some(w) = wake_words {
             msg["wake_words"] = w.clone().into();
             self.wake_words = Some(w);
+        }
+        if let Some(u) = update {
+            msg["update"] = u.clone();
+            self.update = Some(u);
         }
         if !states.is_empty() {
             msg["states"] = states.into();

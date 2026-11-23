@@ -1,3 +1,4 @@
 A boot image made by tools/mkbootimg_v0.py from the parts beside it (made-up bytes), for app/src/bootimg.rs:
 
-    mkbootimg_v0.py --kernel kernel.bin --ramdisk ramdisk.bin --second second.bin \n      --cmdline "$(head -1 cmdline.txt)" --name 0.1.0 -o image.img
+    mkbootimg_v0.py --kernel kernel.bin --ramdisk ramdisk.bin --second second.bin \
+      --cmdline "$(head -1 cmdline.txt)" --name 0.1.0 -o image.img

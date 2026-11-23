@@ -58,6 +58,7 @@ mod thermo;
 mod timezone;
 mod todo;
 mod touch;
+mod update;
 mod update_pkg;
 mod visit;
 mod voice;
@@ -1965,6 +1966,19 @@ fn stream_shot() {
 
 /// The link to Home Assistant is up (for the Wi-Fi link watch, which runs in its own thread).
 static HA_LINKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A quiet moment for an update's restart: no ring, no alert, no voice, no sound playing, nobody near or touching
+/// for two minutes.
+fn update_quiet(ui: &AppWindow) {
+    let quiet = with_state(|s| s.ringing.is_none() && s.critical.is_none())
+        && !ui.get_timers_ringing()
+        && !ui.get_voice_on()
+        && !voice::busy()
+        && !media::flowing()
+        && !sendspin::music_active()
+        && platform::idle_time() >= Duration::from_secs(update::QUIET_SECS);
+    update::set_quiet(quiet);
+}
 
 /// The local hour now (0..23).
 fn local_hour() -> u32 {
@@ -3911,6 +3925,10 @@ fn update_web(ui: &AppWindow, s: &mut UiState) {
 
 /// Runs twice a second: theme, screensaver, proximity wake, backlight target.
 fn tick(ui: &AppWindow) {
+    update_quiet(ui);
+    if let Some((title, message)) = update::take_notice() {
+        popup(ui, "panelos-update", &title, &message);
+    }
     // a view shown for some seconds: its time is up (back to the page before, unless a ring holds the panel)
     if VISIT.with(|v| v.get()).and_then(|v| v.show).is_some_and(|(_, until)| Instant::now() >= until) {
         end_visit(ui, false);
@@ -4555,6 +4573,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = Arc::new(ha::Shared::default());
     // development install: the system log kept on the data partition and sent to Home Assistant
     devlog::spawn();
+    // updates from Home Assistant, and the health check of a new version's first start
+    update::spawn();
     let dashboard_name = if !settings.dashboard.is_empty() {
         settings.dashboard.clone()
     } else {
@@ -4725,6 +4745,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         ui.set_intro_visible(false);
+        // the app's own frames are on the screen (an update's health check waits for it)
+        update::FIRST_FRAME.store(true, Ordering::SeqCst);
         if let Some(pid) = splash {
             // SAFETY: plain kill(2).
             unsafe { libc::kill(pid, libc::SIGTERM) };

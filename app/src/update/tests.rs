@@ -1,0 +1,775 @@
+//! The updater as a state machine on a fake panel: two slots in memory, the BCB, restarts, a fake Home Assistant
+//! file view, and the note, sets and staging in a temporary folder.
+
+use super::*;
+use crate::update_pkg::tests::{manifest_for, pem_of, signing_key};
+use ed25519_dalek::Signer;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+
+const SLOT: usize = 64 << 10;
+
+struct Fake {
+    recovery: Vec<u8>,
+    boot: Vec<u8>,
+    bcb: bool,
+    cmdline: String,
+    boot_id: String,
+    free: u64,
+    restarts: Vec<bool>,
+    /// Writes to recovery that fail (counted down).
+    fail_recovery_writes: u32,
+    locked: RefCell<BTreeSet<PathBuf>>,
+}
+
+impl System for Fake {
+    fn slot_size(&self, slot: Slot) -> Result<u64, String> {
+        Ok(match slot {
+            Slot::Recovery => self.recovery.len(),
+            Slot::Boot => self.boot.len(),
+        } as u64)
+    }
+    fn read_at(&self, slot: Slot, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        let s = match slot {
+            Slot::Recovery => &self.recovery,
+            Slot::Boot => &self.boot,
+        };
+        let o = offset as usize;
+        if o + buf.len() > s.len() {
+            return Err("read past the end".into());
+        }
+        buf.copy_from_slice(&s[o..o + buf.len()]);
+        Ok(())
+    }
+    fn write_at(&mut self, slot: Slot, offset: u64, data: &[u8]) -> Result<(), String> {
+        if slot == Slot::Recovery && self.fail_recovery_writes > 0 {
+            self.fail_recovery_writes -= 1;
+            return Err("I/O error".into());
+        }
+        let s = match slot {
+            Slot::Recovery => &mut self.recovery,
+            Slot::Boot => &mut self.boot,
+        };
+        let o = offset as usize;
+        if o + data.len() > s.len() {
+            return Err("write past the end".into());
+        }
+        s[o..o + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+    fn flush(&mut self, _slot: Slot) -> Result<(), String> {
+        Ok(())
+    }
+    fn bcb_open(&self) -> Result<bool, String> {
+        Ok(self.bcb)
+    }
+    fn set_bcb_open(&mut self, open: bool) -> Result<(), String> {
+        self.bcb = open;
+        Ok(())
+    }
+    fn restart(&mut self, one_shot_recovery: bool) -> Result<(), String> {
+        self.restarts.push(one_shot_recovery);
+        Ok(())
+    }
+    fn cmdline(&self) -> String {
+        self.cmdline.clone()
+    }
+    fn boot_id(&self) -> String {
+        self.boot_id.clone()
+    }
+    fn now(&self) -> u64 {
+        1_800_000_000
+    }
+    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+        Some(self.free)
+    }
+    fn set_immutable(&self, path: &Path, on: bool) -> Result<(), String> {
+        let mut l = self.locked.borrow_mut();
+        if on {
+            l.insert(path.to_path_buf());
+        } else {
+            l.remove(path);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeHa {
+    files: HashMap<String, Vec<u8>>,
+    /// (file, byte): the connection drops there once.
+    cut_once: RefCell<Option<(String, usize)>>,
+    /// Answers a range request with the whole file.
+    ignore_range: Cell<bool>,
+    /// (file, byte): a cancel arrives there.
+    cancel_at: Option<(String, usize, &'static AtomicBool)>,
+    requests: RefCell<Vec<(String, u64)>>,
+}
+
+impl Fetch for FakeHa {
+    fn fetch(&self, base: &str, name: &str, from: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<bool, String> {
+        let url = format!("{base}{name}");
+        self.requests.borrow_mut().push((url.clone(), from));
+        let data = self.files.get(&url).ok_or_else(|| format!("Home Assistant answered 404 for {name}"))?;
+        if from > 0 && self.ignore_range.get() {
+            self.ignore_range.set(false);
+            return Ok(false);
+        }
+        let cut = self.cut_once.borrow().clone().filter(|(f, _)| f == name).map(|(_, at)| at);
+        let mut at = from as usize;
+        while at < data.len() {
+            if cut.is_some_and(|c| at >= c) {
+                *self.cut_once.borrow_mut() = None;
+                return Err("connection reset".into());
+            }
+            if let Some((f, c, flag)) = &self.cancel_at {
+                if f == name && at >= *c {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            let end = (at + 7).min(data.len());
+            sink(&data[at..end])?;
+            at = end;
+        }
+        Ok(true)
+    }
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!("panelos-update-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+const SECOND: &[u8] = &[0x5a; 3000];
+
+/// A version's parts (the same bundles for every version unless `ui` is given).
+struct Version {
+    v: &'static str,
+    kernel: Vec<u8>,
+    ramdisk: Vec<u8>,
+    ui: Vec<u8>,
+    web: Vec<u8>,
+    manifest: Vec<u8>,
+}
+
+fn version(v: &'static str, ui: &[u8]) -> Version {
+    let kernel = format!("kernel of {v}").repeat(300).into_bytes();
+    let ramdisk = format!("ramdisk of {v}").repeat(500).into_bytes();
+    let web = b"web bundle".repeat(100);
+    let manifest = manifest_for(v, "0.1.0", &kernel, &ramdisk, ui, &web);
+    Version { v, kernel, ramdisk, ui: ui.to_vec(), web, manifest }
+}
+
+impl Version {
+    fn m(&self) -> Manifest {
+        update_pkg::parse(&self.manifest).unwrap()
+    }
+    fn image(&self) -> Vec<u8> {
+        bootimg::assemble(&self.m().boot, self.v, &self.kernel, &self.ramdisk, SECOND).unwrap()
+    }
+    fn id(&self) -> String {
+        bootimg::panelos_id(&self.m().boot.cmdline).unwrap().to_string()
+    }
+    fn cmdline(&self) -> String {
+        format!("storagemedia=emmc androidboot.mode=emmc {}", self.m().boot.cmdline)
+    }
+    /// The package on the fake Home Assistant, signed with key `seed`.
+    fn serve(&self, ha: &mut FakeHa, seed: u8) {
+        let base = format!("/api/panelos/update/{}/", self.v);
+        let sig = signing_key(seed).sign(&self.manifest).to_bytes().to_vec();
+        for (name, data) in [
+            ("manifest.json", self.manifest.clone()),
+            ("manifest.sig", sig),
+            ("kernel.bin", self.kernel.clone()),
+            ("ramdisk.cpio.xz", self.ramdisk.clone()),
+            ("panelos-ui.squashfs", self.ui.clone()),
+            ("panelos-web.squashfs", self.web.clone()),
+        ] {
+            ha.files.insert(format!("{base}{name}"), data);
+        }
+    }
+}
+
+fn slot_with(image: &[u8]) -> Vec<u8> {
+    let mut s = image.to_vec();
+    s.resize(SLOT, 0);
+    s
+}
+
+fn paths(d: &Dir) -> Paths {
+    let keys = d.0.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("release.pem"), pem_of(&signing_key(1))).unwrap();
+    std::fs::write(keys.join("backup.pem"), pem_of(&signing_key(2))).unwrap();
+    Paths { notes: d.0.join("persist/nspanel/update"), root: d.0.join("data/panelos"), keys }
+}
+
+fn leak() -> &'static AtomicBool {
+    Box::leak(Box::new(AtomicBool::new(false)))
+}
+
+/// A panel running `running` from recovery (BCB set), with `boot_image` in the boot partition.
+fn panel(d: &Dir, running: &Version, boot_image: &[u8], ha: FakeHa) -> Updater<Fake, FakeHa> {
+    let fake = Fake {
+        recovery: slot_with(&running.image()),
+        boot: slot_with(boot_image),
+        bcb: true,
+        cmdline: running.cmdline(),
+        boot_id: "boot-1".into(),
+        free: 1 << 30,
+        restarts: vec![],
+        fail_recovery_writes: 0,
+        locked: RefCell::new(BTreeSet::new()),
+    };
+    Updater::new(fake, ha, paths(d), running.v.into(), leak())
+}
+
+/// The same panel after a restart: the slots and the BCB as they are, the system of `running` from the slot that
+/// holds it (by its id).
+fn after_restart(u: Updater<Fake, FakeHa>, running: &Version, boot_id: &str) -> Updater<Fake, FakeHa> {
+    let mut fake = u.sys;
+    fake.cmdline = running.cmdline();
+    fake.boot_id = boot_id.into();
+    fake.restarts.clear();
+    let mut n = Updater::new(fake, FakeHa::default(), u.paths.clone(), running.v.into(), leak());
+    n.startup();
+    n
+}
+
+fn stage(u: &mut Updater<Fake, FakeHa>, v: &str) {
+    u.command(Command::Stage { version: v.into(), files_url: format!("/api/panelos/update/{v}/") });
+}
+
+fn note(u: &Updater<Fake, FakeHa>) -> Option<Note> {
+    read_json(&u.paths.notes.join("trying.json"))
+}
+
+fn old_image() -> Vec<u8> {
+    // a PanelOS image from before 0.1.0: no version in the header, no id on its command line
+    let f = bootimg::Fields { kernel_addr: 0x10008000, ramdisk_addr: 0x11000000, second_addr: 0x10f00000, tags_addr: 0x10000100, page_size: 2048, os_version: 0, cmdline: "console=ttyS2 rdinit=/init".into() };
+    bootimg::assemble(&f, "", b"old kernel", b"old ramdisk", SECOND).unwrap()
+}
+
+fn android_image() -> Vec<u8> {
+    let f = bootimg::Fields { kernel_addr: 0x10008000, ramdisk_addr: 0x11000000, second_addr: 0x10f00000, tags_addr: 0x10000100, page_size: 2048, os_version: 0, cmdline: "console=ttyFIQ0 androidboot.selinux=permissive".into() };
+    bootimg::assemble(&f, "", b"android kernel", b"android ramdisk", b"android dtb").unwrap()
+}
+
+#[test]
+fn update_test_boot_and_commit() {
+    let d = temp("full");
+    let (v0, v1) = (version("0.1.0", b"ui 0.1.0"), version("0.1.1", b"ui 0.1.1"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.startup();
+    assert_eq!(u.status.state, State::Idle);
+    assert_eq!(u.status.slot, Some(Slot::Recovery));
+    assert_eq!(u.status.slots, Some((Some("0.1.0".into()), None)));
+    assert!(!u.status.rollback_available, "the boot partition holds no version to go back to");
+
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    // the running image went to boot, the new one (this panel's second stage) to recovery, the BCB is clear
+    assert_eq!(&u.sys.boot[..v0.image().len()], &v0.image()[..]);
+    assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..], "not the image the build would make");
+    assert!(!u.sys.bcb);
+    assert_eq!(note(&u).unwrap().phase, "ready");
+    let set = u.paths.set("0.1.1");
+    assert_eq!(std::fs::read(set.join("panelos-ui.squashfs")).unwrap(), b"ui 0.1.1");
+    assert_eq!(std::fs::read(set.join("manifest.json")).unwrap(), v1.manifest);
+    assert!(!u.paths.staging("0.1.1").exists());
+    let locked = u.sys.locked.borrow().clone();
+    assert!(locked.contains(&set) && locked.contains(&set.join("panelos-web.squashfs")) && locked.contains(&u.paths.system()));
+    assert_eq!(u.status.slots, Some((Some("0.1.1".into()), Some("0.1.0".into()))));
+
+    // the restart waits for a quiet moment
+    u.command(Command::Restart { now: false });
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty());
+    u.tick(true);
+    assert_eq!(u.sys.restarts, vec![true], "a one-shot restart into recovery");
+    assert_eq!(u.status.state, State::Restarting);
+    assert_eq!(note(&u).unwrap().phase, "restarting");
+
+    // the new system: test boot, health check, commit
+    let mut n = after_restart(u, &v1, "boot-2");
+    assert_eq!(n.status.state, State::Testing);
+    assert_eq!(n.status.slot, Some(Slot::Recovery));
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing);
+    let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
+    assert!(seen.wifi && seen.frame && !seen.ha);
+    n.health(Health { wifi: false, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Testing, "every check at the same time");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    assert!(n.sys.bcb, "the new version is the default now");
+    assert!(note(&n).is_none() && !n.paths.notes.join("health.json").exists());
+    assert_eq!(read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().result, "installed");
+    assert!(n.status.rollback_available);
+    assert_eq!(n.status.to_json()["state"], "installed");
+
+    // after another app start the result stays
+    let mut again = after_restart(n, &v1, "boot-2");
+    assert_eq!(again.status.state, State::Installed);
+    // roll back: BCB clear, plain restart into boot
+    again.command(Command::Rollback);
+    assert!(!again.sys.bcb);
+    assert_eq!(again.sys.restarts, vec![false]);
+    let back = after_restart(again, &v0, "boot-3");
+    assert_eq!(back.status.slot, Some(Slot::Boot));
+    assert_eq!(back.status.state, State::Idle);
+    assert!(!back.status.rollback_available);
+}
+
+#[test]
+fn a_failed_test_boot_is_reported_by_the_previous_version() {
+    let d = temp("failed");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true });
+    u.tick(false);
+    assert_eq!(u.sys.restarts, vec![true]);
+    // the new system came up, saw Wi-Fi, never Home Assistant; S41testboot restarted it; boot = 0.1.0
+    let mut n = after_restart(u, &v1, "boot-2");
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.sys.bcb = false;
+    let back = after_restart(n, &v0, "boot-3");
+    assert_eq!(back.status.slot, Some(Slot::Boot));
+    assert_eq!(back.status.state, State::Failed);
+    let err = back.status.error.clone().unwrap();
+    assert!(err.contains("did not log in to Home Assistant") && err.contains("went back to 0.1.0"), "{err}");
+    assert_eq!(back.notice.as_ref().unwrap().0, "Update failed");
+    assert!(note(&back).is_none());
+    // kept as the last result until the next stage or cancel
+    let mut again = after_restart(back, &v0, "boot-3");
+    assert_eq!(again.status.state, State::Failed);
+    again.command(Command::Cancel);
+    assert_eq!(again.status.state, State::Idle);
+    assert!(again.status.error.is_none());
+}
+
+#[test]
+fn a_test_boot_that_never_ran() {
+    let d = temp("never");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true });
+    u.tick(false);
+    // the new kernel never got as far as the app: the fallback starts boot
+    u.sys.bcb = false;
+    let back = after_restart(u, &v0, "boot-2");
+    assert_eq!(back.status.state, State::Failed);
+    assert!(back.status.error.as_ref().unwrap().contains("did not start on this panel"));
+}
+
+#[test]
+fn power_cuts_during_the_update() {
+    let d = temp("cuts");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    // a power cut while waiting for the restart: the panel starts boot (BCB clear), still ready
+    let mut n = after_restart(u, &v0, "boot-2");
+    assert_eq!(n.status.slot, Some(Slot::Boot));
+    assert_eq!(n.status.state, State::ReadyToRestart);
+    assert_eq!(note(&n).unwrap().boot_id, "boot-2");
+    // a power cut while writing: reported, nothing to retry automatically
+    let mut w = note(&n).unwrap();
+    w.phase = "writing".into();
+    write_json(&n.paths.notes.join("trying.json"), &w).unwrap();
+    n.sys.recovery = slot_with(b"half written");
+    let back = after_restart(n, &v0, "boot-3");
+    assert_eq!(back.status.state, State::Failed);
+    assert!(back.status.error.as_ref().unwrap().contains("interrupted while it was being written"));
+    // the app ending while it wrote (the same boot)
+    let d2 = temp("cuts-app");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d2, &v0, &v0.image(), ha);
+    write_json(&u.paths.notes.join("trying.json"), &Note { version: "0.1.1".into(), from: "0.1.0".into(), id: v1.id(), phase: "writing".into(), boot_id: "boot-1".into(), time: 0, android_kept: false }).unwrap();
+    u.startup();
+    assert_eq!(u.status.state, State::Failed);
+    assert!(u.status.error.as_ref().unwrap().contains("app ended"));
+}
+
+#[test]
+fn an_app_restart_keeps_the_ready_state() {
+    let d = temp("app-restart");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    let n = after_restart(u, &v0, "boot-1");
+    assert_eq!(n.status.state, State::ReadyToRestart);
+    assert_eq!(n.status.target.as_deref(), Some("0.1.1"));
+}
+
+#[test]
+fn downloads_resume_and_restart() {
+    let d = temp("resume");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", &b"new ui ".repeat(50)));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 2);
+    *ha.cut_once.borrow_mut() = Some(("panelos-ui.squashfs".into(), 120));
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    let reqs = u.fetch.requests.borrow().clone();
+    assert!(reqs.iter().any(|(f, from)| f.ends_with("panelos-ui.squashfs") && *from > 0), "{reqs:?}");
+    assert_eq!(std::fs::read(u.paths.set("0.1.1").join("panelos-ui.squashfs")).unwrap(), v1.ui);
+
+    // a server that ignores the range: the file starts again
+    let d = temp("norange");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    *ha.cut_once.borrow_mut() = Some(("ramdisk.cpio.xz".into(), 50));
+    ha.ignore_range.set(true);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+
+    // a part left half-fetched by an earlier try is fetched from where it ended
+    let d = temp("left");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.startup();
+    let staging = u.paths.staging("0.1.1");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("panelos-web.squashfs.part"), &v1.web[..400]).unwrap();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert!(u.fetch.requests.borrow().iter().any(|(f, from)| f.ends_with("panelos-web.squashfs") && *from == 400));
+}
+
+#[test]
+fn packages_refused_before_anything_is_written() {
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let cases: Vec<(&str, Box<dyn Fn(&mut FakeHa) + '_>, &str)> = vec![
+        ("other-key", Box::new(|ha| v1.serve(ha, 3)), "does not trust"),
+        (
+            "bad-part",
+            Box::new(|ha| {
+                v1.serve(ha, 1);
+                ha.files.insert("/api/panelos/update/0.1.1/panelos-web.squashfs".into(), b"web bundle".repeat(100).iter().map(|b| b ^ 1).collect());
+            }),
+            "does not match its signed checksum",
+        ),
+        (
+            "wrong-version",
+            Box::new(|ha| {
+                let v2 = version("0.1.2", b"ui");
+                v2.serve(ha, 1);
+                for name in ["manifest.json", "manifest.sig"] {
+                    let data = ha.files[&format!("/api/panelos/update/0.1.2/{name}")].clone();
+                    ha.files.insert(format!("/api/panelos/update/0.1.1/{name}"), data);
+                }
+            }),
+            "but the package is 0.1.2",
+        ),
+        ("missing", Box::new(|_| {}), "404"),
+    ];
+    for (name, setup, want) in cases {
+        let d = temp(&format!("refused-{name}"));
+        let mut ha = FakeHa::default();
+        setup(&mut ha);
+        let mut u = panel(&d, &v0, &old_image(), ha);
+        u.startup();
+        let before = (u.sys.recovery.clone(), u.sys.boot.clone());
+        stage(&mut u, "0.1.1");
+        assert_eq!(u.status.state, State::Failed, "{name}");
+        assert!(u.status.error.as_ref().unwrap().contains(want), "{name}: {:?}", u.status.error);
+        assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before, "{name}: a slot was written");
+        assert!(u.sys.bcb, "{name}: the BCB changed");
+        assert!(note(&u).is_none());
+    }
+    // an update from a version older than min_from
+    let d = temp("refused-old");
+    let mut ha = FakeHa::default();
+    let v1 = version("0.1.1", b"ui");
+    v1.serve(&mut ha, 1);
+    let mut old = version("0.0.9", b"ui");
+    old.manifest = manifest_for("0.0.9", "0.0.1", &old.kernel, &old.ramdisk, &old.ui, &old.web);
+    let mut u = panel(&d, &old, &old_image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert!(u.status.error.as_ref().unwrap().contains("updates only from 0.1.0"), "{:?}", u.status.error);
+}
+
+#[test]
+fn space_and_size_checks() {
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let d = temp("space");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.sys.free = 10 << 20;
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert!(u.status.error.as_ref().unwrap().contains("Not enough space"), "{:?}", u.status.error);
+    assert!(u.sys.bcb);
+    // an image that would not fit the boot partition as the next fallback
+    let d = temp("size");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.sys.boot.truncate(4096);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert!(u.status.error.as_ref().unwrap().contains("does not fit this panel's boot partition"), "{:?}", u.status.error);
+    // a system without the id on its command line cannot tell its slot
+    let d = temp("noid");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.sys.cmdline = "console=ttyS2 rdinit=/init".into();
+    u.startup();
+    assert_eq!(u.status.slot, None);
+    stage(&mut u, "0.1.1");
+    assert!(u.status.error.as_ref().unwrap().contains("cannot tell which partition"));
+}
+
+#[test]
+fn cancel_during_the_download() {
+    let d = temp("cancel");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let flag = leak();
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    ha.cancel_at = Some(("panelos-web.squashfs".into(), 300, flag));
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.cancel = flag;
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Idle);
+    assert!(!u.paths.staging("0.1.1").exists());
+    assert!(u.sys.bcb && note(&u).is_none());
+    // cancel when ready: the next restart starts boot, the running version
+    flag.store(false, Ordering::SeqCst);
+    u.fetch.cancel_at = None;
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    u.command(Command::Cancel);
+    assert_eq!(u.status.state, State::Idle);
+    assert!(note(&u).is_none() && !u.sys.bcb);
+}
+
+#[test]
+fn a_failed_write_leaves_the_running_version_as_the_default() {
+    let d = temp("writefail");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.sys.fail_recovery_writes = 2;
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Failed);
+    assert!(u.status.error.as_ref().unwrap().contains("Writing PanelOS 0.1.1 to the recovery partition failed"));
+    assert!(!u.sys.bcb, "boot holds the running version");
+    assert_eq!(&u.sys.boot[..v0.image().len()], &v0.image()[..]);
+    assert!(note(&u).is_none());
+    // one failed write is tried again
+    let d = temp("writeonce");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    u.sys.fail_recovery_writes = 1;
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+}
+
+#[test]
+fn from_the_boot_partition_nothing_is_copied() {
+    let d = temp("fromboot");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    // after a roll back: 0.1.0 runs from boot, recovery holds 0.1.1 (not the default)
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.sys.recovery = slot_with(&version("0.1.2", b"ui").image());
+    u.sys.bcb = false;
+    u.startup();
+    assert_eq!(u.status.slot, Some(Slot::Boot));
+    let boot = u.sys.boot.clone();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert_eq!(u.sys.boot, boot);
+    assert_eq!(&u.sys.recovery[..v1.image().len()], &v1.image()[..]);
+}
+
+#[test]
+fn with_the_stock_android_kept() {
+    let d = temp("android");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    // a set of the running version (installed by an earlier update)
+    std::fs::create_dir_all(u.paths.set("0.1.0")).unwrap();
+    u.startup();
+    assert!(u.status.android_kept);
+    assert_eq!(u.status.slots, None);
+    assert!(!u.status.rollback_available);
+    let android = u.sys.boot.clone();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    assert_eq!(u.sys.boot, android, "Android stays in boot");
+    assert!(note(&u).unwrap().android_kept);
+    u.command(Command::Restart { now: true });
+    u.tick(false);
+    let mut n = after_restart(u, &v1, "boot-2");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    // only the running version's bundles are kept
+    let sets: Vec<String> = std::fs::read_dir(n.paths.system()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+    assert_eq!(sets, vec!["0.1.1".to_string()]);
+}
+
+#[test]
+fn sets_kept_retired_and_reused() {
+    let d = temp("sets");
+    let (v0, v1) = (version("0.1.0", b"same ui"), version("0.1.1", b"same ui"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &old_image(), ha);
+    // the running version's set (with the same UI bundle), an old one and a leftover
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("panelos-ui.squashfs"), &v0.ui).unwrap();
+    std::fs::write(s0.join("panelos-web.squashfs"), &v0.web).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::create_dir_all(u.paths.set("0.0.5")).unwrap();
+    std::fs::create_dir_all(u.paths.system().join(".new-0.1.1")).unwrap();
+    std::fs::create_dir_all(u.paths.system().join("not-a-version")).unwrap();
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    let reqs = u.fetch.requests.borrow().clone();
+    assert!(!reqs.iter().any(|(f, _)| f.ends_with("panelos-ui.squashfs")), "the unchanged bundle was fetched: {reqs:?}");
+    assert!(!reqs.iter().any(|(f, _)| f.ends_with("panelos-web.squashfs")));
+    assert_eq!(std::fs::read(u.paths.set("0.1.1").join("panelos-ui.squashfs")).unwrap(), b"same ui");
+    let mut sets: Vec<String> = std::fs::read_dir(u.paths.system()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+    sets.sort();
+    // 0.0.5 is in no slot; a folder that is no version is never touched
+    assert_eq!(sets, vec!["0.1.0", "0.1.1", "not-a-version"]);
+    // the source stays locked after the link
+    assert!(u.sys.locked.borrow().contains(&s0.join("panelos-ui.squashfs")));
+}
+
+#[test]
+fn a_damaged_bundle_is_fetched_again() {
+    let d = temp("repair");
+    let v0 = version("0.1.0", b"ui of 0.1.0");
+    let mut ha = FakeHa::default();
+    v0.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("panelos-ui.squashfs"), b"ui of 0.1.X").unwrap();
+    std::fs::write(s0.join("panelos-web.squashfs"), &v0.web).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    u.startup();
+    u.check_set();
+    assert_eq!(std::fs::read(s0.join("panelos-ui.squashfs")).unwrap(), v0.ui);
+    assert_eq!(u.status.state, State::Idle);
+    let reqs = u.fetch.requests.borrow().clone();
+    assert_eq!(reqs, vec![("/api/panelos/update/0.1.0/panelos-ui.squashfs".to_string(), 0)]);
+    // Home Assistant without the version: retried later, the error says why
+    let d = temp("repair-later");
+    let mut u = panel(&d, &v0, &v0.image(), FakeHa::default());
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("panelos-web.squashfs"), &v0.web).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    u.startup();
+    u.check_set();
+    assert_eq!(u.status.state, State::Repairing);
+    assert!(u.status.error.as_ref().unwrap().contains("retrying in 10 minutes"));
+}
+
+#[test]
+fn commands_from_home_assistant() {
+    let ev = json!({"update": {"action": "stage", "version": "0.1.1", "files_url": "/api/panelos/update/0.1.1/"}});
+    assert_eq!(command_of(&ev), Some(Command::Stage { version: "0.1.1".into(), files_url: "/api/panelos/update/0.1.1/".into() }));
+    // the flat form, no files_url
+    let flat = json!({"type": "update", "action": "stage", "version": "0.1.1"});
+    assert_eq!(command_of(&flat), Some(Command::Stage { version: "0.1.1".into(), files_url: "/api/panelos/update/0.1.1/".into() }));
+    assert_eq!(command_of(&json!({"update": {"action": "restart", "when": "now"}})), Some(Command::Restart { now: true }));
+    assert_eq!(command_of(&json!({"update": {"action": "restart"}})), Some(Command::Restart { now: false }));
+    assert_eq!(command_of(&json!({"update": {"action": "rollback"}})), Some(Command::Rollback));
+    assert_eq!(command_of(&json!({"type": "update", "action": "cancel"})), Some(Command::Cancel));
+    for bad in [
+        json!({"update": {"action": "stage", "version": "../../x"}}),
+        json!({"update": {"action": "stage", "version": "0.1.1", "files_url": "http://elsewhere/x/"}}),
+        json!({"update": {"action": "stage", "version": "0.1.1", "files_url": "/api/../../etc/"}}),
+        json!({"update": {"action": "explode"}}),
+        json!({"command": {"key": "x"}}),
+    ] {
+        assert_eq!(command_of(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_report() {
+    let d = temp("report");
+    let v0 = version("0.1.0", b"ui");
+    let mut u = panel(&d, &v0, &old_image(), FakeHa::default());
+    u.startup();
+    let r = u.status.to_json();
+    assert_eq!(r["installed"], "0.1.0");
+    assert_eq!(r["slot"], "recovery");
+    assert_eq!(r["slots"], json!({"recovery": "0.1.0", "boot": null}));
+    assert_eq!(r["android_kept"], false);
+    assert_eq!(r["state"], "idle");
+    assert_eq!(r["target"], Value::Null);
+    assert_eq!(r["progress"], Value::Null);
+    assert_eq!(r["free_bytes"], 1u64 << 30);
+    assert_eq!(r["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(r["keys"][0]["name"], "backup");
+}
+
+#[test]
+fn the_immutable_attribute_on_a_real_file_system() {
+    // root on a file system that has it (ext4); anything else skips
+    let d = temp("chattr");
+    let f = d.0.join("x");
+    std::fs::write(&f, b"x").unwrap();
+    if panel::set_immutable(&f, true).is_err() {
+        return;
+    }
+    let removed = std::fs::remove_file(&f);
+    panel::set_immutable(&f, false).unwrap();
+    assert!(removed.is_err(), "an immutable file was removed");
+    std::fs::remove_file(&f).unwrap();
+}
