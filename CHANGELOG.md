@@ -1,5 +1,13 @@
 # Changelog
 
+## In development
+
+### Updates
+- The panel's system updates from Home Assistant (a panel running 0.1.0 or later): an update entity per panel with the version it runs, the newest it may have, release notes, install and progress; the versions come from the project's GitHub releases (looked at every 6 hours, pre-releases only when switched on) or from a package you built, uploaded on the PanelOS page or put into `panelos/updates` in the configuration folder.
+- Packages are checked before a panel gets them (signature, checksums, model, the oldest version they update, the oldest integration that may offer them) and kept unpacked in Home Assistant's cache folder, which backups leave out; only what a panel may still need is kept.
+- Automatic updates per panel, off by default: a new version is downloaded and installed by itself, and the panel restarts into it after you agree, at a time picked for each update, or within a time window, always at a quiet moment.
+- The PanelOS page's Device section has a Software card: installed and available version, release notes, Install, Restart now, Roll back, Cancel, progress, the last update (a failure with its reason), automatic updates, pre-releases and your own packages. A failed update also shows on the update entity and in a notification.
+
 ## 0.0.9
 
 **Upgrading from 0.0.8**: put the new UI bundle on the panel (`tools/build_ui_bundle.sh`, then `tools/install_bundles.sh <panel> ui`) and update the integration, then restart Home Assistant; the web bundle and the image stay as they are ([docs/home_assistant.md](docs/home_assistant.md#upgrading-from-008)).
