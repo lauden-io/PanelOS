@@ -33,6 +33,7 @@ import { TodoItem, TodoList, TodoPage } from "todo.slint";
 import { CalEvent, CalDay, CalCell, CalBoard, WallCell, CalItem, CalendarPage } from "calendar.slint";
 import { InfoNote, InfoStatus, InfoPage } from "info.slint";
 import { NotifWindow } from "notify_window.slint";
+import { RestartCard, RestartFade } from "restart_card.slint";
 import { StatusScreen, StatusPage, TopStrip } from "status.slint";
 import { VoicePage } from "voice.slint";
 import { QuickTile, QuickGroup, QuickDetails, QuickPage } from "quick.slint";
@@ -298,6 +299,17 @@ export component AppWindow inherits Window {
     in property <int> pop-count;
     in property <int> pop-look;                // the notifications page's look: 0 plain, 1 fridge, 2 pager, 3 TV news
     in property <bool> pop-until;              // until answered
+    // an update waits for its restart: the panel's card (src/restart_card.rs), and the restart's fade to black
+    in property <bool> restart-on;
+    in property <int> restart-step;            // 0 the question, 1 the day and time
+    in property <bool> restart-countdown;
+    in property <string> restart-title;
+    in property <string> restart-fact;
+    in property <string> restart-now;
+    in property <string> restart-later;
+    in property <string> restart-day;
+    in property <int> restart-minutes;
+    in property <bool> restart-fade;
     in property <float> pop-seconds: 10;
     in property <image> pop-pager;             // the pager device for the window (375 × 320)
     in property <InfoNote> info-card-note;
@@ -1723,6 +1735,10 @@ export component AppWindow inherits Window {
     NotifWindow { x: 0; y: 0; width: root.width; height: root.height;
         on: root.pop-on; notes: root.pop-notes; index: root.pop-index; count: root.pop-count; look: root.pop-look; until: root.pop-until;
         seconds: root.pop-seconds; minute: root.info-minute; pager: root.pop-pager; led: root.info-pager-led; }
+    // an update waits for its restart: placed and dimmed as the new-notification window
+    RestartCard { x: 0; y: 0; width: root.width; height: root.height;
+        on: root.restart-on; step: root.restart-step; countdown: root.restart-countdown; title: root.restart-title; fact: root.restart-fact;
+        now-label: root.restart-now; later-label: root.restart-later; day: root.restart-day; minutes: root.restart-minutes; }
     property <float> voice-k: root.voice-on ? 1 : 0;
     animate voice-k { duration: root.voice-on ? 200ms : 250ms; easing: ease-in-out; }
     if root.voice-k > 0.001: VoicePage {
@@ -1784,7 +1800,7 @@ export component AppWindow inherits Window {
         shade-step(n) => { root.p-go(root.shade-pos, n); }
     }
     // the status bar stays readable over the shade and the settings (drawn above them, theme colours there)
-    if root.set-view > 0 || root.shade-pos > 0.002 || root.pop-on: StatusBar {
+    if root.set-view > 0 || root.shade-pos > 0.002 || root.pop-on || root.restart-on: StatusBar {
         x: 16px;
         y: 10px;
         width: root.width - 32px;
@@ -1799,7 +1815,7 @@ export component AppWindow inherits Window {
         timer-hold: island.mark-hold;
         problem: !root.connected;
         quiet: root.screensaver-on;
-        on-k: root.pop-on && root.set-view == 0 && root.shade-pos < 0.002 ? 1 : root.set-view >= 3 ? 0 : (root.status-on ? 1 : root.on-k) * (1 - min(1, root.shade-pos));
+        on-k: (root.pop-on || root.restart-on) && root.set-view == 0 && root.shade-pos < 0.002 ? 1 : root.set-view >= 3 ? 0 : (root.status-on ? 1 : root.on-k) * (1 - min(1, root.shade-pos));
         left-chips: root.left-k > 0.5;
         left-k: root.left-k;
     }
@@ -2028,4 +2044,6 @@ export component AppWindow inherits Window {
     }
     // the theme crossfade's picture of the screen before the switch, over everything
     if root.shot-k > 0.001: Image { x: 0; y: 0; width: root.width; height: root.height; source: root.theme-shot; opacity: root.shot-k; }
+    // an update's restart: the whole screen fades to black and stays so until the start-up picture
+    RestartFade { x: 0; y: 0; width: root.width; height: root.height; on: root.restart-fade; }
 }

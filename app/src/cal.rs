@@ -149,7 +149,7 @@ pub fn time_zone_changed() {
 }
 
 /// Local midnight of the day of `t` (epoch seconds).
-fn midnight(t: i64) -> i64 {
+pub(crate) fn midnight(t: i64) -> i64 {
     // SAFETY: localtime_r / mktime on local values.
     unsafe {
         let tt = t as libc::time_t;
@@ -164,12 +164,12 @@ fn midnight(t: i64) -> i64 {
 }
 
 /// Local midnight `days` days after the one of `t` (DST-proof).
-fn day_after(t: i64, days: i64) -> i64 {
+pub(crate) fn day_after(t: i64, days: i64) -> i64 {
     midnight(midnight(t) + days * 86400 + 12 * 3600)
 }
 
 /// The local time `min` minutes after the midnight `day0` (whole days first, then the clock time: DST-proof).
-fn at(day0: i64, min: i64) -> i64 {
+pub(crate) fn at(day0: i64, min: i64) -> i64 {
     let base = day_after(day0, min.div_euclid(1440));
     let m = min.rem_euclid(1440);
     // SAFETY: localtime_r / mktime on local values.

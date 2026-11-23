@@ -47,6 +47,7 @@ mod mus;
 mod pages;
 mod quick;
 mod pairing;
+mod restart_card;
 mod panel_device;
 mod panel_id;
 mod platform;
@@ -1989,14 +1990,18 @@ static HA_LINKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// A quiet moment for an update's restart: no ring, no alert, no voice, no sound playing, nobody near or touching
 /// for two minutes.
 fn update_quiet(ui: &AppWindow) {
-    let quiet = with_state(|s| s.ringing.is_none() && s.critical.is_none())
+    update::set_quiet(quiet_now(ui));
+}
+
+/// The quiet moment now (an update's restart, the restart card's countdown).
+fn quiet_now(ui: &AppWindow) -> bool {
+    with_state(|s| s.ringing.is_none() && s.critical.is_none())
         && !ui.get_timers_ringing()
         && !ui.get_voice_on()
         && !voice::busy()
         && !media::flowing()
         && !sendspin::music_active()
-        && platform::idle_time() >= Duration::from_secs(update::QUIET_SECS);
-    update::set_quiet(quiet);
+        && platform::idle_time() >= Duration::from_secs(update::QUIET_SECS)
 }
 
 /// The local hour now (0..23).
@@ -3937,6 +3942,8 @@ fn tick(ui: &AppWindow) {
     if let Some((title, message)) = update::take_notice() {
         popup(ui, "panelos-update", &title, &message);
     }
+    // an update that waits for its restart: the panel's card, and the restart's fade to black
+    restart_card::tick(ui);
     // a view shown for some seconds: its time is up (back to the page before, unless a ring holds the panel)
     if VISIT.with(|v| v.get()).and_then(|v| v.show).is_some_and(|(_, until)| Instant::now() >= until) {
         end_visit(ui, false);
@@ -4362,6 +4369,7 @@ fn handle_act(ui: &AppWindow, what: &str, value: &str) {
         "timers.stop" => stop_ringing(ui, "tap"),
         "timers.more" => ring_more(ui),
         w if w.starts_with("alarms.") || w.starts_with("alarm.") => alarms::act(ui, w, value),
+        w if w.starts_with("restart.") => restart_card::act(ui, w, value),
         w if w.starts_with("synth.") => synth::act(ui, w, value),
         "home.window" => {
             let mut it = value.split(':').map(|v| v.parse::<f32>().unwrap_or(-1.0));

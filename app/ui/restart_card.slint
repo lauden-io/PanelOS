@@ -1,0 +1,143 @@
+// The restart card: an update waits for its restart (app/src/restart_card.rs). The home page's lock card 1:1 (400 wide,
+// radius 24, #1e1e22 at 97 %, its icon disc and text sizes), fixed dark in both themes, placed, dimmed and moved as the
+// new-notification window (30.1, 30.2: centred under the status bar at y 263, 55 % scrim). Step 0: the question, with
+// the countdown's line (the window's time line, 30.2) and its seconds on the countdown card. Step 1 ("At a time I pick",
+// after its normal button): the same card grows into the day row and the time drums of the calendar's edit form (37,
+// 35). No X; two 28.7 buttons, the last one the primary (Paper ground, Ink label, its icon Signal); the row is always
+// full, each label gets its room and the rest is shared; two that do not fit side by side stack, the primary below.
+
+import { Act } from "theme.slint";
+import { Icon, Jelly, TextButton } from "widgets.slint";
+import { DayRow, CalTimeDrums } from "cal_menus.slint";
+
+export component RestartCard inherits Rectangle {
+    in property <bool> on;
+    in property <int> step;                // 0 the question, 1 the day and time
+    in property <bool> countdown;          // the 15 s countdown card
+    in property <string> title;            // its own line breaks; never wraps by itself
+    in property <string> fact;             // "PanelOS 0.1.2 is ready." / "A new PanelOS is ready."
+    in property <string> now-label;
+    in property <string> later-label;
+    in property <string> day;              // "Today", "Tomorrow", "Wed 26 Nov"
+    in property <int> minutes;             // the time picked, minutes of the day
+    property <length> cy: 263px;
+    // ---- opening and closing (30.2 1:1)
+    property <float> scrim-k: root.on ? 1 : 0;
+    animate scrim-k { duration: 200ms; easing: ease-out; }
+    property <duration> op-t0;
+    property <bool> opening;
+    property <bool> closing;
+    changed on => {
+        if root.on { root.op-t0 = animation-tick(); root.opening = true; root.closing = false; root.el = 0; }
+        else { root.op-t0 = animation-tick(); root.closing = true; root.opening = false; }
+    }
+    Timer { interval: 1000ms; running: root.opening; triggered => { root.opening = false; } }
+    Timer { interval: 230ms; running: root.closing; triggered => { root.closing = false; } }
+    property <float> ot: root.opening ? (animation-tick() - root.op-t0) / 1ms : 100000;
+    property <float> ct: root.closing ? (animation-tick() - root.op-t0) / 1ms : 0;
+    property <bool> shown: root.on || root.closing;
+    property <float> k: root.closing ? 1 - 0.04 * clamp(root.ct / 160, 0, 1) * clamp(root.ct / 160, 0, 1)
+        : (0.92 + 0.08 * Jelly.edge(root.ot, 90, 260)) * Jelly.wobble(root.ot, 0.035);
+    property <float> o: root.closing ? 1 - clamp(root.ct / 160, 0, 1) : clamp(root.ot / 120, 0, 1);
+    // ---- the countdown: 15 s, then the restart by itself
+    property <float> el;
+    Timer { interval: 50ms; running: root.on && root.countdown && root.step == 0;
+        triggered => { root.el += 50; if root.el >= 15000 { root.el = 15000; Act.act("restart.timeout", ""); } } }
+    property <int> secs: clamp(Math.ceil((15000 - root.el) / 1000), 1, 15);
+    property <float> left: clamp(1 - root.el / 15000, 0, 1);
+    // ---- the question becomes the picker: the content fades in again, the card grows to it (as the calendar's
+    // details become its edit form, 200 ms)
+    property <int> was-step: root.step;
+    property <duration> m0;
+    property <bool> morphing;
+    changed was-step => { root.m0 = animation-tick(); root.morphing = true; }
+    Timer { interval: 200ms; running: root.morphing; triggered => { root.morphing = false; } }
+    property <float> mk: root.morphing ? Math.min(1, (animation-tick() - root.m0) / 120ms) : 1;
+
+    if root.shown: Rectangle {
+        background: #000000.with-alpha(0.55 * root.scrim-k);
+        // taps beside the card go nowhere (it is answered with its buttons)
+        TouchArea { }
+    }
+    if root.shown: card := Rectangle {
+        // the buttons: each its label (and glyph) plus 2 × 22 px; the rest of the 352 px row shared
+        property <length> need-l: b-later.content-width + 44px;
+        property <length> need-n: b-now.content-width + 44px;
+        property <bool> stack: card.need-l + card.need-n + 12px > 352px;
+        property <length> spare: Math.max(0px, 352px - 12px - card.need-l - card.need-n);
+        property <length> row-h: card.stack ? 48px + 12px + 48px : 48px;
+        property <length> h: root.step == 0 ? 130px + texts.preferred-height + 20px + card.row-h + 24px : 24px + 30px + 16px + 48px + 8px + 120px + 20px + card.row-h + 24px;
+        x: 40px; width: 400px; height: card.h; y: root.cy - self.height / 2;
+        animate height { duration: 200ms; easing: ease-out; }
+        border-radius: 24px;
+        background: #1e1e22f7; border-width: 1px; border-color: #ffffff17;
+        opacity: root.o;
+        transform-scale-x: root.k; transform-scale-y: root.k; transform-origin: { x: self.width / 2, y: self.height / 2 };
+        TouchArea { }
+        // ---- step 0: the icon disc, the title and the fact line (the lock card's)
+        if root.step == 0: Rectangle {
+            x: (parent.width - 88px) / 2; y: 26px; width: 88px; height: 88px; opacity: root.mk;
+            Rectangle { border-radius: 44px; background: #ffffff10; border-width: 3px; border-color: #ffffff1f; }
+            Icon { text: "\u{F06B0}"; font-size: 40px; color: #ffffff; }
+        }
+        texts := VerticalLayout {
+            visible: root.step == 0; opacity: root.mk;
+            x: 8px; y: 130px; width: parent.width - 16px; height: self.preferred-height;
+            spacing: 6px;
+            // the title's box (384) is wider than any of its lines (at most 352 by design): each line is centred by
+            // plain alignment, never by overflow
+            Text { text: root.title; font-size: 22px; font-weight: 600; color: #ffffff; horizontal-alignment: center; wrap: no-wrap; }
+            HorizontalLayout { padding-left: 16px; padding-right: 16px;
+                Text { text: root.fact + (root.countdown ? " Restarting in " + root.secs + " s." : " It starts after a restart.");
+                    font-size: 15px; color: #ffffffa8; horizontal-alignment: center; wrap: word-wrap; } }
+        }
+        // ---- step 1: when
+        if root.step == 1: Text {
+            x: 24px; y: 24px; width: parent.width - 48px; height: 30px; opacity: root.mk;
+            text: "When shall I restart?"; font-size: 22px; font-weight: 600; color: #ffffff; horizontal-alignment: center; vertical-alignment: center;
+        }
+        if root.step == 1: DayRow {
+            x: 24px; y: 70px; width: parent.width - 48px; opacity: root.mk;
+            label: "Day"; value: root.day; ground: #ffffff14; label-color: #ffffffa8; value-color: #F5F3EE; arrows: #F5F3EE;
+            step(d) => { Act.act("restart.day", d > 0 ? "1" : "-1"); }
+        }
+        if root.step == 1: CalTimeDrums {
+            x: 24px; y: 126px; width: parent.width - 48px; opacity: root.mk;
+            minutes: root.minutes; ink: #F5F3EE; font: "";
+            set(m) => { Act.act("restart.time", m); }
+        }
+        // ---- the buttons: the normal one (later, Back) and the accent one (now, Set)
+        b-later := TextButton {
+            x: 24px; y: card.h - 24px - (card.stack ? 48px + 12px + 48px : 48px);
+            width: card.stack ? 352px : card.need-l + card.spare / 2;
+            text: root.step == 0 ? root.later-label : "Back";
+            tint: #F5F3EE; tk-raised: #ffffff14; tk-pressed: #ffffff29;
+            clicked => { Act.act(root.step == 0 ? "restart.later" : "restart.back", ""); }
+        }
+        b-now := TextButton {
+            x: card.stack ? 24px : 24px + b-later.width + 12px; y: card.h - 24px - 48px;
+            width: card.stack ? 352px : card.need-n + card.spare / 2;
+            text: root.step == 0 ? root.now-label : "Set";
+            icon: root.step == 0 ? "\u{F0709}" : "";
+            primary: true; tk-text: #F5F3EE; tk-on-text: #101114;
+            clicked => { Act.act(root.step == 0 ? "restart.now" : "restart.set", ""); }
+        }
+        // ---- the countdown's time: the window's line (30.2), shrinking from the right
+        if root.countdown && root.step == 0: Rectangle {
+            x: 26px; y: parent.height - 8px - 3px; height: 3px; width: (parent.width - 52px) * root.left;
+            border-radius: 1.5px; background: #FF4A1C.with-alpha(0.65);
+        }
+    }
+}
+
+// The restart itself: the whole screen fades to black (300 ms, ease-in) and stays black until the panel's own start-up
+// picture.
+export component RestartFade inherits Rectangle {
+    in property <bool> on;
+    property <float> k: root.on ? 1 : 0;
+    animate k { duration: 300ms; easing: ease-in; }
+    if root.k > 0.001: Rectangle {
+        background: #000000.with-alpha(root.k);
+        TouchArea { }
+    }
+}
