@@ -259,6 +259,9 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     # the timers running on the panel now (Home Assistant's, so the panel shows them after a restart too)
     if (entry := find_entry(hass, panel_id)) is not None and (panel := getattr(entry, "runtime_data", None)) is not None:
         connection.send_message(websocket_api.event_message(msg["id"], {"timers": panel.timers_now()}))
+        # after a Reboot to Android: the copy of the panel's own settings, until the panel says it holds them
+        if (back := panel.settings_back()) is not None:
+            connection.send_message(websocket_api.event_message(msg["id"], {"settings": back}))
     # The critical alerts and status screens active right now.
     if (entry := find_entry(hass, panel_id)) is not None:
         for request in hass.data[DOMAIN]["house"].requests_for(panel_config(entry)["panel_id"]):
@@ -383,6 +386,9 @@ async def ws_log(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         vol.Optional("wake_words"): [str],
         # its updates: slots, state, progress, error (updates.py)
         vol.Optional("update"): dict,
+        # its own settings (a copy is kept at a Reboot to Android), and the id of a copy given back that it holds
+        vol.Optional("settings"): dict,
+        vol.Optional("settings_taken"): vol.All(str, vol.Length(max=64)),
     }
 )
 @callback

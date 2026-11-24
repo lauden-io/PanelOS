@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import json
 import logging
 import re
 import time
@@ -27,6 +28,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import UNDEFINED
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_DASHBOARD,
@@ -100,6 +102,8 @@ _CAPS_MAX = 32
 _ALARMS_MAX = 20
 # the wake words a panel reports (it listens for at most two)
 _WAKE_WORDS_MAX = 4
+# the most a panel's own settings may take (as JSON): alarms and all, a few kilobytes
+_SETTINGS_MAX = 64 * 1024
 _MISSING = object()
 
 type Send = Callable[[dict[str, Any]], None]
@@ -840,6 +844,11 @@ class Panel:
         self._pending_store: Store = Store(hass, 1, f"panelos.pending.{entry.entry_id}")
         # when they were last sent (monotonic seconds), None before the first time
         self._pending_sent: float | None = None
+        # The panel's own settings as it last reported them (None until it does), and the copy kept at a Reboot to
+        # Android ({"id", "values"}, in the same store): given back when the panel links again after a new install,
+        # until it says it holds them.
+        self.settings: dict[str, Any] | None = None
+        self.settings_copy: dict[str, Any] | None = None
         self.skip: list[str] = []
         self.resources: list[dict[str, Any]] = []
         self._skip_task: asyncio.Task | None = None
@@ -860,6 +869,38 @@ class Panel:
         data = await self._pending_store.async_load()
         alarms = data.get("alarms") if isinstance(data, dict) else None
         self.pending_alarms = alarms if isinstance(alarms, list) else None
+        copy = data.get("settings") if isinstance(data, dict) else None
+        ok = isinstance(copy, dict) and isinstance(copy.get("id"), str) and isinstance(copy.get("values"), dict)
+        self.settings_copy = copy if ok else None
+
+    def _pending_data(self) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if self.pending_alarms is not None:
+            data["alarms"] = self.pending_alarms
+        if self.settings_copy is not None:
+            data["settings"] = self.settings_copy
+        return data
+
+    async def async_keep_settings(self) -> None:
+        """Keeps a copy of the panel's own settings before a Reboot to Android (the stock firmware removes PanelOS):
+        stored at once, given back when the panel links again after a new install (`settings_back`)."""
+        if self.settings is None:
+            raise HomeAssistantError(f"The PanelOS panel '{self.panel_id}' has not sent its settings yet; try again in a moment")
+        self.settings_copy = {"id": dt_util.utcnow().isoformat(), "values": dict(self.settings)}
+        await self._pending_store.async_save(self._pending_data())
+
+    def settings_back(self) -> dict[str, Any] | None:
+        """The kept copy for the panel's subscription, None without one."""
+        return dict(self.settings_copy) if self.settings_copy is not None else None
+
+    @callback
+    def _settings_reported(self, own: Any, taken: Any) -> None:
+        if isinstance(own, dict) and len(json.dumps(own)) <= _SETTINGS_MAX:
+            self.settings = own
+        if self.settings_copy is not None and taken == self.settings_copy["id"]:
+            # the panel holds the copy given back: done with it
+            self.settings_copy = None
+            self._pending_store.async_delay_save(self._pending_data, 1)
 
     @callback
     def set_pending_alarms(self, alarms: list[dict[str, Any]], cancelled: list[dict[str, Any]] | None = None) -> bool:
@@ -869,7 +910,7 @@ class Panel:
         only; the panel ends their snooze too, also for an alarm that was off already (a once alarm that rang).
         """
         self.pending_alarms = alarms
-        self._pending_store.async_delay_save(lambda: {"alarms": alarms}, 1)
+        self._pending_store.async_delay_save(self._pending_data, 1)
         return self._send_pending(force=True, cancelled=cancelled)
 
     @callback
@@ -893,7 +934,7 @@ class Panel:
             return
         if [_alarm_key(a) for a in reported] == [_alarm_key(a) for a in self.pending_alarms]:
             self.pending_alarms = None
-            self._pending_store.async_delay_save(lambda: {}, 1)
+            self._pending_store.async_delay_save(self._pending_data, 1)
         else:
             self._send_pending()
 
@@ -971,6 +1012,7 @@ class Panel:
             "states": dict(self.states),
             "options": {k: list(v) for k, v in self.options.items()},
             "update": self.update,
+            "settings": self.settings,
             "ever": self._ever_connected or self.connected,
             "gone_since": None if self.connected else self._gone_since,
         }
@@ -985,6 +1027,7 @@ class Panel:
             self.states.update(old["states"])
             self.options.update(old["options"])
             self.update = old.get("update")
+            self.settings = old.get("settings")
             self._ever_connected = bool(old["ever"])
             if self._ever_connected and not self.connected:
                 # away during the reload: the grace runs from when it went away (or from the reload)
@@ -1310,6 +1353,8 @@ class Panel:
         elif self.pending_alarms is not None:
             # a report without alarms (an older panel or between): the kept ones go again
             self._send_pending()
+        if "settings" in msg or "settings_taken" in msg:
+            self._settings_reported(msg.get("settings"), msg.get("settings_taken"))
         if isinstance(player := msg.get("music_player"), str) and player != self.music_player:
             self.music_player = player[:_TEXT_MAX]
         if isinstance(dashboard := msg.get("dashboard"), str) and dashboard != self.web_dashboard:

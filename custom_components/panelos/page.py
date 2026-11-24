@@ -24,7 +24,8 @@ For administrators. The page uses these websocket commands:
   next user that subscribes for the panel is kept; not for a panel that
   reports its user);
 * ``panelos/page/update`` (``updates.py``): check for updates, install,
-  restart now, roll back, cancel, the restart time, pre-releases.
+  restart now, roll back, cancel, the restart time, pre-releases, reboot to
+  Android.
 
 The panel sends that picture with ``panelos/screen`` when its subscription
 asks for it (command ``screenshot``).
