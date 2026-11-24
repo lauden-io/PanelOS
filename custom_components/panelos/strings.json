@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add a PanelOS panel",
-        "description": "Adds a panel running PanelOS as a device with its display, settings and sensors, and sets what its assistant mode shows; its dashboard is set in the options or on the PanelOS page. The panel's voice satellite comes with the ESPHome integration and is shown as connected via this device.",
+        "description": "Adds a panel running PanelOS with its display, settings and sensors, and what its assistant mode shows. Its dashboard is set in the options or on the PanelOS page; its voice satellite comes with the ESPHome integration.",
         "data": {
           "panel_id": "Panel ID (the panel's name, nspanel-pro for a panel without one)",
           "weather_entity": "Weather",
@@ -43,10 +43,10 @@
         },
         "data_description": {
           "dashboard": "Which dashboard the panel shows. \"Chosen on the panel\" leaves it to the panel's Dashboard entity.",
-          "show_header": "The dashboard's top bar with its title and the tabs of its views. Without it the dashboard gets the whole screen, but its views can only be reached through links on the dashboard.",
+          "show_header": "The dashboard's top bar with its title and view tabs. Without it the dashboard fills the screen, and its other views open only through links on it.",
           "show_sidebar": "Home Assistant's menu (all dashboards, settings and other pages). Without it the panel stays on the chosen dashboard.",
           "zoom": "How large the dashboard is drawn on the panel; below 100 % more fits on the screen.",
-          "loading_screen": "While a dashboard loads, the panel shows its loading screen and reveals the dashboard once it is complete. Off: Home Assistant's own start-up shows instead and the dashboard appears while it loads, sooner but unfinished at first.",
+          "loading_screen": "The panel's loading screen until the dashboard is complete. Off: Home Assistant's own start-up shows, and the dashboard appears sooner but unfinished at first.",
           "skip_unused_resources": "With this on, the panel loads only the card resources the dashboard it shows needs, so it opens faster.",
           "keep_resources": "For a resource the dashboard needs although its name does not match any of its cards."
         }
@@ -61,16 +61,16 @@
       },
       "sensor_reporting": {
         "title": "Sensor reporting",
-        "description": "How much a sensor must change before the panel sends Home Assistant a new value. Every value sent is a row in the recorder's database (history, logbook, statistics). Lower numbers give finer history and quicker automations but more database writes; higher numbers mean fewer writes but only larger changes show up. The panel's own brightness, theme and Wi-Fi roaming do not depend on these.",
+        "description": "How much a value must change before the panel sends it to Home Assistant. Lower: finer history and quicker automations, but more database writes. The panel's own brightness, theme and Wi-Fi roaming do not depend on these.",
         "data": {
           "illuminance_change": "Illuminance",
           "soc_temperature_change": "SoC temperature",
           "wifi_signal_change": "Wi-Fi signal"
         },
         "data_description": {
-          "illuminance_change": "Change from the last value sent, in percent, and at least 5 lx, so the noise of a dark room is not sent. The panel checks the light twice a second and sends at most one change in 10 seconds, and the value again every 10 minutes. Lower: finer light history and automations that react to small changes. Higher: fewer writes; automations see only bigger changes.",
-          "soc_temperature_change": "The processor temperature is read every minute and averaged over about five minutes; a new value is sent when the average moves at least this much. Lower: detailed temperature history. Higher: fewer writes; only larger warming or cooling shows up.",
-          "wifi_signal_change": "The signal is read every minute and averaged over about five minutes; a new value is sent when the average moves at least this much. Lower: detailed history, useful for finding weak spots. Higher: fewer writes; short dips do not show up."
+          "illuminance_change": "In percent of the last value sent, and at least 5 lx. At most one value in 10 seconds; the value is also sent again every 10 minutes.",
+          "soc_temperature_change": "The processor temperature, averaged over about five minutes: a new value is sent when the average moves at least this much.",
+          "wifi_signal_change": "The signal, averaged over about five minutes: a new value is sent when the average moves at least this much. Lower helps to find weak spots."
         }
       }
     }

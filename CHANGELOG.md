@@ -49,6 +49,7 @@
 - A calendar page's settings have one list of calendars: the ones ticked are the ones the page shows, and the calendar chip on the panel switches the same ones on and off. Every calendar of Home Assistant is ticked unless ticked off, the ones added later too; a calendar page from before shows what it showed (the calendars it did not have come switched off). Before, one list chose the page's calendars and another the ones shown.
 - A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. Under Device the row that says why has the same dot. The All panels cards show it too, and with several panels the panel list and the panel switcher.
 - The PanelOS page's Display section has a Boot card: the panel's boot sound on or off and, while it is on, its volume; also as the Boot sound switch and the Boot sound volume number of the panel's device.
+- The explanations on the PanelOS page (the ⓘ texts, the update steps and the update history) and in the integration's settings dialogs are short and plain.
 
 ### Panel app
 - No black screen between the start logo and the start page.

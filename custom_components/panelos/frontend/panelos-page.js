@@ -1501,7 +1501,7 @@ class PanelOSPage extends HTMLElement {
       return !t ? "" : m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
     };
     const strip = (s) => String(s || "").replace(/[*_`#>]/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
-    return this._card("Notifications", { info: `Home Assistant's notifications. A new one shows on ${this._pname(p)} as it comes (Alerts → New notifications); here are the ones there now.` },
+    return this._card("Notifications", { info: `Home Assistant's notifications on ${this._pname(p)} now. How new ones show is set in Alerts.` },
       list.length ? h("div", { class: "below" }, list.map((n, k) => {
         const text = strip(n.message);
         // with a title: the title and the text under it; without one: the text itself
@@ -3556,7 +3556,7 @@ class PanelOSPage extends HTMLElement {
     const live = p.connected && !upd;
     return h("div", { class: "pv" },
       h("div", { class: "pv-title" }, h("span", { class: `state${live && !this._use.paused ? " on" : ""}` }, h("b")), upd ? "Updating" : p.connected ? (this._use.paused ? "Paused" : "Live") : "Offline",
-        h("span", { class: "rinfo" }, this._infoBtn("pv", "What the panel's screen shows now, live while you use this page. After a minute without use it stops on the last picture and goes on when you use the page again. Tap the screen to wake it."))),
+        h("span", { class: "rinfo" }, this._infoBtn("pv", "The panel's screen, live while you use this page; after a minute without use it pauses. Tap the picture to wake the panel."))),
       this._deviceNode(p, size, { arrows: true }),
       h("div", { class: "pv-acts" },
         this._btn("Wake", () => this._command(p, "screen", true), { cls: "small", icon: "gesture-tap", disabled: !live }),
@@ -3610,9 +3610,9 @@ class PanelOSPage extends HTMLElement {
       hero,
       h("section", { class: "card only-narrow pv-card" }, this._previewBlock(p, { width: Math.min((this.clientWidth || 360) - 64, 330), height: 330 })),
       this._notLoadedCard(p),
-      this._card("Right now", { info: "Live values from the panel. In Home Assistant they are entities of the panel's device, so automations can use them." },
+      this._card("Right now", { info: "Live values from the panel. Each is also an entity in Home Assistant, ready for automations." },
         h("div", { class: "glance" }, tiles)),
-      this._card("Alerts and status now", { info: "Critical alerts and status screens that are on at this moment on this panel. They are set in Alerts." },
+      this._card("Alerts and status now", { info: "Critical alerts and status screens on this panel right now. They are set up in Alerts." },
         crit.length || ownCrit.length || stat.length
           ? h("div", { class: "below" }, [
             ...crit.map((c) => this._row(this._ename(c.entity_id), null, { lead: h("span", { class: "lead on" }, icon(this._eicon(c.entity_id))), sub: "Critical alert", keep: true })),
@@ -3666,7 +3666,7 @@ class PanelOSPage extends HTMLElement {
     return [
       this._hero("Pages", [h("span", null, this._pname(p)), h("span", null, `${shown} of ${pages.length} shown`), this._syncLine(p)]),
       this._card("Swipe order", {
-        info: "The panel shows these pages in this order; swipe left and right between them. After the last page the first comes again, in both directions. The first page is the start page and always stays first. A page type can be added more than once, for example two Custom pages with different backgrounds. A hidden page keeps its settings.",
+        info: "Swipe through the pages in this order; after the last comes the first again. The first is the start page, and a hidden page keeps its settings.",
         acts: this._btn("Add a page", () => this._openSheet({ kind: "catalogue", panel: p.entry_id }), { cls: "small", icon: "plus", disabled: pages.length >= max, title: pages.length >= max ? `At most ${max} pages` : null }),
       },
       h("div", { class: "plist" }, pages.map((page, i) => {
@@ -3697,7 +3697,7 @@ class PanelOSPage extends HTMLElement {
     const modes = p.select_options?.display_mode || [];
     return this._card("Dashboard", {
       sub: "A Home Assistant dashboard in the web view",
-      info: "The panel can show a Home Assistant dashboard instead of its own pages, custom cards included. It is logged in as its own Home Assistant user: dashboards for administrators only, or views shown only to some users, stay empty on it. \"Chosen on the panel\" leaves the choice to the panel's Dashboard entity.",
+      info: "The panel logs in as its own user: dashboards or views that user may not see stay empty. \"Chosen on the panel\" follows the panel's Dashboard entity.",
     },
     modes.length ? this._row("The panel shows", this._seg(modes.map((m) => [m, m]), s.display_mode, (v) => this._command(p, "display_mode", v), { label: "Display mode" })) : null,
     this._row("Dashboard", this._dropdown((this._data.dashboards || []).map((d) => [d.value, d.label]), st.dashboard || "", (v) => this._options(p, { dashboard: v }, { optimistic: (x) => { x.dashboard = v; } }), { label: "Dashboard" })),
@@ -3718,7 +3718,7 @@ class PanelOSPage extends HTMLElement {
     const saved = out.reduce((sum, r) => sum + (r.size || 0), 0);
     const rows = [this._row("Load only the cards it uses", this._toggle(st.skip_unused, (v) => this._options(p, { skip_unused_resources: v }, { optimistic: (x) => { x.skip_unused = v; } }), { label: "Load only the cards it uses" }), {
       sub: res.length ? `${res.length - out.length} of ${res.length} card resources load${saved ? ` · ${mb(saved)} left out` : ""}` : null,
-      info: "The panel loads only the card resources the dashboard it shows uses, so it opens faster. Switch one on if a card stays empty.",
+      info: "The dashboard opens faster. If a card stays empty, switch its resource on below.",
     })];
     if (res.length) {
       rows.push(h("div", { class: "row stack" }, h("div", { class: "res" }, res.map((r) => {
@@ -3900,8 +3900,8 @@ class PanelOSPage extends HTMLElement {
         return { id: k, name: b.name, pic: this._lookPic(p, `bg-${k}`, () => svgNode(bgArt(k, this._plainMode(p)))), disabled: !ok, why: ok ? null : this._reason(p, "images") };
       });
       return this._card("Background", { info: weather
-        ? "The backgrounds follow the real weather and the time of day. Plain is one colour, the panel's own dark or light ground, as its theme is. Until one is chosen here, this page has the first Custom page's background. The synthwave cars and the real sun and moon follow the Custom page's settings; the panel shows one synthwave scene, chosen by the first page with a synthwave background."
-        : "The backgrounds follow the real weather and the time of day. Plain is one colour, the panel's own dark or light ground, as its theme is. The panel shows one synthwave scene, chosen by the first page with a synthwave background." },
+        ? "Backgrounds follow the weather and the time of day; Plain follows the panel's theme. Without a pick here, this page takes the first Custom page's background, and its cars and sun settings. The panel shows one synthwave scene: the first synthwave page's."
+        : "Backgrounds follow the weather and the time of day; Plain follows the panel's theme. The panel shows one synthwave scene: the first synthwave page's." },
         this._lookPicker(items, cur, (k) => {
           const b = BACKGROUNDS[k];
           const next = { ...o, theme: b.theme };
@@ -3920,9 +3920,9 @@ class PanelOSPage extends HTMLElement {
           { info: "On: the sun and the moon stand where they really are in the sky. Off: they keep a fixed place." }),
           // the panel's own switches (its entities): the same on every weather page of the panel
           BACKGROUNDS[cur].theme <= 2 ? this._row("Rain on the glass", this._toggle(ps.rain_on_glass !== false, (v) => this._command(p, "rain_on_glass", v), { label: "Rain on the glass" }),
-            { info: "Drops on the glass while it rains, over the photo backgrounds only. This switch is the panel's: it applies to all its pages." }) : null,
+            { info: "Raindrops on the glass when it rains, on photo backgrounds. Applies to every page of the panel." }) : null,
           this._row("Lightning", this._toggle(ps.lightning !== false, (v) => this._command(p, "lightning", v), { label: "Lightning" }),
-            { info: "Flashes and lightning bolts in thunderstorms. Turn them off if the flashes disturb anyone. This switch is the panel's: it applies to all its pages." })));
+            { info: "Flashes and bolts in thunderstorms; turn them off if they disturb anyone. Applies to every page of the panel." })));
     }
     const looks = LOOKS[page.kind] || [];
     if (looks.length < 2) return null;
@@ -4037,7 +4037,7 @@ class PanelOSPage extends HTMLElement {
       this._row("Colours", h("div", { class: "swatches", role: "radiogroup", "aria-label": "Timer colours" }, cols.map((c, k) => h("button", {
         class: `sw tslot${slot === k ? " on" : ""}`, style: { background: c }, "aria-label": `Timer ${k + 1}`, title: `Timer ${k + 1}`,
         onclick: () => { this._ui.timerSlot = slot === k ? null : k; this._render(); },
-      }, h("span", null, String(k + 1))))), { info: "The 1st, 2nd … 6th timer running at the same time each take their colour; the 7th starts again with the 1st." }),
+      }, h("span", null, String(k + 1))))), { info: "Timers running at the same time take these colours in turn; the 7th starts over." }),
       slot != null ? h("div", { class: "swatches below" }, TIMER_PALETTE.map((c) => h("button", {
         class: `sw${cols[slot].toLowerCase() === c.toLowerCase() ? " on" : ""}`, style: { background: c }, "aria-label": c, onclick: () => pick(c),
       }))) : null);
@@ -4110,7 +4110,7 @@ class PanelOSPage extends HTMLElement {
       : cur.error ? cur.error
       : !cur.available ? "Music Assistant is not set up in Home Assistant: alarms with music ring their own sound."
       : cur.added ? "Music Assistant plays on this panel."
-      : cur.sendspin ? "Music Assistant finds and pairs the panel by itself, a few seconds after the panel or Music Assistant starts."
+      : cur.sendspin ? "Music Assistant finds the panel by itself, a few seconds after either of them starts."
       : cur.by_hand ? `Add it in Music Assistant: Settings → Providers → Home Assistant MediaPlayers, choose “${name}” among its players and save.`
       : "Music Assistant does not know this panel's player yet.";
     const acts = !cur || !cur.available || cur.added || cur.error ? null
@@ -4124,7 +4124,7 @@ class PanelOSPage extends HTMLElement {
   }
 
   _editThermostat(p, page, i) {
-    return [this._card("Thermostats", { info: "The first one opens on the page; the chip at the top right lists every one of them, room by room, to pick from." },
+    return [this._card("Thermostats", { info: "The first one opens on the page; the chip at the top right switches between them." },
       this._entityList(p, i, ["climate"], { most: 8, addLabel: "Add a thermostat" }))];
   }
 
@@ -4152,11 +4152,11 @@ class PanelOSPage extends HTMLElement {
             gname ? h("small", null, `Group: ${gname}`) : null)] : [icon("plus"), "Add"]));
     }
     return [this._card("Tiles", {
-      info: `Tap a tile to choose what it controls${desk ? " and the text on its label" : ""}; drag it by its handle to move it. A page takes ${TILES_MAX} tiles: more go on another Quick controls page. A long press on the panel opens the details (brightness, colour, position).`,
+      info: `Tap a tile to choose what it controls${desk ? " and its label" : ""}; drag the handle to move it. A page holds ${TILES_MAX} tiles; for more, add another Quick controls page. On the panel, a long press opens the details.`,
       acts: this._btn("Fill from the room", () => this._fillTiles(p, i), { cls: "small", icon: "home-outline", disabled: !this._pareaId(p) || ents.length >= max, title: this._pareaId(p) ? null : "The panel has no area in Home Assistant" }),
     }, h("div", { class: "tilegrid", style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } }, slots)),
     deck ? this._card("Groups", {
-      info: "Painted frames over the switches. Automatic: neighbouring controls of one kind share a frame (lights, shutters, climate …). Off: one frame over the top row with the panel's room. Custom: tap a tile to start a group there and name it; a group without a name has no frame.",
+      info: "Painted frames over the switches. Automatic: neighbouring controls of one kind share one. Off: one frame over the top row, with the room's name. Custom: tap a tile to start a group; a named group gets a frame.",
     }, this._row("Groups", this._seg([["auto", "Automatic"], ["off", "Off"], ["custom", "Custom"]], groups, (v) => this._setPageOption(p, i, "groups", v === "auto" ? undefined : v), { label: "Groups" }), { cls: "first" })) : null].filter(Boolean);
   }
 
@@ -4202,7 +4202,7 @@ class PanelOSPage extends HTMLElement {
       this._card("Picture", {},
         this._row("Opens on", this._seg([["one", "One camera"], ["all", "All cameras"]], o.view === "all" ? "all" : "one", (v) => this._setPageOption(p, i, "view", v), { label: "Opens on" })),
         this._row("Fit", this._seg([["whole", "Whole picture"], ["fill", "Fill the screen"]], o.fit === "whole" ? "whole" : "fill", (v) => this._setPageOption(p, i, "fit", v), { label: "Fit" }))),
-      this._card("Visitor alert", { info: "When this sensor turns on, the panel wakes on this page with its camera shown big and rings (in do not disturb only if the doorbell may come through there). With a door chosen, holding the button on the picture opens it. With a speaker at the door, the microphone on the picture offers the replies; a tap on one says it on that speaker." },
+      this._card("Visitor alert", { info: "When the sensor turns on, the panel shows this camera big and rings; in do not disturb only if the doorbell may come through. Hold the button on the picture to open the door; the microphone there plays a reply on the door speaker." },
         this._row("Opens when", this._entityButton(o.ring || "", { title: "Opens when", domains: ["binary_sensor"], none: "Never", p, onPick: (v) => this._setPageOption(p, i, "ring", v || undefined) })),
         this._row("Door to open", this._entityButton(o.lock || "", { title: "Door to open", domains: ["lock", "cover"], none: "None", p, onPick: (v) => this._setPageOption(p, i, "lock", v || undefined) })),
         ...this._doorReplies(p, page, i)),
@@ -4314,12 +4314,12 @@ class PanelOSPage extends HTMLElement {
         this._setPage(p, i, { entities: [...cur, id] });
       }
     };
-    return [this._card("Calendars", { info: "The calendars the page shows. The calendar chip on the panel switches the same ones on and off." },
+    return [this._card("Calendars", { info: "The calendars the page shows; the calendar chip on the panel switches the same ones." },
       // each calendar in the colour the panel gives it (Home Assistant's, else the panel's own by its place)
       all.length ? this._multi({ label: "Calendars", key: `cals:${p.entry_id}:${i}` }, all.map((e) => this._mi(on.includes(e.id), e.name, () => toggle(e.id),
         this._calTint(p, e.id, ents.indexOf(e.id))))) : h("div", { class: "empty" }, "No calendars in Home Assistant."),
       // the wall calendar's choice among the calendars shown (one switched off keeps its place in it)
-      (page.variant || 0) === 3 && on.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here. The wall calendar writes in its own five pens, not in the calendars' colours: light colours would be unreadable on its paper." }) : null,
+      (page.variant || 0) === 3 && on.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Leave out calendars with daily routines, or they fill every day. The wall calendar writes in its own five pens, because light colours would not read on its paper." }) : null,
       (page.variant || 0) === 3 && on.length ? this._multi({ label: "Written on the wall calendar", key: `wall:${p.entry_id}:${i}` }, on.map((id) => this._mi(wall.includes(id), this._ename(id), () => {
         const next = wall.includes(id) ? wall.filter((x) => x !== id) : [...wall, id];
         this._setPageOption(p, i, "wall_calendars", ents.filter((x) => next.includes(x)));
@@ -4442,7 +4442,7 @@ class PanelOSPage extends HTMLElement {
     const hasKind = (kind) => items.some((w) => w.kind === kind);
     return [
       this._card("Layout", {
-        info: "Drag a widget to move it and its corner to resize it; tap it for its settings. Widgets snap to the 4 × 4 grid and may lie on top of each other (the later one on top): check those on the panel. The panel shows the new layout at once.",
+        info: "Drag a widget to move it, or its corner to resize it; tap it for its settings. The panel shows each change at once.",
         acts: this._btn("Add a widget", () => this._openSheet({ kind: "addWidget", panel: p.entry_id, page: i }), { cls: "small", icon: "plus" }),
       },
       h("div", { class: "wbar" }, sw
@@ -4458,8 +4458,8 @@ class PanelOSPage extends HTMLElement {
       Array.isArray(page.options?.items) ? null : h("p", { class: "note", style: { margin: "0 0 14px" } }, "The panel's own layout. Any change here saves it for this page."),
       this._row("Allow editing on the panel", this._toggle(Boolean(this._settings(p).home_edit), (v) => this._options(p, { home_edit: v }, { optimistic: (s) => { s.home_edit = v; } }), { label: "Allow editing on the panel" }),
         { info: "Long press on the panel, then hold the lock." })),
-      this._card("Data", { info: weather ? "Where the widgets of this page get the weather. Without a choice here they use the panel's weather."
-        : "Where the widgets of this page get their data. Without a choice here they use the panel's weather and player." },
+      this._card("Data", { info: weather ? "Where this page's widgets get the weather."
+        : "Where this page's widgets get their data." },
         this._pageEntityRow(p, i, "Weather from", "weather", "The panel's weather"),
         !weather && hasKind(7) ? this._pageEntityRow(p, i, "Player", "media_player", "The panel's player") : null,
         !weather && hasKind(3) ? this._row("Calendars for the next event", null, { stack: true, info: EVENT_CALS_INFO }) : null,
@@ -4571,7 +4571,7 @@ class PanelOSPage extends HTMLElement {
         { cls: "first", info: "Your automations turn this screen on and off by this name. Letters, numbers and _ only." }),
       this._row("Show it", copy(show), { sub: show.replace(/\n/g, "  ").replace(/ {2,}/g, " ") , stack: false }),
       this._row("Close it", copy(clear), { sub: clear.replace(/\n/g, "  ").replace(/ {2,}/g, " ") }),
-      h("p", { class: "note", style: { margin: "6px 0 0" } }, "Add these actions to an automation or a script (Settings → Automations): the first shows this screen on its panels, the second closes it."));
+      h("p", { class: "note", style: { margin: "6px 0 0" } }, "Copy these actions into an automation or a script."));
   }
 
   _statusName(x) {
@@ -4652,7 +4652,7 @@ class PanelOSPage extends HTMLElement {
       this._hero("Alerts and status", [h("span", null, this._pname(p)), this._syncLine(p)]),
       this._card("Critical alerts", {
         sub: "Shared by every panel",
-        info: "Critical alerts take over the screen of every panel they are shown on, with sound, even in do not disturb, until they end. Sensors are suggested by their device class (smoke, gas, water leak…); with Add, any device or an automation can start one. Only the ones in this list count.",
+        info: "Critical alerts take over the screen, with sound, even in do not disturb, until they end. Safety sensors (smoke, gas, water leak …) are suggested; Add takes any device or an automation. Only the ones listed count.",
         acts: [sugg.length ? this._btn(`${sugg.length} suggested`, () => this._openSheet({ kind: "critSuggest", panel: p.entry_id }), { cls: "small", icon: "shield-alert-outline" }) : null,
           this._btn("Add", () => this._newOwnCrit(p), { cls: "small", icon: "plus" })],
       }, crit.length || own.length ? [...crit, ...own] : h("div", { class: "empty" }, "No critical alerts yet."),
@@ -4660,10 +4660,10 @@ class PanelOSPage extends HTMLElement {
         this._btn("Test on this panel", () => this._test(p, "critical", first), { cls: "small", icon: "alert-octagon-outline", disabled: !first || !p.connected }))),
       this._card("Status screens", {
         sub: "Shared · on or off for this panel",
-        info: `A status screen covers the panel while something is going on (toilet occupied, someone sleeping, robot vacuum at work). Each one lists the panels it appears on.${this._has(p, "images") ? "" : ` ${this._pname(p)} shows the text and the colour, without the picture.`}`,
+        info: `A status screen covers the panel while something is going on, like someone sleeping or the vacuum at work.${this._has(p, "images") ? "" : ` ${this._pname(p)} shows it without the picture.`}`,
         acts: this._btn("Add", () => this._newStatus(p), { cls: "small", icon: "plus" }),
       }, rules.length ? rules : h("div", { class: "empty" }, "No status screens yet."), h("div", { style: { height: "8px" } })),
-      this._card("Do not disturb", { info: "Critical alerts always come through. What is not ticked here waits quietly; new notifications go into the list without a sound. Without voice answers the assistant still listens and shows its answer, without its chime and without speaking." },
+      this._card("Do not disturb", { info: "Critical alerts always come through; what is not ticked stays quiet. New notifications go to the list without a sound; without voice answers, the assistant only shows its answer." },
         this._row("When", this._seg([["off", "Off"], ["on", "On"], ["schedule", "On a schedule"]], dnd.mode, (v) => setDnd({ mode: v }), { label: "Do not disturb" })),
         dnd.mode === "schedule" ? this._row("From – to", this._times(dnd.from, dnd.to, (f, t) => setDnd({ from: f, to: t }))) : null,
         this._row("Comes through", null, { stack: true, sub: changed ? "Changed from the default" : "The default" }),
@@ -4672,7 +4672,7 @@ class PanelOSPage extends HTMLElement {
           this._ckBox(it.locked ? true : dnd.allow[it.id], it.name),
           h("span", { class: "t" }, h("span", null, it.name), it.locked ? h("small", null, "Always") : null)))),
         changed ? h("div", { class: "below" }, this._btn("Back to the default", () => setDnd({ allow: { ...DND_DEFAULT_ALLOW } }), { cls: "small ghost", icon: "restore" })) : null),
-      this._card("New notifications", { info: "The window shows in the middle, in the notifications page's look. Until answered keeps the newest in front until it is confirmed or dismissed on the panel." },
+      this._card("New notifications", { info: "The window opens in the middle, in the notifications page's look. Until answered: it stays until confirmed or dismissed on the panel." },
         this._row("Show", this._seg([["strip", "Strip at the top"], ["card", "Window"], ["off", "Only in the list"]], pops.kind, (v) => setPops({ kind: v }), { label: "New notifications" })),
         this._has(p, "speaker") ? this._row("Sound", this._toggle(pops.sound, (v) => setPops({ sound: v }), { label: "Sound" })) : null,
         pops.kind === "card" ? this._row("Until answered", this._toggle(Boolean(pops.until), (v) => setPops({ until: v }), { label: "Until answered" })) : null,
@@ -4794,11 +4794,11 @@ class PanelOSPage extends HTMLElement {
     };
     return [
       this._hero("Voice", [h("span", null, this._pname(p)), this._syncLine(p)]),
-      this._card("On the screen", { info: "While you talk to it, the assistant fills the screen in this look; when it is done, the panel goes back to the page it was on." },
+      this._card("On the screen", { info: "The assistant's look while you talk to it; afterwards the panel goes back to its page." },
         this._lookPicker(VOICE_LOOKS.map((name, k) => ({ id: k, name, pic: this._lookPic(p, `voice-${k}`, () => svgNode(ART.voice[k]())) })), st.voice_look || 0, (v) => this._options(p, { voice_look: v }, { optimistic: (s) => { s.voice_look = v; } }))),
-      this._card("Music commands", { info: "Music asked for by voice on this panel (play, next, pause, volume, stop) goes to the player picked on its music page, or always to the panel's own speaker." },
+      this._card("Music commands", { info: "Where music asked for by voice plays: the player picked on the music page, or always this panel." },
         this._row("Plays on", this._choice([["selected", "Selected player"], ["self", "This panel"]], st.voice_player || "selected", (v) => this._options(p, { voice_player: v }, { optimistic: (s) => { s.voice_player = v; } }), { label: "Plays on" }), { cls: "first" })),
-      this._card("Voice assistant", { info: "The panel's voice satellite is its own ESPHome device in Home Assistant, shown as connected via this panel. Its settings (assistant, wake word, volume, microphone) are its entities." },
+      this._card("Voice assistant", { info: "The panel's voice satellite is a device of its own in Home Assistant (ESPHome); these are its settings." },
         ents.length ? ents.map((e, k) => this._row(short(e.entity_id), control(e), { cls: k === 0 ? "first" : "", stack: e.entity_id.startsWith("select.") }))
           : h("div", { class: "empty" }, "No voice satellite is connected via this panel yet."),
         devices.length ? h("div", { class: "below", style: { paddingTop: "8px" } }, devices.map((d) => this._btn(`Open ${d.name_by_user || d.name}`, () => this._go2(`/config/devices/device/${d.id}`), { cls: "small", icon: "open-in-new" }))) : null),
@@ -4827,9 +4827,9 @@ class PanelOSPage extends HTMLElement {
     const never = s.screensaver === "Never";
     const luxFilter = (st) => st.attributes?.device_class === "illuminance";
     const whenInfo = {
-      dark: "The screensaver starts only while the room is darker than the level below. In daylight the panel keeps showing its pages.",
+      dark: "The screensaver starts only while the room is darker than the level below.",
       window: "Outside these hours the panel keeps showing its pages.",
-      night: "From sunset to sunrise at your Home Assistant location. In daytime the panel keeps showing its pages.",
+      night: "From sunset to sunrise at your Home Assistant location.",
       any: "The screensaver starts whenever nobody has used the panel for the time above.",
     }[saver.when];
     const whenRows = [this._row("When", this._select([["dark", "When the room is dark"], ["window", "Between two times"], ["night", "Sunset to sunrise"], ["any", "Any time"]], saver.when, (v) => setSaver({ when: v }), { label: "When the screensaver may start" }), { info: whenInfo, infoKey: `r:when:${saver.when}` })];
@@ -4858,7 +4858,7 @@ class PanelOSPage extends HTMLElement {
         (opts.theme || []).length ? themeRows : null,
         light ? this._row("Automatic brightness", this._toggle(s.auto_brightness, (v) => this._command(p, "auto_brightness", v), { label: "Automatic brightness" }), { sub: s.auto_brightness ? "Follows the light in the room" : null }) : null,
         !s.auto_brightness || !light ? this._row("Brightness", this._slider(typeof s.brightness === "number" ? s.brightness : 70, 1, 100, 1, (v) => this._command(p, "brightness", v), (v) => `${v} %`, { label: "Brightness" })) : null,
-        (opts.time_format || []).length ? this._row("Time format", this._seg(opts.time_format.map((t) => [t, t]), s.time_format, (v) => this._command(p, "time_format", v), { label: "Time format" }), { info: "Every clock time the panel shows: clocks, alarms, calendar, notifications. Durations stay as they are." }) : null,
+        (opts.time_format || []).length ? this._row("Time format", this._seg(opts.time_format.map((t) => [t, t]), s.time_format, (v) => this._command(p, "time_format", v), { label: "Time format" }), { info: "For every time of day the panel shows; durations do not change." }) : null,
         p.connected ? null : h("p", { class: "note", style: { margin: "0 0 14px" } }, "These are the panel's own settings: they change while it is online.")),
       this._card("Screensaver", {},
         (opts.screensaver || []).length ? this._row("Starts after", this._select(opts.screensaver, s.screensaver, (v) => this._command(p, "screensaver", v), { label: "Screensaver starts after" }), { info: "How long nobody has to touch the panel before the screensaver comes." }) : null,
@@ -4869,18 +4869,18 @@ class PanelOSPage extends HTMLElement {
       this._has(p, "proximity") ? this._card("Waking", {},
         this._row("Wake when someone comes close", this._toggle(s.proximity_wake, (v) => this._command(p, "proximity_wake", v), { label: "Wake when someone comes close" })),
         this._row("Distance", this._seg(WAKE_DISTANCES, wake, (v) => this._options(p, { wake_distance: v }, { optimistic: (x) => { x.wake_distance = v; } }), { label: "Wake distance" }),
-          { info: "How close someone comes before the panel wakes: about 30 cm (near), 40 cm (medium) or 45 cm (far). Presence uses the same distance." }),
+          { info: "About 30 cm (near), 40 cm (medium) or 45 cm (far). Presence uses the same distance." }),
         this._row("Calibrate", this._btn("Start", () => this._proxCal(p), { cls: "small", icon: "tune-vertical", disabled: !p.connected }),
-          { info: "The panel measures its sensor with nobody in front of it, then shows how far it wakes. Keep the space in front of the panel clear for about 20 seconds." })) : null,
+          { info: "Keep the space in front of the panel clear for about 20 seconds; then it shows how far it wakes." })) : null,
       this._has(p, "touch") ? this._card("Touch", {},
         this._row("Child lock", this._toggle(Boolean(s.child_lock), (v) => this._command(p, "child_lock", v), { label: "Child lock" }),
-          { info: "Touches do nothing until someone holds the lock on the panel for 3 seconds. Voice works as usual. Once unlocked, the panel locks again after a minute without a touch." })) : null,
+          { info: "Touches do nothing until the lock on the panel is held for 3 seconds; a minute after the last touch it locks again. Voice still works." })) : null,
       // (a panel that reports the switch: PanelOS 0.1.0 and later); its volume below it while it is on
       this._has(p, "speaker") && typeof s.boot_sound === "boolean" ? this._card("Boot", {},
         this._row("Boot sound", this._toggle(s.boot_sound, (v) => this._command(p, "boot_sound", v), { label: "Boot sound" }),
           { info: "A short tone when the panel starts up." }),
         s.boot_sound && typeof s.boot_volume === "number" ? this._row("Volume", this._slider(s.boot_volume, 0, 100, 1, (v) => this._command(p, "boot_volume", v), (v) => `${v} %`, { label: "Boot sound volume" }),
-          { info: "The boot sound's own volume: the panel's other volumes do not change it. At 0 % it is silent." }) : null) : null,
+          { info: "Separate from the panel's other volumes." }) : null) : null,
     ];
   }
 
@@ -4917,9 +4917,9 @@ class PanelOSPage extends HTMLElement {
         this._row("Panel ID", h("span", { class: "muted wrap" }, st.panel_id || "–")),
         p.panel_user_reported
           ? this._row("Home Assistant user", h("span", { class: "muted wrap" }, p.panel_user || "–"),
-            { info: "The panel tells Home Assistant which user it is logged in as. Only this user and administrators can connect as this panel. Pairing the panel with another user moves it there." })
+            { info: "The user the panel is logged in as. Only this user and administrators can connect as this panel; pairing with another user moves it." })
           : this._row("Home Assistant user", p.panel_user != null ? this._armed(`forget:${p.entry_id}`, "Forget", "Tap again to forget", () => this._forgetUser(p), { cls: "small", icon: "account-remove-outline" }) : h("span", { class: "muted wrap" }, "–"),
-            { sub: p.panel_user || null, info: "Only this user and administrators can connect as this panel. After Forget, the next user that is not an administrator to connect as this panel is kept." }),
+            { sub: p.panel_user || null, info: "Only this user and administrators can connect as this panel. After Forget, the next user that connects and is not an administrator is kept." }),
         this._row("What it can do", null, { stack: true, sub: p.caps_reported ? "As the panel reports it" : "Not reported yet: treated as an NSPanel Pro" }),
         h("div", { class: "below muted" }, this._caps(p).map((c) => CAP_NAMES[c] || c).join(" · "))),
       this._updateCard(p),
@@ -4927,7 +4927,7 @@ class PanelOSPage extends HTMLElement {
         this._row("Signal", h("span", { style: { display: "inline-flex", gap: "10px", alignItems: "center" } }, bars, h("span", { class: "muted num" }, typeof rssi === "number" ? `${rssi} dBm` : "–"))),
         this._row("Roaming", this._toggle(st.wifi_roaming !== false, (v) => this._options(p, { wifi_roaming: v }, { optimistic: (x) => { x.wifi_roaming = v; } }), { label: "Roaming" }),
           { info: "The panel switches by itself to a clearly stronger access point of the same Wi-Fi network." })),
-      this._card("Sensors", { info: "Every value the panel sends is a row in the recorder's database. The panel sends a sensor only when it has changed by at least this much since the value it sent last. Lower: finer history, more writes." },
+      this._card("Sensors", { info: "A value is sent only when it has changed by at least this much. Lower: finer history, but more database writes." },
         this._more(`sens:${p.entry_id}`, Object.entries(limits).map(([key, lim]) => {
           const meta = REPORTING[key] || { label: key };
           const now = p.states?.[meta.now];
@@ -5015,7 +5015,7 @@ class PanelOSPage extends HTMLElement {
     const rep = u.report || {};
     const plan = rep.restart || {};
     const au = u.auto || {};
-    if (plan.postponed === "off") return "Restart postponed on the panel. It restarts only from here.";
+    if (plan.postponed === "off") return "Postponed on the panel; it restarts only from here.";
     if (plan.postponed === "window") {
       const now = new Date();
       const [fh, fm] = String(au.from || "02:00").split(":").map(Number);
@@ -5150,7 +5150,7 @@ class PanelOSPage extends HTMLElement {
       // the panel reports the new version's app crashing after the restart (and so does the dot)
       const c = u.crashing;
       status = this._row(`PanelOS ${c.version} is not running properly`, null,
-        { sub: `Its app crashed ${c.count === 1 ? "once" : `${c.count} times`} since the update's restart.${rep.error ? ` ${rep.error}` : ""}`, dot: true });
+        { sub: `Its app has crashed ${c.count === 1 ? "once" : `${c.count} times`} since the restart.${rep.error ? ` ${rep.error}` : ""}`, dot: true });
     } else if (ready) {
       status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: this._restartPlan(p) || "It installs when the panel restarts", dot: attn });
     }
@@ -5188,15 +5188,15 @@ class PanelOSPage extends HTMLElement {
     return this._card("Software", {
       // (with the stock Android kept, how an update goes on this panel is the Available row's own ⓘ)
       info: rep.android_kept
-        ? "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update and checks its signature."
-        : "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update, checks its signature and writes it beside the running system; it then restarts into it, and goes back to the previous version by itself if the new one does not start properly.",
+        ? "Updates come from PanelOS releases on GitHub or from a package you built; only signed ones install."
+        : "Updates come from PanelOS releases on GitHub or from a package you built; only signed ones install. If a new version does not start properly, the panel goes back to the previous one.",
       acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
     u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready && !u.crashing,
-      info: rep.android_kept ? "This panel keeps the stock Android, so it has room for one PanelOS only: an update replaces the running system and the panel restarts into it. If the new version does not start properly, the panel starts the stock Android; there is no going back to the previous version. When the new version's files do not fit beside the old ones, the panel downloads them after the restart and then restarts once more." : null }) : null,
+      info: rep.android_kept ? "This panel keeps the stock Android, so an update replaces the running PanelOS: there is no going back to the previous version. If the new one does not start properly, the panel starts Android." : null }) : null,
     blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
-    !u.supported && !blocked ? this._row("Updates", null, { sub: "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the command-line tools first; after that it updates from here." }) : null,
+    !u.supported && !blocked ? this._row("Updates", null, { sub: "Install PanelOS 0.1.0 or later with the command-line tools first; after that it updates from Home Assistant." }) : null,
     status,
     bar,
     restartAt,
@@ -5209,13 +5209,13 @@ class PanelOSPage extends HTMLElement {
     u.supported || history.length ? this._row("Update history", this._btn("Show", () => this._openSheet({ kind: "history", panel: p.entry_id }), { cls: "small", icon: "history" }),
       { sub: history.length ? `Last entry ${this._when(history[history.length - 1].at)}` : "Nothing yet" }) : null,
     u.supported ? this._row("Automatic updates", this._dropdown(AUTO_UPDATES, au.mode, (v) => setAuto({ mode: v }), { label: "Automatic updates" }),
-      { info: "Off: an update installs only when you start it here; once it is ready, the panel shows a 15 second countdown and restarts into it, unless you choose later there: then it restarts only with Restart now here. At a time I pick: a new version downloads by itself, and the panel asks when to restart (now, or a day and time you pick there or here). In a time window: a new version downloads by itself, and inside the window the panel shows the countdown at a quiet moment (nobody touching it for two minutes, no ring, no voice, nothing playing) and then restarts; later there waits for the next day's window. Restart now here restarts at once." }) : null,
+      { info: "Off: updates install only when you start them here; the panel counts down 15 seconds, then restarts (later: only with Restart now). At a time I pick: updates download by themselves, and the panel asks when to restart. In a time window: updates download by themselves, and the panel restarts in the window while nobody uses it (later: the next day)." }) : null,
     u.supported && au.mode === "window" ? this._row("Time window", this._times(au.from, au.to, (f, t) => setAuto({ from: f, to: t }))) : null,
     this._more(`upd:${p.entry_id}`,
       this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
         { sub: "Every panel", info: "Also offers the test versions published on GitHub as pre-releases." }),
       this._row("Your own package", h("span", null, file, this._btn("Upload a package", () => file.click(), { cls: "small", icon: "upload", disabled: Boolean(up) })),
-        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar). Home Assistant checks it, keeps it in its cache folder, which backups leave out, and offers it to the panels. A file put into the folder panelos/updates in Home Assistant's configuration folder is taken in the same way. A panel installs only packages signed with a key it trusts: an image you built goes onto a panel with the command-line tools first." }),
+        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar), uploaded here or put into panelos/updates in the configuration folder. A panel takes only packages signed with a key it trusts: install your own build on it with the command-line tools first." }),
       up ? this._row(up.name, h("span", { class: "muted" }, icon("loading", "spin")), { sub: "Uploading…" }) : null,
       own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") }))));
   }
@@ -5317,7 +5317,7 @@ class PanelOSPage extends HTMLElement {
         this._row("Critical alerts", this._btn("Edit", () => this._go(firstAlerts), { cls: "small" }), { sub: plural([...(house.critical || []), ...(house.own_critical || [])].filter((c) => c.on).length, "alert", "alerts"), lead: h("span", { class: "lead" }, icon("alert-octagon-outline")), keep: true, cls: "first" }),
         this._row("Status screens", this._btn("Edit", () => this._go(firstAlerts), { cls: "small" }), { sub: `${plural((house.status || []).length, "screen", "screens")}, each on the panels you choose`, lead: h("span", { class: "lead" }, icon("card-text-outline")), keep: true }),
         panels.length > 1 ? this._row("Copy settings between panels", this._btn("Copy…", () => this._openCopy(panels[0]), { cls: "small", icon: "content-copy" }), { sub: "Pages, display, voice, do not disturb, notifications, dashboard", lead: h("span", { class: "lead" }, icon("content-copy")), keep: true }) : null),
-      this._card("What each panel can do", { info: "As each panel reports it. Settings a panel cannot use are left out of its pages; when copying, they are skipped with the reason." },
+      this._card("What each panel can do", { info: "As each panel reports it. Settings a panel cannot use are left out of its pages and skipped when copying." },
         h("div", { class: "scroll-x" }, h("table", { class: "matrix" },
           h("thead", null, h("tr", null, h("th", null, ""), panels.map((x) => h("th", null, this._pname(x))))),
           h("tbody", null, feats.map((c) => h("tr", null, h("td", null, CAP_NAMES[c]), panels.map((x) => h("td", null, this._has(x, c) ? icon("check", "y") : icon("close", "n")))))))),
@@ -6099,7 +6099,7 @@ class PanelOSPage extends HTMLElement {
     return this._sheetFrame(this._ename(c.entity_id), [
       h("div", { class: "group" },
         this._row("Counts as critical", this._toggle(c.on, (v) => set((x) => { x.on = v; }), { label: "Counts as critical" }), { cls: "first", sub: [cls ? cls.name : "Sensor", this._areaName(this._earea(c.entity_id))].filter(Boolean).join(" · ") })),
-      this._critSound(c, set, sh, p, "On: the sound stops after holding the button on the panel; the alert stays until the sensor clears. Off: it sounds until the sensor clears."),
+      this._critSound(c, set, sh, p, "On: holding the button on the panel silences it; the alert stays until the sensor clears. Off: it sounds until then."),
       this._critShownOn(c, set),
     ], [
       this._btn("Remove from the list", () => {
@@ -6169,7 +6169,7 @@ class PanelOSPage extends HTMLElement {
       h("div", { class: "sec" }, h("h3", null, "Text"), h("div", { class: "group" },
         this._row("Headline", this._text(c.headline, (v) => set((x) => { x.headline = v.trim(); }), { max: 30, label: "Headline", placeholder: "What happened" }), { cls: "first", stack: true }),
         this._row("Line", this._text(c.line, (v) => set((x) => { x.line = v.trim(); }), { max: 60, label: "Line", placeholder: "What to do" }), { stack: true }))),
-      this._critSound(c, set, sh, p, "On: the sound stops after holding the button on the panel; the alert stays until it ends. Off: it sounds until it ends."),
+      this._critSound(c, set, sh, p, "On: holding the button on the panel silences it; the alert stays until it ends. Off: it sounds until then."),
       this._critShownOn(c, set),
     ], [
       this._btn("Remove", () => {
@@ -6211,7 +6211,7 @@ class PanelOSPage extends HTMLElement {
     return this._sheetFrame(sh.title, [
       h("div", { class: "sec" }, h("h3", null, "PanelOS sounds"),
         h("div", { class: "sndlist", role: "radiogroup", "aria-label": "PanelOS sounds" }, lib.map((s) => item(`lib:${s.id}`, s.name, s.id === sh.def ? sh.defNote : null, s.id === sh.def ? h("span", { class: "tag" }, "Default") : null)))),
-      h("div", { class: "sec" }, h("h3", null, "Your sounds", h("span", { class: "rinfo" }, this._infoBtn("snd:own", "Uploaded once, usable on every panel. Each panel that uses a sound keeps a copy, so it rings even when Home Assistant is away. MP3, WAV, OGG or FLAC, up to 10 MB."))),
+      h("div", { class: "sec" }, h("h3", null, "Your sounds", h("span", { class: "rinfo" }, this._infoBtn("snd:own", "Upload once, use on every panel; each panel keeps a copy, so it rings even when Home Assistant is away. MP3, WAV, OGG or FLAC, up to 10 MB."))),
         own.length || up ? h("div", { class: "sndlist", role: "radiogroup", "aria-label": "Your sounds" },
           own.map((s) => item(`own:${s.id}`, s.name, this._soundSize(s),
             h("button", { class: "snddel", "aria-label": `Delete ${s.name}`, title: "Delete", onclick: (e) => { e.stopPropagation(); this._deleteSound(s, sh); } }, icon("delete-outline")))),
@@ -6243,7 +6243,7 @@ class PanelOSPage extends HTMLElement {
     const defName = (SOUND_LIB.find((s) => s.id === sh.def) || {}).name || "The default sound";
     const search = h("input", { class: "inp masearch", type: "search", value: m.query || "", placeholder: "Search Music Assistant", "aria-label": "Search Music Assistant",
       oninput: (e) => { const q = e.target.value; clearTimeout(this._maTimer); this._maTimer = setTimeout(() => load(q.trim()), 400); } });
-    return h("div", { class: "sec" }, h("h3", null, "Music", h("span", { class: "rinfo" }, this._infoBtn("snd:ma", `From Music Assistant, played on this panel's speaker and getting louder. If the music cannot start, ${defName} rings instead. Music Assistant plays on the panel once the panel's media player is among its players.`))),
+    return h("div", { class: "sec" }, h("h3", null, "Music", h("span", { class: "rinfo" }, this._infoBtn("snd:ma", `Played by Music Assistant on this panel, getting louder; if it cannot start, ${defName} rings instead. The panel has to be among Music Assistant's players.`))),
       !m.available ? h("div", { class: "empty" }, "Music Assistant is not set up in Home Assistant.") : [
         search,
         m.error ? h("div", { class: "empty" }, m.error) : null,
@@ -6361,7 +6361,7 @@ class PanelOSPage extends HTMLElement {
         class: `catbtn${c.id === r.cat ? " on" : ""}`, "aria-pressed": c.id === r.cat ? "true" : "false",
         onclick: () => set({ cat: c.id, colour: c.c, picto: c.pictos[0], own: c.id === "custom" ? true : r.cat === "custom" ? false : r.own, countdown: c.countdown && !r.countdown ? 10 : r.countdown }),
       }, h("span", { class: "pc", style: { background: c.c } }, h("img", { src: `${this._static}/picto/${c.pictos[0]}-144.png`, alt: "" })), c.name)))),
-      h("div", { class: "sec" }, h("h3", null, "Text", h("span", { class: "rinfo" }, this._infoBtn("st:text", "PanelOS texts: the panel shows a different headline and line from its own set for this kind each time. Own text: always yours."))),
+      h("div", { class: "sec" }, h("h3", null, "Text", h("span", { class: "rinfo" }, this._infoBtn("st:text", "PanelOS texts: a different headline and line each time. Own text: always yours."))),
         r.cat !== "custom" ? this._seg([["panelos", "PanelOS texts"], ["own", "Own text"]], r.own ? "own" : "panelos", (v) => set({ own: v === "own" }), { label: "Text" }) : null,
         own ? h("div", { class: "group" },
           this._row("Headline", this._text(r.headline, (v) => set({ headline: v.trim() }), { max: 40, label: "Headline" }), { cls: "first", stack: true }),
@@ -6373,7 +6373,7 @@ class PanelOSPage extends HTMLElement {
       h("div", { class: "group" },
         this._row("Button", this._toggle(r.button, (v) => set({ button: v }), { label: "Button" }), { cls: "first", sub: r.button ? "Closes the screen on that panel" : "No button: it ends by itself" }),
         r.button ? this._row("Button text", this._text(r.button_label, (v) => set({ button_label: v.trim() }), { max: 24, label: "Button text", placeholder: "From the panel" }), { stack: true }) : null,
-        this._row("Closes by itself", this._select([...(t.kind === "after" ? [] : [["0", "Never"]]), ["5", "After 5 min"], ["10", "After 10 min"], ["15", "After 15 min"], ["30", "After 30 min"]], String(r.countdown || (t.kind === "after" ? 10 : 0)), (v) => set({ countdown: Number(v) }), { label: "Closes by itself" }), { info: t.kind === "after" ? "The screen shows the time left and closes when it runs out." : "Never: the screen stays while the trigger lasts, or until it is closed on the panel. With a time: the screen shows the time left and closes when it runs out." }),
+        this._row("Closes by itself", this._select([...(t.kind === "after" ? [] : [["0", "Never"]]), ["5", "After 5 min"], ["10", "After 10 min"], ["15", "After 15 min"], ["30", "After 30 min"]], String(r.countdown || (t.kind === "after" ? 10 : 0)), (v) => set({ countdown: Number(v) }), { label: "Closes by itself" }), { info: t.kind === "after" ? "The screen counts down and then closes." : "Never: it stays while the trigger lasts, or until it is closed on the panel. With a time: it counts down and then closes." }),
         this._row("In use", this._toggle(r.on, (v) => set({ on: v }), { label: "In use" }), { sub: r.on ? null : "Switched off: never shown" })),
       h("div", { class: "sec" }, h("h3", null, "Shown on"), this._multi({ label: "Shown on", key: `on:status:${r.id}` }, this._panels.map((q) => {
         const on = r.panels.includes(q.entry_id);
@@ -6600,7 +6600,7 @@ class PanelOSPage extends HTMLElement {
     let foot;
     if (sh.step === 1) {
       body = [steps,
-        h("div", { class: "sec" }, h("h3", null, "Panel ID", h("span", { class: "rinfo" }, this._infoBtn("add:id", "The name the panel was given at installation, as its settings show it under About (nspanel-pro for a panel without one). The panel finds its settings here by this name."))),
+        h("div", { class: "sec" }, h("h3", null, "Panel ID", h("span", { class: "rinfo" }, this._infoBtn("add:id", "The name the panel got at installation, shown in its settings under About (nspanel-pro if it has none)."))),
           h("input", { class: "inp", value: sh.panelId, maxlength: 31, "aria-label": "Panel ID", oninput: (e) => { sh.panelId = e.target.value; const nb = this._layer.querySelector("[data-next]"); if (nb) nb.disabled = !sh.panelId.trim(); }, onkeydown: (e) => { if (e.key === "Enter") this._addNext(sh); } })),
         h("p", { class: "note", style: { margin: 0 } }, "Start PanelOS on the panel and connect it to Wi-Fi and Home Assistant first."),
         sh.error ? h("p", { class: "note", role: "alert", style: { margin: 0, color: "var(--bad)" } }, sh.error) : null];
