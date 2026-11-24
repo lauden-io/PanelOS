@@ -105,10 +105,10 @@ const VOICE_LOOKS = ["Plain", "Terminal", "Comic", "Oscilloscope"];
 // Automatic updates (updates.py): off (by hand), or downloaded by itself and then restarted at a time picked for each
 // update (the panel asks), or within a time window.
 const AUTO_UPDATES = [["off", "Off"], ["time", "At a time I pick"], ["window", "In a time window"]];
-// What an update on its way is doing (its step in updates.py and in the panel's report)
+// What an update on its way is doing (its step in updates.py and in the panel's report), after "PanelOS 0.1.1: "
 const UPDATE_STEPS = {
-  fetching: "Downloading to Home Assistant", requested: "Sent to the panel", downloading: "Downloading", verifying: "Checking",
-  writing: "Writing", restarting: "Restarting", testing: "Starting the new version", repairing: "Repairing its files",
+  fetching: "downloading to Home Assistant", requested: "sent to the panel", downloading: "downloading", verifying: "checking",
+  writing: "writing", restarting: "restarting", testing: "starting up", repairing: "getting its files",
 };
 const UPDATE_CANCELLABLE = ["downloading", "verifying", "ready_to_restart"];
 // The steps of an update after its restart (updates.py RESTART_STEPS): the panel restarts, starts the new version and
@@ -5085,9 +5085,11 @@ class PanelOSPage extends HTMLElement {
     if (left.length) this._awayTimer = setTimeout(() => this._requestRender(), Math.max(0, Math.min(...left)) + 100);
   }
 
-  // What an update on its way is doing: "Restarting PanelOS 0.1.1" (with its percent: "… · 42 %")
+  // What an update on its way is doing: "PanelOS 0.1.1: restarting" (with its percent: "… · 42 %"), "Restarting"
+  // while its version is not known
   _updStep(u, pct = false) {
-    const text = `${UPDATE_STEPS[u.step] || "Updating"}${u.target ? ` PanelOS ${u.target}` : ""}`;
+    const step = UPDATE_STEPS[u.step] || "updating";
+    const text = u.target ? `PanelOS ${u.target}: ${step}` : step[0].toUpperCase() + step.slice(1);
     return pct && typeof u.progress === "number" ? `${text} · ${u.progress} %` : text;
   }
 
@@ -5135,8 +5137,8 @@ class PanelOSPage extends HTMLElement {
     // (the states that light the dot by Device: _attention; each says why on its own row here, with the same dot)
     const attn = !u.busy;
     const available = h("span", { style: { display: "inline-flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
-      offer?.source === "local" ? h("span", { class: "tag" }, "Your build") : null,
-      offer?.prerelease ? h("span", { class: "tag" }, "Pre-release") : null,
+      // where it comes from: a package of its user, or the project's release or pre-release on GitHub
+      offer ? h("span", { class: "tag" }, offer.source === "local" ? "Your build" : offer.prerelease ? "Official pre-release" : "Official build") : null,
       h("span", { class: offer ? "num wrap" : "muted wrap" }, offer ? offer.version : "Up to date"),
       notesBtn(offer));
     let status = null;
@@ -5163,8 +5165,14 @@ class PanelOSPage extends HTMLElement {
     const res = u.result;
     const history = u.history || [];
     const resWhen = res ? [res.version ? `PanelOS ${res.version}` : null, this._when(res.at)].filter(Boolean).join(", ") : "";
+    // The outcome of the last finished update. Not while an update is under way (asked for, downloading … getting its
+    // files, ready for its restart, or its new version crashing after the restart): that update's own row stands there.
+    // Once it ends, its outcome takes the place; one cancelled has none, so the outcome before it is the latest again.
+    const underWay = u.busy || Boolean(ready) || Boolean(u.crashing);
     let result = null;
-    if (attn && rep.state === "failed") {
+    if (underWay) {
+      result = null;
+    } else if (attn && rep.state === "failed") {
       // the panel's report says it failed (and so does the dot): its reason, also before Home Assistant noted the result
       const noted = res && !res.ok && res.version === rep.target ? res : null;
       const when = [rep.target ? `PanelOS ${rep.target}` : null, noted ? this._when(noted.at) : null].filter(Boolean).join(", ");
