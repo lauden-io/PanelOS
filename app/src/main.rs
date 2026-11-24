@@ -232,8 +232,10 @@ pub struct UiState {
     ring_tone: String,
     /// The sound looping now (`ring:…` or `crit:…`), to start and stop it once.
     looping: Option<String>,
-    /// An alarm's music from Music Assistant: when it was asked for (its default rings if no audio comes).
+    /// An alarm's music from Music Assistant: when it was asked for (its default rings while no music plays).
     music_asked: Option<Instant>,
+    /// The alarm's default sound rings in place of its music.
+    music_default: bool,
     /// Same as `ringing.is_some()`, for the voice thread.
     ringing_flag: Arc<std::sync::atomic::AtomicBool>,
     mic_muted: Arc<std::sync::atomic::AtomicBool>,
@@ -2060,6 +2062,11 @@ fn media_player_entity(s: &UiState) -> String {
     s.panel_config.as_ref().and_then(|c| c.get("media_player")).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// An alarm's music plays on the panel, whichever way Music Assistant sends it: the media player's stream or Sendspin.
+fn alarm_music_plays() -> bool {
+    media::flowing() || sendspin::flowing()
+}
+
 /// The panel's player as Music Assistant knows it (the integration adds it there for music alarms);
 /// the panel's own player when Music Assistant has none yet.
 fn ma_player_entity(s: &UiState) -> String {
@@ -2069,23 +2076,33 @@ fn ma_player_entity(s: &UiState) -> String {
 
 /// Starts or stops the looping sound: a sounding critical alert first, else a ringing timer or alarm.
 /// An alarm with music asks Music Assistant to play it on the panel (quiet at first, louder over
-/// 30 s); if no audio comes within 12 s, the alarm's default sound rings instead. Inside `with_state`.
+/// 30 s); while no music plays 12 s after the ask, the alarm's default sound rings instead. Inside `with_state`.
 fn loop_sound(s: &mut UiState, want: Option<String>) {
-    // the music of an alarm that rang: its default sound when it did not start
-    if let Some(asked) = s.music_asked {
-        if s.looping == want && asked.elapsed() > Duration::from_secs(12) && !media::flowing() {
-            s.music_asked = None;
-            eprintln!("nspanel-app: alarm music did not start, its default sound rings");
+    // the music of the alarm ringing: its default sound rings while no music plays (none came within 12 s, or it
+    // ended), never over it
+    if let Some(asked) = s.music_asked.filter(|_| s.looping == want) {
+        let music = alarm_music_plays();
+        if !music && !s.music_default && asked.elapsed() > Duration::from_secs(12) {
+            s.music_default = true;
+            eprintln!("nspanel-app: alarm music does not play, its default sound rings");
             let default = want.as_deref().and_then(|k| k.rsplit_once('|')).map(|(_, d)| d.to_string()).unwrap_or_else(|| "birds".into());
             let samples = sounds::resolve("auto", &default).unwrap_or_else(|| Arc::new(voice::beep()));
             s.player.play(voice::Sound::Loop(samples));
-            return;
+        } else if music && s.music_default {
+            s.music_default = false;
+            eprintln!("nspanel-app: alarm music plays, its default sound stops");
+            // the media player's stream stopped it as it started; Sendspin's music is mixed under every sound
+            if !media::flowing() {
+                s.player.stop();
+            }
         }
+        return;
     }
     if s.looping == want {
         return;
     }
     // the music of the alarm before ends with it
+    s.music_default = false;
     if s.music_asked.take().is_some() || s.looping.as_deref().is_some_and(|k| k.contains(":ma:")) {
         media::halt(media::IDLE);
         let entity = ma_player_entity(s);
@@ -4977,6 +4994,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ring_tone: String::new(),
             looping: None,
             music_asked: None,
+            music_default: false,
             mic_muted: mic_muted.clone(),
             wake_words: wake_words.clone(),
             player: player.clone(),

@@ -333,6 +333,8 @@ struct Music {
     /// when the buffer has been dry.
     flowing_since: Option<Instant>,
     dry_since: Option<Instant>,
+    /// The stream's audio has been mixed in since it started: the music came (an alarm's default sound stays away).
+    heard: bool,
 }
 
 static MUSIC: Mutex<Music> = Mutex::new(Music {
@@ -346,6 +348,7 @@ static MUSIC: Mutex<Music> = Mutex::new(Music {
     stat: (0.0, 0, None),
     flowing_since: None,
     dry_since: None,
+    heard: false,
 });
 static MUSIC_ON: AtomicBool = AtomicBool::new(false);
 /// Music Assistant's mute of the panel (the store's, without its lock: the speaker thread reads it every 10 ms).
@@ -370,6 +373,21 @@ pub fn music_active() -> bool {
     MUSIC_ON.load(Ordering::Relaxed)
 }
 
+/// Sendspin music plays: its stream is on and its audio has reached the speaker since the stream started.
+pub fn flowing() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FLOWING.with(std::cell::Cell::get) {
+        return on;
+    }
+    music_active() && lock(&MUSIC).heard
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own answer of `flowing` (its thread only).
+    pub static TEST_FLOWING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// The music stalled within the last `within` (and still plays).
 pub fn stalled_within(within: Duration) -> bool {
     music_active() && lock(&LAST_STALL).is_some_and(|t| t.elapsed() <= within)
@@ -388,6 +406,7 @@ fn set_active(on: bool) {
     if !on {
         m.chunks.clear();
         m.cursor = None;
+        m.heard = false;
     }
     drop(m);
     let was = MUSIC_ON.swap(on, Ordering::SeqCst);
@@ -491,6 +510,9 @@ fn mix_into(m: &mut Music, out: &mut [i16], heard_at: i64, target: f32) {
     let samples = render(&m.chunks, start, take);
     let end = start + take as f64 * SAMPLE_US;
     m.cursor = Some(end);
+    // the music came: a chunk reaches into this block (the chunks before it are gone)
+    let audio = m.chunks.front().is_some_and(|(ts, _)| (*ts as f64) < end);
+    m.heard |= audio;
     // the stall watch: the buffer does not reach the end of this block
     let dry = m.chunks.back().is_none_or(|(ts, s)| (*ts as f64) + s.len() as f64 * SAMPLE_US < end);
     let now = Instant::now();
@@ -1381,7 +1403,24 @@ mod tests {
             stat: (0.0, 0, None),
             flowing_since: None,
             dry_since: None,
+            heard: false,
         }
+    }
+
+    #[test]
+    fn the_music_comes_with_its_first_audio() {
+        // its first chunk is due 100 ms after this block: silence, not come yet
+        let mut m = music(None, vec![1000i16; 4800]);
+        let mut out = [0i16; 480];
+        mix_into(&mut m, &mut out, 900_000, 1.0);
+        assert!(!m.heard);
+        assert!(out.iter().all(|&v| v == 0));
+        // the block where it begins
+        let mut m = music(None, vec![1000i16; 4800]);
+        let mut out = [0i16; 480];
+        mix_into(&mut m, &mut out, 1_000_000, 1.0);
+        assert!(m.heard);
+        assert!(out.iter().all(|&v| v == 1000), "{:?}", &out[..8]);
     }
 
     #[test]
