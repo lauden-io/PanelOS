@@ -2069,7 +2069,7 @@ fn ma_player_entity(s: &UiState) -> String {
 
 /// Starts or stops the looping sound: a sounding critical alert first, else a ringing timer or alarm.
 /// An alarm with music asks Music Assistant to play it on the panel (quiet at first, louder over
-/// 30 s); if no audio comes within 12 s, the alarm's default sound rings instead.
+/// 30 s); if no audio comes within 12 s, the alarm's default sound rings instead. Inside `with_state`.
 fn loop_sound(s: &mut UiState, want: Option<String>) {
     // the music of an alarm that rang: its default sound when it did not start
     if let Some(asked) = s.music_asked {
@@ -2090,7 +2090,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         media::halt(media::IDLE);
         let entity = ma_player_entity(s);
         if !entity.is_empty() {
-            call("media_player", "media_stop", &entity, json!({}));
+            call_in(s, "media_player", "media_stop", &entity, json!({}));
         }
     }
     s.player.stop();
@@ -2102,7 +2102,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
             Some(item) if !entity.is_empty() => {
                 eprintln!("nspanel-app: alarm music {} on {entity}", dev::private(&item));
                 media::prepare_ramp(0.15, 30.0);
-                call("music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
+                call_in(s, "music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
                 s.music_asked = Some(Instant::now());
             }
             _ => {
@@ -3088,8 +3088,14 @@ fn camera_target(ui: &AppWindow, v: &Value) -> Target<'static> {
     }
 }
 
+/// Not to be called inside `with_state` (there: `send_on` with the state's own link).
 fn send(cmd: Command) {
     let tx = with_state(|s| s.commands.clone());
+    send_on(tx.as_ref(), cmd);
+}
+
+/// A command on the link to Home Assistant `tx` (none: no Home Assistant).
+fn send_on(tx: Option<&Sender<Command>>, cmd: Command) {
     match tx {
         Some(tx) => {
             let _ = tx.send(cmd);
@@ -3289,8 +3295,14 @@ pub fn send_raw(msg: Value) {
     send(Command::Raw(msg));
 }
 
+/// Not to be called inside `with_state` (there: `call_in`).
 fn call(domain: &str, service: &str, entity_id: &str, data: Value) {
     send(Command::CallService { domain: domain.into(), service: service.into(), entity_id: entity_id.into(), data });
+}
+
+/// A service call from inside `with_state`, on the state's own link (`call` would borrow the state a second time).
+fn call_in(s: &UiState, domain: &str, service: &str, entity_id: &str, data: Value) {
+    send_on(s.commands.as_ref(), Command::CallService { domain: domain.into(), service: service.into(), entity_id: entity_id.into(), data });
 }
 
 fn start_pairing(ui: &AppWindow) {
