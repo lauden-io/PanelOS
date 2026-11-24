@@ -30,6 +30,7 @@
 - An alarm with music from Music Assistant no longer stops the app when it starts or stops ringing: the app stopped and started again, and the music never played.
 - An alarm's default sound rings only while none of its music plays: music Music Assistant plays through Sendspin counts too, and music that comes late stops the default sound. After the music stopped, the default sound waits 5 s, so a new stream between two tracks rings nothing.
 - An alarm's music rises from quiet over 30 s also when Music Assistant plays it through Sendspin, counted from its first audio; the quiet start ends with the ring.
+- While an alarm rings, its music is heard even when the panel's player is muted in Music Assistant or Home Assistant; the mute holds again when the ring ends.
 
 ### Keyboard
 - Holding a letter and letting go types one character: the accented form the finger is on, or the plain letter while it is still on the key. Before, the letter and an accented form were both typed. A second finger ends the hold without typing.

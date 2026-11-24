@@ -2110,7 +2110,8 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
     if s.looping == want {
         return;
     }
-    // the music of the alarm before ends with it, and its quiet start (later music plays at the player's own volume)
+    // the music of the alarm before ends with it, and its quiet start (later music plays at the player's own volume
+    // and mute)
     s.music_default = false;
     s.music_seen = None;
     if s.music_asked.take().is_some() || s.looping.as_deref().is_some_and(|k| k.contains(":ma:")) {

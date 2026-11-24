@@ -2,7 +2,7 @@
 //! and Music Assistant through it, plays a URL on the panel. Home Assistant's media proxy turns any
 //! source into a 48 kHz 16-bit stereo WAV stream (the format the panel announces), which the panel
 //! plays as it arrives. Alarms with music use it too: the music starts quietly and gets louder, on this player's
-//! stream or on Sendspin's (`prepare_ramp`, `ramp_gain`).
+//! stream or on Sendspin's, heard even with the player muted while it rings (`prepare_ramp`, `alarm_gain`).
 
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,11 +70,17 @@ fn gain() -> f32 {
         let m = MEDIA.lock().unwrap();
         (m.muted, m.alarm, m.volume)
     };
+    // an alarm's music while its ring lasts: from its quiet start up to the panel's own volume, whatever gain the
+    // player was left at, and heard even with the player muted (the mute itself stays as it is)
+    if alarm {
+        if let Some(g) = alarm_gain(true) {
+            return g;
+        }
+    }
     if muted {
         0.0
     } else if alarm {
-        // an alarm's music rises to the panel's own volume, whatever gain the player was left at
-        ramp_gain(true)
+        1.0
     } else {
         volume.clamp(0.0, 1.0)
     }
@@ -126,20 +132,21 @@ pub fn prepare_ramp(from: f32, secs: f32) {
     *ramp() = Some(Ramp::new(from, secs, Instant::now()));
 }
 
-/// The alarm's ring is over: its quiet start ends with it (music after it plays at the player's own volume).
+/// The alarm's ring is over: its quiet start ends with it (music after it plays at the player's own volume and mute).
 pub fn end_ramp() {
     *ramp() = None;
 }
 
-/// The gain of an alarm's quiet start for audio heard now (1 without one), applied to each audio block of both ways
-/// music comes; `audio`: the block carries music (the first one starts the rise).
-pub fn ramp_gain(audio: bool) -> f32 {
+/// An alarm's music while its ring lasts: the gain of its quiet start for audio heard now, applied to each audio block
+/// of both ways music comes, through the player's mute; `audio`: the block carries music (the first one starts the
+/// rise). None without a ringing alarm's music: other music plays as it would.
+pub fn alarm_gain(audio: bool) -> Option<f32> {
     let mut r = ramp();
     let now = Instant::now();
     if r.as_ref().is_some_and(|x| x.lapsed(now)) {
         *r = None;
     }
-    r.as_mut().map_or(1.0, |x| x.gain(now, audio))
+    r.as_mut().map(|x| x.gain(now, audio))
 }
 
 /// An alarm's quiet start holds (its music asked for, its ring not over).
@@ -396,19 +403,50 @@ mod tests {
         let _turn = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         end_ramp();
         assert!(!ramp_holds());
-        assert_eq!(ramp_gain(true), 1.0);
+        assert_eq!(alarm_gain(true), None);
         prepare_ramp(0.15, 30.0);
         assert!(ramp_holds());
-        assert_eq!(ramp_gain(false), 0.15);
-        let first = ramp_gain(true);
+        assert_eq!(alarm_gain(false), Some(0.15));
+        let first = alarm_gain(true).unwrap();
         assert!((0.15..0.16).contains(&first), "{first}");
         end_ramp();
         assert!(!ramp_holds());
-        assert_eq!(ramp_gain(true), 1.0);
+        assert_eq!(alarm_gain(true), None);
         // an ask nobody ended lapses by itself
         *ramp() = Some(Ramp::new(0.15, 30.0, Instant::now().checked_sub(Duration::from_secs(91)).expect("uptime")));
         assert!(!ramp_holds());
-        assert_eq!(ramp_gain(false), 1.0);
+        assert_eq!(alarm_gain(false), None);
         assert!(ramp().is_none());
+    }
+
+    #[test]
+    fn an_alarms_music_is_heard_through_the_players_mute_while_it_rings_and_the_mute_stays() {
+        let _turn = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let set = |muted: bool, alarm: bool| {
+            let mut m = MEDIA.lock().unwrap();
+            m.muted = muted;
+            m.alarm = alarm;
+            m.volume = 0.4;
+        };
+        let muted = || MEDIA.lock().unwrap().muted;
+        // the alarm's music on a muted player: heard from its quiet start while the alarm rings
+        set(true, true);
+        prepare_ramp(0.15, 30.0);
+        let g = gain();
+        assert!((0.15..0.16).contains(&g), "{g}");
+        assert!(muted());
+        // the ring is over: muted as before
+        end_ramp();
+        assert_eq!(gain(), 0.0);
+        assert!(muted());
+        // other music stays muted during a ring
+        set(true, false);
+        prepare_ramp(0.15, 30.0);
+        assert_eq!(gain(), 0.0);
+        end_ramp();
+        // not muted: its own volume
+        set(false, false);
+        assert_eq!(gain(), 0.4);
+        MEDIA.lock().unwrap().volume = 1.0;
     }
 }
