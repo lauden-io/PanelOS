@@ -94,6 +94,10 @@ _CHUNK = 1024 * 1024
 BUSY_STATES = frozenset({"downloading", "verifying", "writing", "restarting", "testing", "repairing"})
 CANCELLABLE = frozenset({"downloading", "verifying", "ready_to_restart"})
 RESTING = frozenset({"idle", "installed", "failed"})
+# The steps of an update after its restart (the panel restarts, starts the new version and checks it, or fetches its
+# files): the panel may be away in between, and the update counts as under way until the panel reports its end, or a
+# problem (its app crashing after the restart).
+RESTART_STEPS = frozenset({"restarting", "testing", "repairing"})
 
 NO_UPDATES = (
     "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the "
@@ -773,12 +777,19 @@ class Updates:
         version = self._installing.get(entry_id)
         if version is not None:
             return True, self.fetching.get(version), "fetching"
-        if rep and rep["state"] in BUSY_STATES:
+        if rep and rep["state"] in BUSY_STATES and self.crashing(panel) is None:
             return True, rep.get("progress"), rep["state"]
         request = self._requested.get(entry_id)
         if request and time.monotonic() - request[1] < REQUEST_GRACE and (rep is None or rep["state"] in RESTING):
             return True, None, "requested"
         return False, None, rep["state"] if rep else "idle"
+
+    def crashing(self, panel: Panel) -> dict[str, Any] | None:
+        """The panel reports its app crashing after an update's restart ({"version", "count", "step"}); None when not."""
+        rep = panel.update
+        if not rep or rep["state"] not in RESTART_STEPS or not rep.get("crashes"):
+            return None
+        return {"version": rep.get("target") or rep.get("installed"), "count": rep["crashes"], "step": rep["state"]}
 
     # -- commands ---------------------------------------------------------------------------------
 
@@ -807,7 +818,8 @@ class Updates:
         if rep["state"] == "ready_to_restart" and rep.get("target") and version in (None, rep["target"]):
             await self.async_restart(panel, "now")
             return
-        if self.progress(panel)[0]:
+        # (an update whose app crashes after the restart is still under way: the panel reports how it ends)
+        if self.progress(panel)[0] or self.crashing(panel):
             raise HomeAssistantError(f"{self._name(panel)} is already busy with an update.")
         if version is None:
             candidate, blocked = self.offer(panel)
@@ -861,7 +873,7 @@ class Updates:
         rep = panel.update
         if rep is None or not rep.get("rollback_available"):
             raise HomeAssistantError(f"{self._name(panel)} has no previous version to go back to.")
-        if self.progress(panel)[0]:
+        if self.progress(panel)[0] or self.crashing(panel):
             raise HomeAssistantError(f"{self._name(panel)} is busy with an update.")
         other = "boot" if rep.get("slot") == "recovery" else "recovery"
         back = (rep.get("slots") or {}).get(other)
@@ -991,6 +1003,9 @@ class Updates:
         if old is None or old.get("keys") != new.get("keys"):
             if new.get("keys"):
                 self.hass.async_create_task(self._async_reverify(), eager_start=False)
+        crash = self.crashing(panel)
+        if crash and not (old or {}).get("crashes"):
+            self._log(panel, f"The app of PanelOS {crash['version']} crashed after the update's restart.", crash["version"], once=True)
         if state == "repairing" and new.get("target") and new["target"] not in self.data["packages"] and self._release(new["target"]):
             self.hass.async_create_background_task(self._async_fetch_quietly(new["target"]), f"panelos fetch {new['target']}")
         if old is None or any(old.get(k) != new.get(k) for k in ("installed", "slots", "target")):
@@ -1275,6 +1290,8 @@ class Updates:
             "busy": busy,
             "progress": percent,
             "step": step,
+            # the panel reports its app crashing after the update's restart: {"version", "count", "step"}, else None
+            "crashing": self.crashing(panel),
             # the version on its way (being downloaded here, or on the panel)
             "target": self._installing.get(entry_id) or (rep or {}).get("target"),
             "result": pdata.get("result"),

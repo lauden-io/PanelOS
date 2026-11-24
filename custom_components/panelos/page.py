@@ -475,6 +475,8 @@ def _page_data(hass: HomeAssistant) -> dict[str, Any]:
                 "panel_user_reported": reported_user(hass, entry) is not None,
                 "loaded": panel is not None,
                 "connected": bool(panel and panel.connected),
+                # how long it has been away (seconds), None while connected or before it ever was
+                "away_for": round(away, 1) if panel and (away := panel.away_for()) is not None else None,
                 "states": dict(panel.states) if panel else {},
                 "select_options": dict(panel.options) if panel else {},
                 # what the panel can do; an NSPanel Pro until it reports it

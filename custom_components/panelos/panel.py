@@ -930,6 +930,12 @@ class Panel:
             return True
         return self._gone_since is not None and time.monotonic() - self._gone_since < RECONNECT_GRACE
 
+    def away_for(self) -> float | None:
+        """How long the panel has been away, in seconds: None while it is connected, and before it ever was."""
+        if self.connected or self._gone_since is None:
+            return None
+        return time.monotonic() - self._gone_since
+
     @callback
     def _links_changed(self) -> None:
         if self.connected:

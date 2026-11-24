@@ -111,6 +111,13 @@ const UPDATE_STEPS = {
   writing: "Writing", restarting: "Restarting", testing: "Starting the new version", repairing: "Repairing its files",
 };
 const UPDATE_CANCELLABLE = ["downloading", "verifying", "ready_to_restart"];
+// The steps of an update after its restart (updates.py RESTART_STEPS): the panel restarts, starts the new version and
+// checks it, or fetches its files. The page shows one steady "update in progress" meanwhile, until the panel reports the
+// update's end or a problem, instead of the panel going offline and online with each restart.
+const UPDATE_AWAY = ["restarting", "testing", "repairing"];
+// …as long as the panel is not away for longer than a restart takes (back within 20 to 30 s in the live tests of
+// 2026-11-23 and 24, the restart after a failed test start too): then it shows offline, as at any other time
+const UPDATE_AWAY_MS = 120000;
 // Option ids of the selects Home Assistant makes for a voice satellite, by the names Home Assistant shows for them
 const VOICE_OPTION_NAMES = { preferred: "Preferred", default: "Default", relaxed: "Relaxed", aggressive: "Aggressive", no_wake_word: "No wake word" };
 
@@ -998,6 +1005,7 @@ input[type=range]:disabled { opacity: .4; cursor: default; }
 .device .glass { position: absolute; overflow: hidden; background: #000; border-radius: 6px; cursor: pointer; display: grid; place-items: center; }
 .device .glass img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .device .glass .off { color: #8a877f; font-size: 13px; text-align: center; padding: 8px; }
+.device .glass .off small { display: block; margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
 .device .glass::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(125deg, rgba(255,255,255,.07), transparent 38%); }
 .device .pgarrow { position: absolute; z-index: 1; }
 .pv { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
@@ -1406,6 +1414,7 @@ class PanelOSPage extends HTMLElement {
   }
 
   disconnectedCallback() {
+    clearTimeout(this._awayTimer);
     document.removeEventListener("visibilitychange", this._onVisibility);
     window.removeEventListener("focus", this._onUse);
     for (const ev of USE_EVENTS) window.removeEventListener(ev, this._onUse, { capture: true });
@@ -1527,6 +1536,8 @@ class PanelOSPage extends HTMLElement {
       }
     }
     this._data = data;
+    this._dataAt = Date.now();
+    this._awayCheck();
     for (const [id, s] of Object.entries(this._sync)) {
       if (s.state === "wait") this._syncDone(id);
     }
@@ -1750,6 +1761,7 @@ class PanelOSPage extends HTMLElement {
     const s = this._sync[p.entry_id]?.state;
     if (s === "busy" || s === "wait") return ["busy", "sync", "Sending to the panel…"];
     if (s === "err") return ["err", "alert-circle-outline", "Not saved"];
+    if (this._updating(p)) return ["", "update", "Saved · the panel is updating"];
     return p.connected ? ["", "check", "Up to date on the panel"] : ["", "cloud-off-outline", "Saved · the panel is offline"];
   }
 
@@ -1975,7 +1987,8 @@ class PanelOSPage extends HTMLElement {
     if (this._pic.busy) return;
     const all = this._route().view === "all";
     const p = this._cur();
-    const targets = all ? this._panels.filter((x) => x.connected) : p && p.connected ? [p] : [];
+    // (not during an update's restart: the screen is the panel's own then, and no look's picture)
+    const targets = (all ? this._panels.filter((x) => x.connected) : p && p.connected ? [p] : []).filter((x) => !this._updating(x));
     if (!targets.length || (all && Date.now() - this._pic.allAt < ALL_PICTURES_EVERY_MS - 100)) {
       this._schedulePicture(all ? ALL_PICTURES_EVERY_MS - (Date.now() - this._pic.allAt) : PICTURE_IDLE_MS);
       return;
@@ -2117,6 +2130,7 @@ class PanelOSPage extends HTMLElement {
 
   // The live picture of a panel (an img), or a placeholder.
   _picture(p, { placeholder = true } = {}) {
+    if (this._updating(p)) return placeholder ? h("div", { class: "off" }, "Update in progress", h("small", null, this._updStep(p.update, true))) : icon("update");
     const pic = this._pics[p.entry_id];
     if (p.connected && pic) return h("img", { src: pic.url, alt: `What ${this._pname(p)} shows now`, "data-pic": p.entry_id, draggable: "false" });
     if (!placeholder) return icon(p.connected ? "monitor" : "monitor-off");
@@ -2401,7 +2415,7 @@ class PanelOSPage extends HTMLElement {
     const several = this._panels.length > 1;
     this._openMenu(anchor, [
       ...this._panels.map((x) => ({
-        icon: x.connected ? "monitor-dashboard" : "monitor-off",
+        icon: this._updating(x) ? "update" : x.connected ? "monitor-dashboard" : "monitor-off",
         label: this._pname(x),
         extra: several ? this._attnDot(x) : null,
         run: () => this._go(this._panelPath(x, r.view !== "all" && r.view !== "page" && this._sections(x).some((s) => s.id === r.view) ? r.view : "")),
@@ -3486,9 +3500,9 @@ class PanelOSPage extends HTMLElement {
     return h("div", { class: "device", style: { width: `${W}px`, height: `${H}px` } },
       h("div", { class: "bezel", style: { borderRadius: `${Math.max(10, size * 0.06)}px` } }),
       h("div", {
-        class: "glass", title: p.connected ? "Tap to wake the screen" : null,
+        class: "glass", title: p.connected && !this._updating(p) ? "Tap to wake the screen" : null,
         style: { left: `${gx}px`, top: `${gy}px`, width: `${gw}px`, height: `${gh}px`, borderRadius: `${Math.max(3, size * 0.012)}px` },
-        onclick: () => p.connected && this._command(p, "screen", true),
+        onclick: () => p.connected && !this._updating(p) && this._command(p, "screen", true),
       }, this._picture(p)),
       // a page arrow on each side of the screen, on the frame
       ...(arrows && this._pageArrows(p) ? [["previous", "chevron-left", "Previous page", gx / 2], ["next", "chevron-right", "Next page", W - gx / 2]].map(([dir, ic, label, x]) =>
@@ -3508,7 +3522,7 @@ class PanelOSPage extends HTMLElement {
   // with more than one page shown, not while the panel shows its dashboard, holds the page whose settings are open
   // here or shows its screensaver for the display settings.
   _pageArrows(p) {
-    if (!p.connected || p.states?.display_mode === "Dashboard" || this._saverShown === p.entry_id) return false;
+    if (!p.connected || this._updating(p) || p.states?.display_mode === "Dashboard" || this._saverShown === p.entry_id) return false;
     if (this._pageLive && this._pageLive.entry === p.entry_id && !this._pageLive.failed) return false;
     if (this._pages(p).filter((x, k) => k === 0 || !x.hidden).length < 2) return false;
     const v = /^(\d+)\.(\d+)\./.exec(String(p.states?.app_version || p.device?.sw_version || ""));
@@ -3524,13 +3538,15 @@ class PanelOSPage extends HTMLElement {
     const colW = width || (this.getAttribute("size") === "wide" ? (this.hasAttribute("pvbig") ? 522 : 348) : 300);
     const avH = height || Math.max(240, (this.clientHeight || window.innerHeight) - (this.getAttribute("size") === "wide" ? 240 : 330));
     const size = Math.max(180, Math.min(colW, avH));
+    const upd = this._updating(p);
+    const live = p.connected && !upd;
     return h("div", { class: "pv" },
-      h("div", { class: "pv-title" }, h("span", { class: `state${p.connected && !this._use.paused ? " on" : ""}` }, h("b")), p.connected ? (this._use.paused ? "Paused" : "Live") : "Offline",
+      h("div", { class: "pv-title" }, h("span", { class: `state${live && !this._use.paused ? " on" : ""}` }, h("b")), upd ? "Updating" : p.connected ? (this._use.paused ? "Paused" : "Live") : "Offline",
         h("span", { class: "rinfo" }, this._infoBtn("pv", "What the panel's screen shows now, live while you use this page. After a minute without use it stops on the last picture and goes on when you use the page again. Tap the screen to wake it."))),
       this._deviceNode(p, size, { arrows: true }),
       h("div", { class: "pv-acts" },
-        this._btn("Wake", () => this._command(p, "screen", true), { cls: "small", icon: "gesture-tap", disabled: !p.connected }),
-        this._btn("Screensaver", () => this._command(p, "screen", false), { cls: "small", icon: "sleep", disabled: !p.connected })),
+        this._btn("Wake", () => this._command(p, "screen", true), { cls: "small", icon: "gesture-tap", disabled: !live }),
+        this._btn("Screensaver", () => this._command(p, "screen", false), { cls: "small", icon: "sleep", disabled: !live })),
       this._syncLine(p));
   }
 
@@ -3544,6 +3560,7 @@ class PanelOSPage extends HTMLElement {
   }
 
   _state(p) {
+    if (this._updating(p)) return h("span", { class: "state" }, h("b"), "Updating");
     return h("span", { class: `state${p.connected ? " on" : ""}` }, h("b"), p.connected ? "Online" : "Offline");
   }
 
@@ -5008,27 +5025,55 @@ class PanelOSPage extends HTMLElement {
 
   // What needs the user's attention on a panel, each as a short sentence (none: nothing). The one rule for the dots
   // by Device, by the panel in the panel lists and the cards of All panels, and on the panel switcher: its entry not
-  // loaded, the panel offline, a failed update, an automatic update that did not start, an update ready for its
-  // restart or one it may install, a package that was not taken (shown on every panel's Software card). Not while an
-  // update is under way.
+  // loaded, the panel offline (not while away in an update's restart), the new version's app crashing after the
+  // restart, a failed update, an automatic update that did not start, an update ready for its restart or one it may
+  // install, a package that was not taken (shown on every panel's Software card). Not while an update is under way.
   _attention(p) {
     if (!p) return [];
     const why = [];
     if (!p.loaded) why.push(`The entry of ${this._pname(p)} is not loaded`);
-    else if (!p.connected) why.push(`${this._pname(p)} is offline`);
+    // (away in an update's restart: the update is in progress, not the panel offline)
+    else if (!p.connected && !this._updating(p)) why.push(`${this._pname(p)} is offline`);
     const u = p.update;
     if (u) {
       const rep = u.report || {};
+      if (u.crashing) why.push(`PanelOS ${u.crashing.version} is not running properly`);
       if (!u.busy) {
         if (rep.state === "failed") why.push("The last update failed");
         if (u.error) why.push("An automatic update did not start");
         if (rep.state === "ready_to_restart" && rep.target) why.push(`PanelOS ${rep.target} is ready to restart`);
-        else if (u.offer) why.push(`PanelOS ${u.offer.version} is available`);
+        else if (u.offer && !u.crashing) why.push(`PanelOS ${u.offer.version} is available`);
       }
       const refused = this._data?.updates?.refused || [];
       if (refused.length) why.push(refused.length === 1 ? "A package was not taken" : `${refused.length} packages were not taken`);
     }
     return why;
+  }
+
+  // An update after its restart, as one steady state: the panel's report says it restarts, starts the new version or
+  // fetches its files (no crash reported), and the panel is connected or has been away for less than a restart takes.
+  _updating(p) {
+    const u = p?.update;
+    if (!u || !u.busy || !UPDATE_AWAY.includes(u.step)) return false;
+    return Boolean(p.connected) || this._awayMs(p) < UPDATE_AWAY_MS;
+  }
+
+  // How long a panel has been away (ms), from the integration's count when the data came; Infinity when not known.
+  _awayMs(p) {
+    return p.away_for == null ? Infinity : p.away_for * 1000 + (Date.now() - (this._dataAt || Date.now()));
+  }
+
+  // A panel away in an update's restart is drawn again once it has been away for longer than a restart takes.
+  _awayCheck() {
+    clearTimeout(this._awayTimer);
+    const left = this._panels.filter((x) => !x.connected && this._updating(x)).map((x) => UPDATE_AWAY_MS - this._awayMs(x));
+    if (left.length) this._awayTimer = setTimeout(() => this._requestRender(), Math.max(0, Math.min(...left)) + 100);
+  }
+
+  // What an update on its way is doing: "Restarting PanelOS 0.1.1" (with its percent: "… · 42 %")
+  _updStep(u, pct = false) {
+    const text = `${UPDATE_STEPS[u.step] || "Updating"}${u.target ? ` PanelOS ${u.target}` : ""}`;
+    return pct && typeof u.progress === "number" ? `${text} · ${u.progress} %` : text;
   }
 
   // The same dot on the row that says why (its text is the reason, so the dot itself is not read out)
@@ -5076,9 +5121,14 @@ class PanelOSPage extends HTMLElement {
     let bar = null;
     if (u.busy) {
       const pct = typeof u.progress === "number" ? u.progress : null;
-      status = this._row(`${UPDATE_STEPS[u.step] || "Updating"}${u.target ? ` PanelOS ${u.target}` : ""}`, pct != null ? h("span", { class: "muted num" }, `${pct} %`) : null);
+      status = this._row(this._updStep(u), pct != null ? h("span", { class: "muted num" }, `${pct} %`) : null);
       bar = h("div", { class: `ubar${pct == null ? " ind" : ""}`, role: "progressbar", "aria-label": "Update progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct != null ? String(pct) : null },
         h("i", { style: { width: pct != null ? `${pct}%` : null } }));
+    } else if (u.crashing) {
+      // the panel reports the new version's app crashing after the restart (and so does the dot)
+      const c = u.crashing;
+      status = this._row(`PanelOS ${c.version} is not running properly`, null,
+        { sub: `Its app crashed ${c.count === 1 ? "once" : `${c.count} times`} since the update's restart.${rep.error ? ` ${rep.error}` : ""}`, dot: true });
     } else if (ready) {
       status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: this._restartPlan(p) || "It installs when the panel restarts", dot: attn });
     }
@@ -5105,10 +5155,10 @@ class PanelOSPage extends HTMLElement {
     }
     const acts = [];
     if (u.supported && ready) acts.push(this._btn("Restart now", () => this._update(p, "restart"), { cls: "primary", icon: "restart", disabled: off }));
-    else if (u.supported && offer && !u.busy) acts.push(this._btn(`Install ${offer.version}`, () => this._update(p, "install", { version: offer.version }), { cls: "primary", icon: "download", disabled: off }));
+    else if (u.supported && offer && !u.busy && !u.crashing) acts.push(this._btn(`Install ${offer.version}`, () => this._update(p, "install", { version: offer.version }), { cls: "primary", icon: "download", disabled: off }));
     // (with the stock Android kept a written update is over the running version: nothing to cancel back to)
     if (u.supported && UPDATE_CANCELLABLE.includes(rep.state) && !(ready && rep.android_kept)) acts.push(this._btn("Cancel", () => this._update(p, "cancel"), { icon: "close", disabled: off }));
-    if (rep.rollback_available && other && !u.busy) acts.push(this._armed(`rollback:${p.entry_id}`, `Roll back to ${other}`, "Tap again to roll back", () => this._update(p, "rollback"), { icon: "history", disabled: off }));
+    if (rep.rollback_available && other && !u.busy && !u.crashing) acts.push(this._armed(`rollback:${p.entry_id}`, `Roll back to ${other}`, "Tap again to roll back", () => this._update(p, "rollback"), { icon: "history", disabled: off }));
     const own = (g.packages || []).filter((x) => x.source === "local");
     const up = this._ui.pkgUp;
     const file = h("input", { type: "file", hidden: true, accept: ".tar,application/x-tar",
@@ -5121,7 +5171,7 @@ class PanelOSPage extends HTMLElement {
       acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
-    u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready,
+    u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready && !u.crashing,
       info: rep.android_kept ? "This panel keeps the stock Android, so it has room for one PanelOS only: an update replaces the running system and the panel restarts into it. If the new version does not start properly, the panel starts the stock Android; there is no going back to the previous version. When the new version's files do not fit beside the old ones, the panel downloads them after the restart and then restarts once more." : null }) : null,
     blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
     !u.supported && !blocked ? this._row("Updates", null, { sub: "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the command-line tools first; after that it updates from here." }) : null,
@@ -5230,13 +5280,14 @@ class PanelOSPage extends HTMLElement {
     const feats = ["images", "video", "web", "mic", "speaker", "proximity", "light", "temp", "humidity"];
     const firstAlerts = panels[0] ? `${this._panelPath(panels[0], "alerts")}` : "/all";
     return [
-      h("div", { class: "hero" }, h("div", { class: "t" }, h("h1", null, "Panels"), h("div", { class: "meta" }, `${plural(panels.length, "panel", "panels")} · ${panels.filter((x) => x.connected).length} online`)),
+      h("div", { class: "hero" }, h("div", { class: "t" }, h("h1", null, "Panels"), h("div", { class: "meta" }, [plural(panels.length, "panel", "panels"), `${panels.filter((x) => x.connected && !this._updating(x)).length} online`,
+        panels.some((x) => this._updating(x)) ? `${panels.filter((x) => this._updating(x)).length} updating` : null].filter(Boolean).join(" · "))),
         h("div", { class: "acts" }, this._btn("Add a panel", () => this._startAdd(), { cls: "primary", icon: "plus" }))),
       h("div", { class: "pgrid" }, panels.map((x) => {
         const version = x.states?.app_version || x.device?.sw_version;
         return h("div", { class: "pcard", role: "button", tabindex: "0", onclick: () => this._go(this._panelPath(x)), onkeydown: (e) => { if (e.key === "Enter") this._go(this._panelPath(x)); } },
           h("div", { class: "stage" }, this._deviceNode(x, 164)),
-          h("div", { class: "name" }, h("b", null, this._pname(x), this._attnDot(x, { inline: true })), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
+          h("div", { class: "name" }, h("b", null, this._pname(x), this._attnDot(x, { inline: true })), this._state(x)),
           h("div", { class: "meta" }, h("span", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · ")), version ? h("span", null, `Version ${version}`) : null,
             h("span", null, plural(this._pages(x).filter((pg, k) => k === 0 || !pg.hidden).length, "page", "pages"))));
       }), h("button", { class: "pcard add", onclick: () => this._startAdd() }, h("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } }, icon("plus"), "Add a panel"))),
@@ -5301,7 +5352,7 @@ class PanelOSPage extends HTMLElement {
       this._panels.map((x) => h("button", { class: x.entry_id === r.panel && r.view !== "all" ? "on" : "", onclick: () => { this._ui.sheet = null; this._go(this._panelPath(x)); } },
         h("span", { class: "thumb" }, this._picture(x, { placeholder: false })),
         h("span", { class: "t" }, h("span", null, this._pname(x), this._panels.length > 1 ? this._attnDot(x, { inline: true }) : null), h("small", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · "))),
-        h("span", { class: `state${x.connected ? " on" : ""}` }, h("b")))),
+        h("span", { class: `state${x.connected && !this._updating(x) ? " on" : ""}` }, h("b")))),
       h("button", { onclick: () => { this._ui.sheet = null; this._go("/all"); } }, h("span", { class: "lead" }, icon("view-grid-outline")), h("span", { class: "t" }, h("span", null, "All panels")), icon("chevron-right")),
       h("button", { onclick: () => this._startAdd() }, h("span", { class: "lead" }, icon("plus")), h("span", { class: "t" }, h("span", null, "Add a panel")), icon("chevron-right"))), null);
   }

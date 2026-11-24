@@ -644,3 +644,61 @@ async def test_the_system_that_runs_already_and_another_build_of_it(hass, hass_w
     await hass.async_block_till_done()
     notes = [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
     assert "It runs PanelOS 0.1.1." in notes[0]["message"]
+
+
+async def test_an_update_restarting_away_and_its_app_crashing(hass, hass_ws_client, tmp_path):
+    """An update after its restart stays under way while the panel is away (no time limit), and ends only with the
+    panel's report: installed, failed, or its app crashing after the restart (shown then, Install refused)."""
+    entry = await setup(hass, tmp_path)
+    updates = hass.data["panelos"]["updates"]
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    await panel.report(**report())
+    await panel.report(**report(state="restarting", target="0.1.1"))
+    await hass.async_block_till_done()
+    data = updates.page_panel(entry.runtime_data)
+    assert data["busy"] and data["step"] == "restarting" and data["crashing"] is None
+    assert hass.states.get(entity_id(hass)).attributes["in_progress"] is True
+    # the panel restarts: away, still under way (the page counts how long it has been away)
+    await panel.ws.close()
+    await hass.async_block_till_done()
+    page_panel = mod("page")._page_data(hass)["panels"][0]
+    assert page_panel["connected"] is False and isinstance(page_panel["away_for"], float) and page_panel["away_for"] >= 0
+    assert page_panel["update"]["busy"] and page_panel["update"]["step"] == "restarting"
+    # long after: still under way (no failure made up by a timer)
+    with pytest.MonkeyPatch.context() as mp:
+        later = time.monotonic() + 3600
+        mp.setattr(mod("updates").time, "monotonic", lambda: later)
+        assert updates.progress(entry.runtime_data)[0] is True
+    # the new version comes and its app crashes and starts again: the update is not running properly
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    assert mod("page")._page_data(hass)["panels"][0]["away_for"] is None
+    await panel.report(**report(state="testing", target="0.1.1"))
+    await panel.report(**report(state="testing", target="0.1.1", crashes=2))
+    await hass.async_block_till_done()
+    data = updates.page_panel(entry.runtime_data)
+    assert data["busy"] is False and data["crashing"] == {"version": "0.1.1", "count": 2, "step": "testing"}
+    state = hass.states.get(entity_id(hass))
+    assert state.attributes["in_progress"] is False
+    assert "PanelOS 0.1.1 is not running properly: its app crashed 2 times since the update's restart." == state.attributes["release_summary"]
+    line = "The app of PanelOS 0.1.1 crashed after the update's restart."
+    assert history(hass).count(line) == 1
+    page = Sim(await hass_ws_client(hass))
+    answer = await page.call(type="panelos/page/update", action="install", entry_id=entry.entry_id, version="0.1.1")
+    assert not answer["success"] and "busy with an update" in answer["error"]["message"]
+    # more crashes: one history line; no failure notification until the panel reports one
+    await panel.report(**report(state="testing", target="0.1.1", crashes=3))
+    await hass.async_block_till_done()
+    assert history(hass).count(line) == 1
+    assert not [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
+    # an odd value is no crash report
+    await panel.report(**report(state="testing", target="0.1.1", crashes="many"))
+    await hass.async_block_till_done()
+    assert updates.page_panel(entry.runtime_data)["crashing"] is None and updates.progress(entry.runtime_data)[0] is True
+    # the end the panel reports
+    runs = {"installed": "0.1.1", "slots": {"recovery": "0.1.1", "boot": "0.1.0"}}
+    await panel.report(**report(**runs, state="installed", target="0.1.1", crashes=1))
+    await hass.async_block_till_done()
+    data = updates.page_panel(entry.runtime_data)
+    assert data["busy"] is False and data["crashing"] is None and data["result"]["ok"]

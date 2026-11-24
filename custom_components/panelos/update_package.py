@@ -376,6 +376,9 @@ def clean_report(value: dict) -> dict:
         "choice": _choice(value.get("choice")),
         # the last stage found the version's system running already: nothing was installed (optional, 0.1.0 and later)
         "same_image": _same_image(value.get("same_image")),
+        # how often the app crashed and started again since an update's restart (optional, 0.1.0 and later): a problem
+        # the panel reports while the update is under way
+        "crashes": _count(value.get("crashes")),
     }
 
 
@@ -398,6 +401,10 @@ def _restart(value: object) -> dict | None:
         "picked": value.get("picked") if value.get("picked") in ("panel", "ha") else None,
         "postponed": value.get("postponed") if value.get("postponed") in ("off", "window") else None,
     }
+
+
+def _count(value: object) -> int | None:
+    return min(int(value), 9999) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _same_image(value: object) -> dict | None:
