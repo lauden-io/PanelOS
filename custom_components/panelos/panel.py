@@ -79,6 +79,7 @@ from .const import (
     SIGNAL_SHOW,
     EVERY_CALENDAR,
     PAGE_KINDS,
+    update_notification_id,
 )
 from .calendars import calendar_colours
 from .resources import async_resource_list
@@ -402,6 +403,8 @@ def panel_config(entry: ConfigEntry) -> dict[str, Any]:
         "person_entities": _persons(entry),
         # each calendar's colour set in Home Assistant ("#rrggbb" by entity id); the others get the panel's own
         "calendar_colours": _calendar_colours(entry),
+        # Home Assistant's notification about this panel's failed update: the panel's own message about it stands back
+        "update_notification_id": update_notification_id(entry.entry_id),
         # the weather pages' widgets may be edited on the panel too (a long press, then holding the lock)
         "home_edit": bool(options.get(CONF_HOME_EDIT, False)),
         "screensaver": screensaver_config(options.get(CONF_SCREENSAVER)),

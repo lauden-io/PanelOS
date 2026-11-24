@@ -252,3 +252,9 @@ SIGNAL_PAGE = "panelos_page"
 SIGNAL_UPDATES = "panelos_updates"
 # An update command for a panel (panel id, command): sent on its subscription as {"update": {...}}.
 SIGNAL_UPDATE_COMMAND = "panelos_update_command"
+
+
+def update_notification_id(entry_id: str) -> str:
+    """The id of Home Assistant's notification about a panel's failed update. The panel gets it in its settings: its
+    own message about the same failure stands back while this one is on the panel."""
+    return f"panelos_update_{entry_id}"

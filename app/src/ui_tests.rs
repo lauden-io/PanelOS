@@ -819,3 +819,81 @@ fn notification_links_read_as_their_text() {
     assert!(ui.get_strip_on());
     assert_eq!(ui.get_strip_sub().as_str(), want);
 }
+
+/// The panel's own message about a failed update and Home Assistant's notification about the same failure are one
+/// notification: while Home Assistant's is on the panel the panel's own is no second window, strip or list entry;
+/// without it (offline) the panel's own shows; dismissing either clears both on the panel.
+#[test]
+fn the_update_failure_is_one_notification() {
+    let (ui, _window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", 0)])));
+    let set = |ui: &AppWindow, kind: &str| {
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info" }], "popups": { "kind": kind, "sound": false },
+                "update_notification_id": "panelos_update_x" }));
+            crate::info::refresh(ui, s);
+        });
+    };
+    let titles = |ui: &AppWindow| {
+        let notes = ui.get_info_notes();
+        (0..notes.row_count()).filter_map(|i| notes.row_data(i)).map(|n| n.title.to_string()).collect::<Vec<_>>()
+    };
+    let own = "Update failed";
+    let ha = "PanelOS update failed on Kitchen panel";
+    let message = "PanelOS 0.1.0-t5 did not start on this panel; the panel went back to 0.1.0-t4.";
+    set(&ui, "card");
+    // without Home Assistant's (offline): the panel's own, in the window and on the list
+    crate::update_notice(&ui, own, message);
+    run(300);
+    assert!(ui.get_pop_on());
+    assert_eq!(ui.get_pop_note().title.as_str(), own);
+    assert_eq!(titles(&ui), [own]);
+    // Home Assistant's comes: in its place in the window, one entry on the list, no second window
+    crate::notes_changed(&ui, "added", &ha_failed_note());
+    run(300);
+    assert!(ui.get_pop_on());
+    assert_eq!((ui.get_pop_count(), ui.get_pop_note().title.as_str()), (1, ha));
+    assert_eq!(titles(&ui), [ha]);
+    assert_eq!(ui.get_info_unread(), 1);
+    crate::info::pop(&ui, None);
+    run(300);
+    // the panel's own again while Home Assistant's is here (noted at a restart): Home Assistant's shows, still one entry
+    crate::update_notice(&ui, own, message);
+    run(300);
+    assert!(ui.get_pop_on());
+    assert_eq!((ui.get_pop_count(), ui.get_pop_note().title.as_str()), (1, ha));
+    assert_eq!(titles(&ui), [ha]);
+    // Dismiss in the window: Home Assistant's is dismissed there (it goes when Home Assistant says so), the panel's own
+    // goes with it
+    crate::info::pop_act(&ui, "pop.action", "0");
+    crate::notes_changed(&ui, "removed", &ha_failed_note());
+    run(300);
+    assert!(!ui.get_pop_on());
+    assert!(titles(&ui).is_empty(), "{:?}", titles(&ui));
+    // strip: the panel's own while Home Assistant's is here shows Home Assistant's
+    set(&ui, "strip");
+    crate::notes_changed(&ui, "added", &ha_failed_note());
+    ui.set_strip_on(false);
+    crate::update_notice(&ui, own, message);
+    run(200);
+    assert!(ui.get_strip_on());
+    assert_eq!(ui.get_strip_title().as_str(), ha);
+    assert_eq!(titles(&ui), [ha]);
+    // Home Assistant's dismissed elsewhere: the pair is cleared on the panel
+    crate::notes_changed(&ui, "removed", &ha_failed_note());
+    assert!(titles(&ui).is_empty(), "{:?}", titles(&ui));
+    // the panel's own dismissed first (offline), then Home Assistant's about that failure comes: it goes too (no window)
+    set(&ui, "card");
+    crate::update_notice(&ui, own, message);
+    run(300);
+    crate::info::pop_act(&ui, "pop.action", "0");
+    run(300);
+    assert!(titles(&ui).is_empty());
+    let late = serde_json::json!({ "panelos_update_x": { "notification_id": "panelos_update_x", "title": ha,
+        "message": "The update to PanelOS 0.1.0-t6 did not finish: PanelOS 0.1.0-t6 did not start on this panel.", "created_at": "2030-01-01T00:00:00+00:00" } });
+    crate::notes_changed(&ui, "added", &late);
+    run(300);
+    assert!(!ui.get_pop_on());
+    assert!(titles(&ui).is_empty(), "{:?}", titles(&ui));
+}

@@ -461,11 +461,13 @@ fn popup(ui: &AppWindow, id: &str, title: &str, message: &str) {
 }
 
 /// The panel's own message about an update that failed: a notification on the list, shown as the "New notifications"
-/// setting shows a new one (the window, the strip, or only the list).
+/// setting shows a new one (the window, the strip, or only the list). With Home Assistant's notification about the
+/// failed update on the panel, that one is shown instead (one notification).
 fn update_notice(ui: &AppWindow, title: &str, message: &str) {
-    info::add_local("panelos-update", title, message);
+    let id = info::add_local(info::OWN_UPDATE, title, message);
     with_state(|s| info::refresh(ui, s));
-    popup(ui, "panelos-update", title, message);
+    let (title, message) = info::note_text(&id);
+    popup(ui, &id, &title, &message);
 }
 
 /// Home Assistant's notifications changed (`current`, `added`, `removed`); a new one may pop up.
@@ -481,7 +483,11 @@ fn notes_changed(ui: &AppWindow, kind: &str, notes: &Value) {
     info::update(kind, notes);
     with_state(|s| info::refresh(ui, s));
     if let Some((id, title, message)) = fresh {
-        popup(ui, &id, &title, &message);
+        // (one notification: Home Assistant's about the failed update the panel announced itself comes without a window
+        // or strip of its own; one dismissed with the panel's own message is gone already)
+        if info::has_note(&id) && !info::announced_by_own(&id) {
+            popup(ui, &id, &title, &message);
+        }
     }
 }
 
