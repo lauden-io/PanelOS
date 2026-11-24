@@ -31,6 +31,9 @@ pub static TOUCH_OFFSET: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// The UI frames drawn since the start (the start-up picture opens only once every page has been drawn under it).
+pub static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Set by SIGUSR1: write the current screen to /tmp/nspanel-screen.ppm.
 static SCREENSHOT: AtomicBool = AtomicBool::new(false);
 
@@ -542,6 +545,7 @@ impl PanelPlatform {
             if drawn {
                 display.flip().map_err(platform_error)?;
                 crate::webstats::drawn(started);
+                FRAMES.fetch_add(1, Ordering::Relaxed);
             }
         }
         #[cfg(feature = "gpu")]
@@ -549,6 +553,7 @@ impl PanelPlatform {
             let _ = flip_pending;
             if self.window.draw_if_needed()? {
                 crate::webstats::drawn(started);
+                FRAMES.fetch_add(1, Ordering::Relaxed);
             }
         }
         Ok(())

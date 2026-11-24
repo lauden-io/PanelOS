@@ -65,9 +65,11 @@ export component MorseWrite inherits Rectangle {
 // that give the splash's pixels exactly, so the app's first frame is the
 // splash's last one. It covers the pages while each is drawn once; then the
 // last dot opens onto them: it swells a little while the rest of the logo
-// goes out (200 ms), then a round hole grows from it to past the corners
-// (700 ms, ease-in sine) with the page inside and a Signal ring at its edge
-// that thins and fades. Over a waiting screen (connecting, offline, loading)
+// goes out (300 ms), then a round hole grows from it to past the corners
+// (1100 ms, ease-in sine) with the page inside and a Signal ring at its edge
+// that thins and fades. While it covers, the opening's two rings are drawn
+// under its black ground, so that their first frame is not drawn during the
+// opening. Over a waiting screen (connecting, offline, loading)
 // the mark glides into that screen's mark instead (450 ms), then the picture
 // fades (450 ms, cubic ease-out). Style 1, another picture left on the
 // screen, only fades.
@@ -110,9 +112,11 @@ export component StartHandover inherits Rectangle {
     }
     property <bool> gliding: root.style == 0 && root.glide-y >= 0px;
     property <bool> opens: root.style == 0 && root.going && root.glide-y < 0px;
-    // the opening: hole radius, the ring's width and opacity
-    property <float> p: clamp((root.t - 200) / 700, 0, 1);
-    property <bool> opening: root.opens && root.t >= 200;
+    // the opening: the breath (ms), the hole's growth (ms); the hole radius, the ring's width and opacity
+    property <float> breath: 300;
+    property <float> grow: 1100;
+    property <float> p: clamp((root.t - root.breath) / root.grow, 0, 1);
+    property <bool> opening: root.opens && root.t >= root.breath;
     property <length> dot-size: root.dot.width * 1px;
     property <length> cx: root.dot-x + root.dot-size / 2;
     property <length> cy: root.dot-y + root.dot-size / 2;
@@ -121,12 +125,33 @@ export component StartHandover inherits Rectangle {
     property <float> ring-a: 1 - root.smooth((root.p - 0.55) / 0.4);
     // the glide: the mark moves, the name goes out
     property <length> lift: root.gliding ? (root.glide-y - root.mark-y) * root.cubic-in-out(root.t / 450) : 0px;
-    property <float> rest: root.opens ? 1 - root.smooth(root.t / 200) : root.gliding ? 1 - root.smooth(root.t / 450) : 1;
-    property <float> swell: root.opens ? 1 + 0.25 * root.cubic-out(root.t / 200) : 1;
+    property <float> rest: root.opens ? 1 - root.smooth(root.t / root.breath) : root.gliding ? 1 - root.smooth(root.t / 450) : 1;
+    property <float> swell: root.opens ? 1 + 0.25 * root.cubic-out(root.t / root.breath) : 1;
 
     // the fade (450 ms, cubic ease-out): another picture at once, after the glide over a waiting screen
     opacity: root.style == 1 ? 1 - root.cubic-out(root.t / 450) : root.gliding ? 1 - root.cubic-out((root.t - 450) / 450) : 1;
 
+    // the opening's rings once under the black ground while it covers (their first draws happen here)
+    if root.covering && root.style == 0: Rectangle {
+        Rectangle {
+            x: root.cx - 200px - 800px;
+            y: root.cy - 200px - 800px;
+            width: 2 * (200px + 800px);
+            height: self.width;
+            border-radius: 200px + 800px;
+            border-width: 800px;
+            border-color: #000000;
+        }
+        Rectangle {
+            x: root.cx - 200px;
+            y: root.cy - 200px;
+            width: 400px;
+            height: self.width;
+            border-radius: 200px;
+            border-width: 4px;
+            border-color: #FF4A1C;
+        }
+    }
     if !root.opening: Rectangle { background: #000000; }
     if root.style == 1: Image {
         x: root.picture-x;
@@ -174,6 +199,121 @@ export component StartHandover inherits Rectangle {
             border-width: root.ring-w;
             border-color: #FF4A1C;
             opacity: root.ring-a;
+        }
+    }
+}
+
+// While the system image's app fetches its files (an update's first start
+// with the stock Android kept, or a repair): the start-up logo stays, with the
+// boot splash's waiting light on the name (the name dims to 60 % in 0.4 s, a
+// light band, a Gaussian of 14 px, crosses it in 1.2 s, a 0.4 s pause, again),
+// and plain lines under it say what is going on. It covers everything and
+// takes every tap. Its logo is the start-up picture's to the pixel, so it
+// comes over that picture unseen; over the pages it fades in (300 ms).
+export component FetchScreen inherits Rectangle {
+    in property <image> mark;
+    in property <length> mark-x;
+    in property <length> mark-y;
+    in property <image> dot;
+    in property <length> dot-x;
+    in property <length> dot-y;
+    in property <image> name;
+    in property <length> name-x;
+    in property <length> name-y;
+    in property <string> title;
+    in property <string> line;
+    in property <string> left;
+    in property <string> hint;
+    // over the start-up picture: at once (it looks the same); over the pages: a fade
+    in property <bool> over-logo;
+
+    property <duration> t0;
+    property <bool> came;
+    init => {
+        root.t0 = animation-tick();
+        root.came = true;
+    }
+    property <float> t: (animation-tick() - root.t0) / 1ms;
+    pure function smooth(x: float) -> float { return clamp(x, 0, 1) * clamp(x, 0, 1) * (3 - 2 * clamp(x, 0, 1)); }
+    // the waiting light: how far the name has dimmed (0..1 of the 40 %), and where the band's middle is
+    property <float> dim: root.smooth(root.t / 400);
+    property <float> pass: mod(max(0, root.t - 400), 1600);
+    property <length> name-w: root.name.width * 1px;
+    property <length> name-h: root.name.height * 1px;
+    property <length> band-x: root.pass < 1200 ? -42px + (root.name-w + 84px) * root.pass / 1200 : root.name-w + 84px;
+
+    opacity: root.came || root.over-logo ? 1 : 0;
+    animate opacity { duration: 300ms; easing: ease-out; }
+    background: #000000;
+
+    TouchArea {}
+    Image { x: root.mark-x; y: root.mark-y; source: root.mark; }
+    Image { x: root.dot-x; y: root.dot-y; source: root.dot; }
+    Image { x: root.name-x; y: root.name-y; source: root.name; }
+    // black over the name, 40 % outside the band and none in its middle (on black: the name's brightness)
+    Rectangle {
+        x: root.name-x;
+        y: root.name-y;
+        width: root.name-w;
+        height: root.name-h;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: max(0px, root.band-x - 42px);
+            background: #00000066;
+            opacity: root.dim;
+        }
+        Rectangle {
+            x: root.band-x - 42px;
+            width: 84px;
+            // 0.4 (1 - e^(-(d / 14 px)^2)) every 7 px from -42 to 42 px
+            background: @linear-gradient(90deg, #00000066 0%, #00000066 8.333%, #00000064 16.667%, #0000005B 25%, #00000040 33.333%,
+                #00000017 41.667%, #00000000 50%, #00000017 58.333%, #00000040 66.667%, #0000005B 75%, #00000064 83.333%,
+                #00000066 91.667%, #00000066 100%);
+            opacity: root.dim;
+        }
+        Rectangle {
+            x: root.band-x + 42px;
+            width: max(0px, root.name-w - root.band-x - 42px);
+            background: #00000066;
+            opacity: root.dim;
+        }
+    }
+    VerticalLayout {
+        x: 24px;
+        y: 336px;
+        width: root.width - 48px;
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: root.title;
+            font-size: 19px;
+            color: #F5F3EE;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: root.line;
+            font-size: 16px;
+            color: #A3A19C;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.left;
+            font-size: 16px;
+            color: #A3A19C;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: root.hint;
+            font-size: 14px;
+            color: #7D7B76;
+            horizontal-alignment: center;
+            wrap: word-wrap;
         }
     }
 }

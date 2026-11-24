@@ -158,26 +158,133 @@ fn image(l: &Layer) -> slint::Image {
     slint::Image::from_rgba8_premultiplied(pic)
 }
 
+/// Longest time the start-up picture waits for the updater to say whether the panel shows what it fetches.
+const UPDATER_WAIT: Duration = Duration::from_secs(3);
+/// Frames drawn after the last page's before the picture opens (the opening then runs on a renderer past its first
+/// draws of everything).
+const SETTLE_FRAMES: u64 = 3;
+/// Longest time the pages are drawn under the picture (from its first step; the wait for the splash not counted): a
+/// page that takes longer does not keep the panel on the logo.
+const WARM_MOST: Duration = Duration::from_secs(5);
+
+/// The start-up picture after the first frame (the app's intro timer, every 20 ms): every page is drawn once under it
+/// (the next page only once a frame showed the one before: the first frames on the GPU are slow, so a clock would
+/// leave pages undrawn), a few frames more, then it opens onto them, not before 300 ms after the first frame and
+/// 600 ms after the splash's picture stood. While the panel shows what it fetches (`fetch_screen.rs`, an update's
+/// first start without its bundles) the picture stays under that screen, and the app's frames count as on the screen
+/// from then on (the update's health check waits for that).
+pub struct Intro {
+    warm_from: Instant,
+    first: Option<Instant>,
+    warm_next: i32,
+    /// The frame count when the last page was put under the picture.
+    warm_frame: Option<u64>,
+    hold_until: Option<Instant>,
+    kept: bool,
+}
+
+/// What a step of the start-up picture did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntroStep {
+    /// Nothing to tell.
+    None,
+    /// It opens onto the pages now.
+    Opens,
+    /// It stays under the fetch screen; the app's frames are on the screen now (once).
+    Kept,
+}
+
+impl Intro {
+    pub fn new(now: Instant) -> Intro {
+        Intro { warm_from: now, first: None, warm_next: 0, warm_frame: None, hold_until: None, kept: false }
+    }
+
+    /// The first frame's start-up picture: the time spent waiting for the splash, and when its picture stood.
+    pub fn started(&mut self, start: &StartPicture) {
+        self.warm_from += start.waited;
+        self.hold_until = start.still_at.map(|t| t + Duration::from_millis(600));
+    }
+
+    /// One step at `now`, with `frames` UI frames drawn so far; `fetching`: the fetch screen is up; `updater_ready`:
+    /// the updater has read its notes.
+    pub fn step(&mut self, ui: &AppWindow, now: Instant, frames: u64, fetching: bool, updater_ready: bool) -> IntroStep {
+        use slint::{ComponentHandle, Model};
+        let first = *self.first.get_or_insert(now);
+        let n = ui.get_pages().row_count() as i32;
+        let k = self.warm_next;
+        let warming = now.saturating_duration_since(self.warm_from.max(first)) < WARM_MOST;
+        // a frame has shown the page put under the picture last
+        let shown = self.warm_frame.is_none_or(|f| frames > f);
+        if k < n && warming {
+            if shown {
+                ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
+                self.warm_next = k + 1;
+                self.warm_frame = Some(frames);
+            }
+            // a frame also when nothing under the picture changed (a still page: the shown one, or none moving)
+            ui.window().request_redraw();
+            return IntroStep::None;
+        }
+        if !ui.get_intro() {
+            return IntroStep::None;
+        }
+        ui.set_warm_page(-1);
+        let settled = self.warm_frame.is_none_or(|f| frames >= f + SETTLE_FRAMES);
+        if warming && !settled {
+            ui.window().request_redraw();
+        }
+        let held = self.hold_until.is_none_or(|t| now >= t);
+        if now.saturating_duration_since(first) < Duration::from_millis(300) || !held || (warming && !settled) {
+            return IntroStep::None;
+        }
+        if fetching {
+            if self.kept {
+                return IntroStep::None;
+            }
+            self.kept = true;
+            crate::update::FIRST_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
+            eprintln!("nspanel-app: start-up picture stays under the fetch screen ({k} of {n} pages drawn under it)");
+            return IntroStep::Kept;
+        }
+        if !updater_ready && now.saturating_duration_since(first) < UPDATER_WAIT {
+            return IntroStep::None;
+        }
+        eprintln!(
+            "nspanel-app: start-up picture opens ({k} of {n} pages drawn under it, {} ms after its first step)",
+            now.saturating_duration_since(first).as_millis()
+        );
+        ui.set_intro(false);
+        IntroStep::Opens
+    }
+}
+
+/// The finished logo's layers into the start-up picture (they are part of the app, not of the UI bundle).
+pub fn set_layers(ui: &AppWindow) -> bool {
+    let parts = layers(LAYERS);
+    let [mark, dot, name] = &parts[..] else {
+        eprintln!("nspanel-app: start-up picture layers missing ({} found)", parts.len());
+        return false;
+    };
+    ui.set_start_mark(image(mark));
+    ui.set_start_dot(image(dot));
+    ui.set_start_name(image(name));
+    ui.set_start_mark_x(mark.x as f32);
+    ui.set_start_mark_y(mark.y as f32);
+    ui.set_start_dot_x(dot.x as f32);
+    ui.set_start_dot_y(dot.y as f32);
+    ui.set_start_name_x(name.x as f32);
+    ui.set_start_name_y(name.y as f32);
+    true
+}
+
 /// Right before the first frame: the splash ends on its finished picture, and
 /// the start-up picture is set from what the screen shows then.
 pub fn start_picture(ui: &AppWindow, display: &Display, splash: Option<&Splash>) -> StartPicture {
     let started = Instant::now();
     let still_at = splash.and_then(Splash::finish);
     let waited = started.elapsed();
+    set_layers(ui);
     let parts = layers(LAYERS);
-    if let [mark, dot, name] = &parts[..] {
-        ui.set_start_mark(image(mark));
-        ui.set_start_dot(image(dot));
-        ui.set_start_name(image(name));
-        ui.set_start_mark_x(mark.x as f32);
-        ui.set_start_mark_y(mark.y as f32);
-        ui.set_start_dot_x(dot.x as f32);
-        ui.set_start_dot_y(dot.y as f32);
-        ui.set_start_name_x(name.x as f32);
-        ui.set_start_name_y(name.y as f32);
-    } else {
-        eprintln!("nspanel-app: start-up picture layers missing ({} found)", parts.len());
-    }
     let read_from = Instant::now();
     let screen = match display.picture_on_screen() {
         Ok(screen) => screen,

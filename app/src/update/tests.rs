@@ -861,6 +861,54 @@ fn a_damaged_bundle_is_fetched_again() {
 }
 
 #[test]
+fn the_image_app_restarts_once_its_missing_bundles_are_repaired() {
+    let d = temp("repair-image");
+    let v0 = version("0.1.0", b"ui of 0.1.0");
+    let mut ha = FakeHa::default();
+    v0.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.image_app = true;
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    u.startup();
+    // the last update failed: the report keeps saying so after the repair
+    u.fail_now("0.1.1", "PanelOS 0.1.1 did not start on this panel; the panel went back to 0.1.0.".into());
+    assert!(u.check_set_due(), "a failed update's state does not stop the repair");
+    u.check_set();
+    assert_eq!(std::fs::read(s0.join("panelos-ui.squashfs")).unwrap(), v0.ui);
+    assert_eq!(std::fs::read(s0.join("panelos-web.squashfs")).unwrap(), v0.web);
+    assert_eq!(u.status.state, State::Failed);
+    assert_eq!(u.status.target.as_deref(), Some("0.1.1"));
+    assert!(u.status.error.as_deref().unwrap_or_default().contains("did not start"), "{:?}", u.status.error);
+    // the bundles are put in use with one plain restart at a quiet moment, and that is all
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty());
+    u.tick(true);
+    assert_eq!(u.sys.restarts, vec![false]);
+    let mut again = after_restart(u, &v0, "boot-2");
+    again.image_app = true;
+    again.check_set();
+    again.tick(true);
+    assert!(again.sys.restarts.is_empty() && again.fetch.requests.borrow().is_empty());
+    // the GPU app's repair: no restart (its bundles are in use already; the next start takes the repaired ones)
+    let d = temp("repair-gpu");
+    let mut ha = FakeHa::default();
+    v0.serve(&mut ha, 1);
+    let mut g = panel(&d, &v0, &v0.image(), ha);
+    let s0 = g.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    g.startup();
+    g.check_set();
+    assert_eq!(g.status.state, State::Idle);
+    g.tick(true);
+    assert!(g.sys.restarts.is_empty());
+}
+
+#[test]
 fn the_cpu_clock_is_held_while_the_updater_works() {
     thread_local!(static SEEN: RefCell<Vec<State>> = const { RefCell::new(Vec::new()) });
     let d = temp("clock");
@@ -1177,6 +1225,131 @@ fn with_the_stock_android_kept_the_restart_for_the_bundles_survives_an_app_resta
     n.tick(true);
     assert!(n.sys.restarts.is_empty());
     assert!(!read_json::<Last>(&n.paths.notes.join("last.json")).unwrap().bundles_later);
+}
+
+#[test]
+fn the_apps_crashes_during_an_updates_start_are_reported() {
+    let d = temp("crashes");
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = MARGIN + (64 << 10);
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    let crashes = u.paths.notes.parent().unwrap().join("app-crashes");
+    // as S90nspanel-app writes them: boot id, uptime, app, exit status, seconds it ran
+    std::fs::create_dir_all(crashes.parent().unwrap()).unwrap();
+    std::fs::write(&crashes, "boot-1 40 gpu 101 1\n").unwrap();
+    u.startup();
+    u.note_crashes();
+    assert_eq!(u.status.crashes, None, "no update's start");
+    assert_eq!(u.status.to_json()["crashes"], Value::Null);
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    u.note_crashes();
+    assert_eq!(u.status.crashes, None, "ready, not started");
+    // the new version's start: its app stopped twice (an earlier boot's line and a plain exit do not count)
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    assert_eq!(n.status.state, State::Testing);
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(0));
+    assert_eq!(n.status.to_json()["crashes"], json!(0));
+    std::fs::write(&crashes, "boot-1 40 gpu 101 1\nboot-2 12 image 101 1\nboot-2 15 image 134 0\nboot-2 18 image 0 1\n").unwrap();
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(2));
+    assert_eq!(n.status.to_json()["crashes"], json!(2));
+    // after the health check, while its bundles are fetched: still the update's start
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Installed);
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(2));
+    n.check_set();
+    n.tick(true);
+    assert_eq!(n.sys.restarts, vec![false]);
+    // the restart that put them in use ended it
+    let mut again = after_restart(n, &v1, "boot-3");
+    again.note_crashes();
+    assert_eq!(again.status.crashes, None);
+    assert_eq!(again.status.to_json()["crashes"], Value::Null);
+}
+
+/// The stock Android kept, an update to 0.1.1 whose bundles come after its health check, at its first start (the
+/// image's app, no bundles mounted).
+fn android_kept_started(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version) {
+    let d = temp(name);
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = MARGIN + (64 << 10);
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    n.image_app = true;
+    n.note_screen();
+    (d, n, v1)
+}
+
+/// The UI tests' health check of that start: Wi-Fi and Home Assistant up, no bundles mounted, `frame` as the image's
+/// app reports it; the state after it.
+pub(crate) fn android_kept_first_start(frame: bool) -> State {
+    let (_d, mut n, _) = android_kept_started("android-first-start");
+    assert_eq!(n.status.state, State::Testing);
+    n.health(Health { wifi: true, ha: true, frame, bundles: false });
+    n.status.state
+}
+
+#[test]
+fn the_image_app_says_what_it_fetches() {
+    thread_local!(static SEEN: RefCell<Vec<Option<FetchPhase>>> = const { RefCell::new(Vec::new()) });
+    let (_d, mut n, v1) = android_kept_started("fetch-screen");
+    n.on_status = |s| SEEN.with(|v| v.borrow_mut().push(s.screen.as_ref().map(|s| s.phase)));
+    let phase = |n: &Updater<Fake, FakeHa>| n.status.screen.as_ref().map(|s| (s.phase, s.update_start, s.version.clone()));
+    // the test start: the bundles come after it
+    assert_eq!(phase(&n), Some((FetchPhase::Starting, true, "0.1.1".to_string())));
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Installed);
+    assert_eq!(phase(&n).map(|p| p.0), Some(FetchPhase::Starting));
+    // fetched (reported as a repair), then the restart that puts them in use
+    n.check_set();
+    assert!(SEEN.with(|v| v.borrow().contains(&Some(FetchPhase::Fetching))), "{:?}", SEEN.with(|v| v.borrow().clone()));
+    assert_eq!(phase(&n), Some((FetchPhase::Restarting, true, "0.1.1".to_string())));
+    n.tick(true);
+    assert_eq!(n.sys.restarts, vec![false]);
+    n.note_screen();
+    assert_eq!(phase(&n), Some((FetchPhase::Restarting, true, "0.1.1".to_string())), "until the panel goes");
+    // the next start mounts them: nothing to show
+    let mut again = after_restart(n, &v1, "boot-3");
+    again.image_app = true;
+    again.check_set();
+    again.note_screen();
+    assert_eq!(again.status.screen, None);
+    // the GPU app (bundles mounted) never shows it
+    let (_d, mut g, _) = android_kept_started("fetch-screen-gpu");
+    g.image_app = false;
+    g.note_screen();
+    assert_eq!(g.status.screen, None);
+    // a fetch that fails waits, and says so
+    let (_d, mut w, _) = android_kept_started("fetch-screen-waits");
+    w.fetch = FakeHa::default();
+    w.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    w.check_set();
+    assert_eq!(w.status.state, State::Repairing);
+    assert_eq!(phase(&w).map(|p| p.0), Some(FetchPhase::Waiting));
 }
 
 #[test]

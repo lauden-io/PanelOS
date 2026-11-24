@@ -27,6 +27,8 @@ mod devlog;
 mod display;
 mod draw;
 mod esphome;
+mod fetch_screen;
+mod fonts;
 #[cfg(test)]
 mod frame_tests;
 mod glass;
@@ -99,6 +101,45 @@ use settings::Settings;
 use visit::{Hold, Visit};
 
 slint::include_modules!();
+
+/// Each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's also on
+/// the clock faces. And the coming events the next event widgets list (with and without the all-day ones), once the
+/// calendars' events are read; until then the next event of the calendars' states.
+pub fn refresh_home_events(ui: &AppWindow, s: &mut UiState) {
+    let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
+    let t = pages::now();
+    for n in 0..homes.len().max(1) {
+        let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
+        let event = cal::next_event(&s.states, &calendars, &tints, t);
+        if n == 0 && ui.get_home_event() != event {
+            ui.set_home_event(event.clone());
+        }
+        let (events, timed) = match (cal::coming_events(&calendars, &tints, t, true), cal::coming_events(&calendars, &tints, t, false)) {
+            (Some(all), Some(timed)) => (all, timed),
+            _ => {
+                let one: Vec<HomeEvent> = (!event.title.is_empty()).then(|| event.clone()).into_iter().collect();
+                let timed = if cal::next_is_all_day(&s.states, &calendars, t) { Vec::new() } else { one.clone() };
+                (one, timed)
+            }
+        };
+        crate::pages::with_inst(ui.get_home_inst(), |m| ui.set_home_inst(m), n, |d| {
+            d.event = event;
+            // (rows changed in place: the widgets keep their elements)
+            if let Some(m) = pages::update_rows(&d.events, events) {
+                d.events = m;
+            }
+            if let Some(m) = pages::update_rows(&d.timed, timed) {
+                d.timed = m;
+            }
+        });
+    }
+}
+
+/// The app's window, with the UI bundle's fonts given to Slint first (the ones missing are left out, `fonts.rs`).
+pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
+    fonts::register();
+    AppWindow::new()
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Pull to refresh: a pull counts after this many px down, and reloads the
@@ -1354,17 +1395,7 @@ fn refresh_pages(ui: &AppWindow) {
         if !same_rows(&ui.get_weather_items(), &wx) {
             ui.set_weather_items(crate::pages::new_model("weather_items", wx));
         }
-        // each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's
-        // also on the clock faces
-        let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
-        for n in 0..homes.len().max(1) {
-            let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
-            let event = cal::next_event(&s.states, &calendars, &tints, pages::now());
-            if n == 0 && ui.get_home_event() != event {
-                ui.set_home_event(event.clone());
-            }
-            crate::pages::with_inst(ui.get_home_inst(), |m| ui.set_home_inst(m), n, |d| d.event = event);
-        }
+        refresh_home_events(ui, s);
         let t = pages::now();
         if clock::valid() {
             ui.set_home_weekday(pages::local_format(t, "%A").into());
@@ -2016,7 +2047,8 @@ fn quiet_now(ui: &AppWindow) -> bool {
         && !voice::busy()
         && !media::flowing()
         && !sendspin::music_active()
-        && platform::idle_time() >= Duration::from_secs(update::QUIET_SECS)
+        // the fetch screen said the panel restarts by itself: no need to wait for nobody touching it
+        && (ui.get_fetch_on() || platform::idle_time() >= Duration::from_secs(update::QUIET_SECS))
 }
 
 /// The local hour now (0..23).
@@ -4695,7 +4727,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     slint::platform::set_platform(Box::new(platform::PanelPlatform::new(Rc::clone(&window), display, touch)))
         .map_err(|e| format!("set_platform: {e:?}"))?;
 
-    let ui = AppWindow::new()?;
+    let ui = new_window()?;
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     // "Change Home Assistant" on the pairing and offline screens: the setup screen with the address in use
     {
@@ -4762,46 +4794,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    // While the start-up picture still covers the screen, every page is drawn
-    // once (one per frame), then the picture opens onto them. At most 1.5 s
-    // (the wait for the splash's finished picture right before the first frame
-    // not counted); it stays at least 300 ms, and 600 ms after the splash's
-    // picture stood.
+    // While the start-up picture still covers the screen, every page is drawn once (one per frame), then the
+    // picture opens onto them (handover::Intro); while the panel shows what it fetches, it stays under that screen.
     let intro = slint::Timer::default();
     let weak = ui.as_weak();
-    let warm_started = Rc::new(std::cell::Cell::new(Instant::now()));
-    let warm_from = Rc::clone(&warm_started);
-    let hold_until: Rc<std::cell::Cell<Option<Instant>>> = Rc::new(std::cell::Cell::new(None));
-    let hold = Rc::clone(&hold_until);
-    let first_tick: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
-    let warm_next = std::cell::Cell::new(0i32);
+    let steps = Rc::new(RefCell::new(handover::Intro::new(Instant::now())));
+    let started = Rc::clone(&steps);
+    // the splash goes once the app's own frames are on the screen (once)
+    let splash_left = Rc::new(std::cell::Cell::new(splash));
+    let splash_go = Rc::clone(&splash_left);
     intro.start(slint::TimerMode::Repeated, Duration::from_millis(20), move || {
         let Some(ui) = weak.upgrade() else { return };
-        let first = first_tick.get().unwrap_or_else(|| {
-            let t = Instant::now();
-            first_tick.set(Some(t));
-            t
-        });
-        let n = ui.get_pages().row_count() as i32;
-        let k = warm_next.get();
-        let warm = warm_from.get().elapsed();
-        if k < n && warm < Duration::from_millis(1500) {
-            ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
-            warm_next.set(k + 1);
-            return;
-        }
-        if ui.get_intro() {
-            ui.set_warm_page(-1);
-            let held = hold.get().is_none_or(|t| Instant::now() >= t);
-            if first.elapsed() >= Duration::from_millis(300) && held {
-                eprintln!("nspanel-app: start-up picture opens ({k} of {n} pages drawn under it)");
-                ui.set_intro(false);
+        // (the fetch screen comes with its timer's next turn; the picture must not open before it)
+        let fetching = ui.get_fetch_on() || update::fetch_screen().is_some();
+        let frames = platform::FRAMES.load(Ordering::Relaxed);
+        let step = steps.borrow_mut().step(&ui, Instant::now(), frames, fetching, update::started());
+        if step == handover::IntroStep::Kept {
+            if let Some(splash) = splash_go.take() {
+                splash.release();
             }
         }
     });
     let intro_end = slint::Timer::default();
     let weak = ui.as_weak();
-    // The picture goes once it has opened (StartHandover: at most 900 ms), and the splash with it.
+    // The picture goes once it has opened (StartHandover: 1400 ms), and the splash with it.
     intro_end.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_intro() || !ui.get_intro_visible() {
@@ -4816,22 +4832,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t
             }
         });
-        if from.elapsed() < Duration::from_millis(1000) {
+        if from.elapsed() < Duration::from_millis(1500) {
             return;
         }
         ui.set_intro_visible(false);
         // the app's own frames are on the screen (an update's health check waits for it)
         update::FIRST_FRAME.store(true, Ordering::SeqCst);
-        if let Some(splash) = splash {
+        if let Some(splash) = splash_left.take() {
             splash.release();
         }
     });
     // Right before the first frame: the splash ends on its finished picture, the start-up picture.
     let first_frame = move |ui: &AppWindow| {
         let start = handover::start_picture(ui, &start_display.borrow(), splash.as_ref());
-        warm_started.set(warm_started.get() + start.waited);
-        hold_until.set(start.still_at.map(|t| t + Duration::from_millis(600)));
+        started.borrow_mut().started(&start);
     };
+    // The system image's app fetching its bundles: the start-up logo and what it does, instead of its plain pages.
+    let fetch = slint::Timer::default();
+    {
+        let weak = ui.as_weak();
+        let mut speed = fetch_screen::Speed::default();
+        fetch.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+            if let Some(ui) = weak.upgrade() {
+                fetch_screen::refresh(&ui, &mut speed, update::fetch_screen());
+            }
+        });
+    }
 
     let phrase = wake_phrase(&settings.wake_words);
     let device = shared.device.clone();
@@ -5853,7 +5879,7 @@ mod dashboard_tests {
     fn over_the_dashboard_no_page_row_and_a_menu_left_on_the_pages_holds_nothing_back() {
         // (each test runs on its own thread, which has no platform yet)
         let _ = slint::platform::set_platform(Box::new(NoScreen));
-        let ui = AppWindow::new().unwrap();
+        let ui = crate::new_window().unwrap();
         let shown = Rc::new(Cell::new(0));
         let count = Rc::clone(&shown);
         ui.on_dashboard_shown(move || count.set(count.get() + 1));

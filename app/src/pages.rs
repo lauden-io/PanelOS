@@ -358,7 +358,8 @@ fn items_from(a: &[Value], accent: Color, neon: bool) -> Vec<HomeItem> {
                 tap: i.get("tap").and_then(Value::as_bool).unwrap_or(true),
                 // neon letters on the synthwave background, each widget its own
                 neon: i.get("neon").and_then(Value::as_bool).unwrap_or(neon),
-                opts: n("opts", 0),
+                // the next event widget: without all-day events when its `all_day` is off (bit 4; on when missing)
+                opts: n("opts", 0) | if n("kind", 0) == 3 && i.get("all_day").and_then(Value::as_bool) == Some(false) { 4 } else { 0 },
                 // the integration's background (-1 = the widget's own card, 0..100 %)
                 card: i.get("bg").and_then(Value::as_i64).filter(|b| (0..=100).contains(b)).map_or(0, |b| b as i32 + 1),
             }

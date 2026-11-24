@@ -7,15 +7,44 @@
 # on the GPU. Otherwise, and after three starts of it in a row that ended
 # within 30 s (until the next reboot), the app in the image runs, which draws
 # with the software renderer.
+#
+# A panel must not stay dark with an app that keeps stopping. Every end
+# within 30 s with an error is noted in /mnt/persist/nspanel/app-crashes (boot
+# id, uptime, which app, exit status, seconds it ran; the app reports the
+# count of an update's start to Home Assistant). Three ends of the image app
+# within 30 s in a row: /tmp/nspanel-app-crashloop, so that an update's test start
+# goes back at once (S41testboot) instead of after its 180 s; when the GPU app
+# was switched off by its own crash loop it gets another try, and from the
+# second round on the tries are 30 s apart.
+#
+# NSPANEL_TEST_ROOT: the tests' stand-in for / (tools/test_app_supervisor.sh).
 
-IMAGE_APP=/usr/bin/nspanel-app
-GPU_APP=/opt/panelos-ui/bin/nspanel-app
-WEB=/opt/panelos-web
-PIDFILE=/var/run/nspanel-app-supervisor.pid
-GPU_OFF=/tmp/nspanel-gpu-off
+T=${NSPANEL_TEST_ROOT:-}
+IMAGE_APP=$T/usr/bin/nspanel-app
+GPU_APP=$T/opt/panelos-ui/bin/nspanel-app
+WEB=$T/opt/panelos-web
+PIDFILE=$T/var/run/nspanel-app-supervisor.pid
+GPU_OFF=$T/tmp/nspanel-gpu-off
+STATUS=$T/tmp/nspanel-app.status
+CRASHES=$T/mnt/persist/nspanel/app-crashes
+CRASHLOOP=$T/tmp/nspanel-app-crashloop
+KMSG=$T/dev/kmsg
+# an end this soon after the start counts towards a crash loop (s), and this many in a row are one
+QUICK=30
+LOOP=3
 
 use_gpu() {
 	[ -x "$GPU_APP" ] && [ -e "$WEB/usr/lib/libgbm.so.1" ] && [ ! -e "$GPU_OFF" ]
+}
+
+# an end within QUICK s with an error: kept with the last ones on the persistent partition
+note_crash() {
+	[ -d "${CRASHES%/*}" ] || return 0
+	boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	{
+		tail -n 29 "$CRASHES" 2>/dev/null
+		echo "${boot:-unknown} $(cut -d. -f1 /proc/uptime) $1 $2 $3"
+	} > "$CRASHES.new" && mv "$CRASHES.new" "$CRASHES"
 }
 
 case "$1" in
@@ -28,6 +57,9 @@ start)
 	fi
 	(
 		fails=0
+		gpu_loop=""
+		image_loops=0
+		pause=2
 		while true; do
 			started=$(cut -d. -f1 /proc/uptime)
 			if use_gpu; then
@@ -35,21 +67,41 @@ start)
 				# The web bundle's libraries (Mesa and what it needs); the app
 				# clears LD_LIBRARY_PATH for the programs it starts itself.
 				{ LD_LIBRARY_PATH=$WEB/usr/lib GBM_BACKENDS_PATH=$WEB/usr/lib/gbm \
-					LIBGL_DRIVERS_PATH=$WEB/usr/lib/dri "$GPU_APP"; echo "$?" > /tmp/nspanel-app.status; } 2>&1 | logger -t nspanel-app
+					LIBGL_DRIVERS_PATH=$WEB/usr/lib/dri "$GPU_APP"; echo "$?" > "$STATUS"; } 2>&1 | logger -t nspanel-app
 			else
 				kind=image
-				{ "$IMAGE_APP"; echo "$?" > /tmp/nspanel-app.status; } 2>&1 | logger -t nspanel-app
+				{ "$IMAGE_APP"; echo "$?" > "$STATUS"; } 2>&1 | logger -t nspanel-app
 			fi
 			ran=$(( $(cut -d. -f1 /proc/uptime) - started ))
-			echo "<4>nspanel-app: $kind app exited (status $(cat /tmp/nspanel-app.status 2>/dev/null)) after ${ran} s, restarting in 2 s" > /dev/kmsg
-			if [ "$kind" = gpu ]; then
-				if [ "$ran" -lt 30 ]; then fails=$((fails + 1)); else fails=0; fi
-				if [ "$fails" -ge 3 ]; then
+			status=$(cat "$STATUS" 2>/dev/null)
+			echo "<4>nspanel-app: $kind app exited (status $status) after ${ran} s, restarting in $pause s" > "$KMSG"
+			if [ "$ran" -lt "$QUICK" ]; then
+				fails=$((fails + 1))
+				[ "$status" != 0 ] && note_crash "$kind" "$status" "$ran"
+			else
+				fails=0
+				image_loops=0
+				pause=2
+			fi
+			if [ "$fails" -ge "$LOOP" ]; then
+				fails=0
+				if [ "$kind" = gpu ]; then
 					touch "$GPU_OFF"
-					echo "<3>nspanel-app: the GPU app ended within 30 s three times, using the image app until reboot" > /dev/kmsg
+					gpu_loop=1
+					echo "<3>nspanel-app: the GPU app ended within $QUICK s three times, using the image app until reboot" > "$KMSG"
+				else
+					touch "$CRASHLOOP"
+					image_loops=$((image_loops + 1))
+					echo "<3>nspanel-app: the image app ended within $QUICK s three times (an update's test start goes back now)" > "$KMSG"
+					if [ -n "$gpu_loop" ] && [ -x "$GPU_APP" ]; then
+						rm -f "$GPU_OFF"
+						gpu_loop=""
+						echo "<4>nspanel-app: the GPU app gets another try" > "$KMSG"
+					fi
+					[ "$image_loops" -ge 2 ] && pause=30
 				fi
 			fi
-			sleep 2
+			sleep "$pause"
 		done
 	) &
 	echo $! > "$PIDFILE"

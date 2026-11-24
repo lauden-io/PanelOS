@@ -32,7 +32,7 @@ impl Platform for TestPlatform {
 fn start() -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform { window: window.clone() })).expect("one platform per test thread");
-    let ui = AppWindow::new().expect("app window");
+    let ui = crate::new_window().expect("app window");
     ui.window().set_size(slint::PhysicalSize::new(480, 480));
     ui.set_intro_visible(false);
     ui.set_paired(true);
@@ -896,4 +896,262 @@ fn the_update_failure_is_one_notification() {
     run(300);
     assert!(!ui.get_pop_on());
     assert!(titles(&ui).is_empty(), "{:?}", titles(&ui));
+}
+
+// ---------------------------------------------------------------- without the UI bundle
+
+/// The test that runs in a child of this test program whose UI folder is empty (see below).
+const NO_BUNDLE_TEST: &str = "ui_tests::without_the_ui_bundle_the_app_starts_and_draws_its_system_screens";
+/// Set in that child.
+const NO_BUNDLE_ENV: &str = "PANELOS_TEST_NO_UI_BUNDLE";
+
+/// Lit pixels of a frame.
+fn lit(buffer: &[Rgb8Pixel]) -> usize {
+    buffer.iter().filter(|p| p.r > 40 || p.g > 40 || p.b > 40).count()
+}
+
+/// Runs `test` of this program again in a child that sees an empty folder at `dir` (an empty tmpfs over it in a
+/// mount namespace of its own; without root, in a user namespace of its own first). Its output when it passed.
+fn in_child_without(dir: &str, test: &str) -> String {
+    use std::os::unix::process::CommandExt;
+    let dir_c = std::ffi::CString::new(dir).unwrap();
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let uid_map = format!("0 {uid} 1").into_bytes();
+    let gid_map = format!("0 {gid} 1").into_bytes();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test, "--test-threads=1", "--nocapture"]).env(NO_BUNDLE_ENV, "1");
+    // SAFETY: between fork and exec only system calls, on buffers made before the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            fn put(path: &[u8], data: &[u8]) -> std::io::Result<()> {
+                // SAFETY: plain open/write/close on a NUL-terminated path and a buffer of its length.
+                let fd = unsafe { libc::open(path.as_ptr().cast(), libc::O_WRONLY) };
+                if fd < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+                unsafe { libc::close(fd) };
+                if n != data.len() as isize {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            if libc::unshare(libc::CLONE_NEWNS) != 0 {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                put(b"/proc/self/setgroups\0", b"deny")?;
+                put(b"/proc/self/uid_map\0", &uid_map)?;
+                put(b"/proc/self/gid_map\0", &gid_map)?;
+            }
+            let none = std::ptr::null();
+            if libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0
+                || libc::mount(c"tmpfs".as_ptr(), dir_c.as_ptr(), c"tmpfs".as_ptr(), 0, std::ptr::null()) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("the test program again, in a mount namespace of its own (root or user namespaces)");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{test} without {dir}:\n{text}");
+    assert!(text.contains("1 passed"), "{test} did not run:\n{text}");
+    text
+}
+
+/// The image's own app runs without the UI bundle (the stock Android kept: an update's first start, before it has
+/// fetched its bundles): no font, picture or sound of the bundle is there. The UI must still start and draw its
+/// screens (with the system font), not stop at the first file it misses.
+#[test]
+fn without_the_ui_bundle_the_app_starts_and_draws_its_system_screens() {
+    let dir = env!("PANELOS_UI_PICTURES");
+    if std::env::var_os(NO_BUNDLE_ENV).is_none() {
+        let out = in_child_without(dir, NO_BUNDLE_TEST);
+        assert!(out.contains("nspanel-app: fonts: 10 of 10 not in"), "{out}");
+        return;
+    }
+    // here the UI folder is empty
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{dir} is not empty in the child");
+    let (ui, window) = start();
+    // the start-up picture: the finished logo from the app's own layers
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    run(50);
+    let logo = frame(&window);
+    keep(&logo, "nobundle-logo");
+    assert!(lit(&logo) > 2000, "the logo: {} pixels lit", lit(&logo));
+    ui.set_intro_visible(false);
+    // the system screens, one by one
+    let screens: [(&str, &dyn Fn(&AppWindow, bool)); 4] = [
+        ("pairing", &|ui, on| ui.set_paired(!on)),
+        ("setup", &|ui, on| ui.set_setup(on)),
+        ("connecting", &|ui, on| ui.set_connecting(on)),
+        ("offline", &|ui, on| ui.set_offline_cause(if on { 2 } else { 0 })),
+    ];
+    for (name, show) in screens {
+        show(&ui, true);
+        run(1200);
+        let buffer = frame(&window);
+        keep(&buffer, &format!("nobundle-{name}"));
+        assert!(lit(&buffer) > 1500, "{name}: {} pixels lit", lit(&buffer));
+        show(&ui, false);
+        run(50);
+    }
+    fetch_screen_without_the_bundle(&ui, &window, &logo);
+}
+
+/// Lit pixels between two rows of a frame.
+fn lit_rows(buffer: &[Rgb8Pixel], from: usize, to: usize) -> usize {
+    lit(&buffer[from * 480..to * 480])
+}
+
+/// An update's first start without its bundles (the stock Android kept), on the real start path: the start-up
+/// picture stays under the fetch screen instead of opening onto the plain pages, the app's frames count as on the
+/// screen, and with that (Wi-Fi and Home Assistant up, no bundles mounted) the updater makes the new version the
+/// default. Then the screen while the files come, and before the restart.
+fn fetch_screen_without_the_bundle(ui: &AppWindow, window: &MinimalSoftwareWindow, logo: &[Rgb8Pixel]) {
+    use crate::handover::{Intro, IntroStep};
+    use crate::update::{FetchPhase, FetchScreen};
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    let start = |phase, fetched| FetchScreen { update_start: true, version: "0.1.1".into(), phase, fetched };
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    run(50);
+    assert!(!crate::update::FIRST_FRAME.load(Ordering::SeqCst));
+    let mut speed = crate::fetch_screen::Speed::default();
+    assert!(crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Starting, None))));
+    run(100);
+    // the logo is where the start-up picture has it (the waiting light dims the name only)
+    let shown = frame(window);
+    keep(&shown, "nobundle-fetch-starting");
+    assert_eq!(lit_rows(&shown, 170, 240), lit_rows(logo, 170, 240), "the mark moved");
+    assert!(lit_rows(&shown, 330, 480) > 800, "no lines under the logo: {}", lit_rows(&shown, 330, 480));
+    assert_eq!(lit_rows(logo, 330, 480), 0, "the start-up picture has nothing there");
+    // the start-up picture's steps, as the app's intro timer takes them (every 20 ms); the updater has not started
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let mut kept = None;
+    for i in 0..200u64 {
+        let step = intro.step(ui, t0 + Duration::from_millis(20 * i), i, ui.get_fetch_on(), false);
+        assert_ne!(step, IntroStep::Opens, "the start-up picture opened onto the plain pages");
+        if step == IntroStep::Kept {
+            kept = Some(i);
+        }
+        run(20);
+    }
+    let kept = kept.expect("the app's frames never counted as on the screen");
+    assert!(kept * 20 <= 400, "counted after {} ms", kept * 20);
+    assert!(ui.get_intro() && ui.get_fetch_on());
+    assert!(crate::update::FIRST_FRAME.load(Ordering::SeqCst));
+    // the updater's health check with what the image's app reports
+    assert_eq!(
+        crate::update::tests::android_kept_first_start(crate::update::FIRST_FRAME.load(Ordering::SeqCst)),
+        crate::update::State::Installed
+    );
+    // the files coming, then the restart
+    crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Fetching, Some((96_000_000, 229_000_000)))));
+    assert_eq!(ui.get_fetch_line().as_str(), "Downloading its files: 41 % (96 of 229 MB)");
+    run(700);
+    let fetching = frame(window);
+    keep(&fetching, "nobundle-fetch-downloading");
+    assert!(lit_rows(&fetching, 330, 480) > 800);
+    crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Restarting, None)));
+    run(100);
+    keep(&frame(window), "nobundle-fetch-restarting");
+    // done without a restart: the screen goes and the start-up picture opens as on any start
+    crate::fetch_screen::refresh(ui, &mut speed, None);
+    assert!(!ui.get_fetch_on());
+    let t1 = t0 + Duration::from_secs(5);
+    assert_eq!(intro.step(ui, t1, 1000, false, true), IntroStep::Opens);
+    assert!(!ui.get_intro());
+}
+
+#[test]
+fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3_s() {
+    use crate::handover::{Intro, IntroStep};
+    use std::time::Instant;
+    let (ui, _window) = start();
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let mut opened = None;
+    for i in 0..200u64 {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), i, false, false) == IntroStep::Opens {
+            opened = Some(i * 20);
+            break;
+        }
+    }
+    assert_eq!(opened, Some(3000), "without word from the updater it opens after 3 s");
+    // with the updater's word at once (as soon as the pages are drawn and 300 ms have passed)
+    ui.set_intro(true);
+    let mut intro = Intro::new(t0);
+    let mut opened = None;
+    for i in 0..200u64 {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), i, false, true) == IntroStep::Opens {
+            opened = Some(i * 20);
+            break;
+        }
+    }
+    assert!(opened.is_some_and(|ms| ms <= 400), "{opened:?}");
+}
+
+// ---------------------------------------------------------------- the next event widget
+
+/// The next event widget on a plain custom page: one row high it shows one event (without all-day events the next
+/// timed one), higher it lists the coming events, as many as fit, wide and narrow.
+#[test]
+fn a_next_event_widget_lists_as_many_events_as_fit() {
+    use crate::{HomeEvent, HomeInst, HomeItem, PageSlot};
+    let (ui, window) = start();
+    ui.set_pages(ModelRc::new(VecModel::from(vec![PageSlot { kind: "home".into(), theme: 9, layout: -1, cfg: 0, ..Default::default() }])));
+    ui.set_page(0);
+    let accent = slint::Color::from_rgb_u8(0xe5, 0x39, 0x35);
+    let ev = |title: &str, time: &str, rel: &str| HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: accent };
+    let all = vec![
+        ev("Holiday", "All day", "now"),
+        ev("Dentist", "09:00 – 09:45", "in 1 h 0 min"),
+        ev("Lunch with a very long title that does not fit", "12:00 – 13:00", "in 4 h 0 min"),
+        ev("Trip", "All day", "Tomorrow"),
+        ev("Gym", "18:00 – 19:00", "Tomorrow"),
+        ev("Concert", "20:00 – 22:00", "Friday"),
+        ev("Market", "08:00 – 12:00", "Saturday"),
+        ev("Brunch", "10:00 – 11:00", "Sunday"),
+    ];
+    let timed: Vec<HomeEvent> = all.iter().filter(|e| e.time.as_str() != "All day").cloned().collect();
+    ui.set_home_inst(ModelRc::new(VecModel::from(vec![HomeInst {
+        event: all[0].clone(),
+        events: ModelRc::new(VecModel::from(all.clone())),
+        timed: ModelRc::new(VecModel::from(timed)),
+        ..Default::default()
+    }])));
+    let widget = |col, row, w, h, opts| HomeItem { kind: 3, col, row, w, h, style: 0, accent, weight: 600, tap: true, neon: false, opts, card: 0 };
+    // rows: the cell height is 98 px from y 44
+    let cases = [
+        ("1x4", vec![widget(0, 0, 4, 1, 3)], 1),
+        ("1x4-timed", vec![widget(0, 0, 4, 1, 3 | 4)], 1),
+        ("2x4", vec![widget(0, 0, 4, 2, 3)], 3),
+        ("3x4-timed", vec![widget(0, 0, 4, 3, 3 | 4)], 5),
+        ("4x4", vec![widget(0, 0, 4, 4, 3)], 7),
+        ("2x2-and-4x2", vec![widget(0, 0, 2, 2, 3), widget(2, 0, 2, 4, 1)], 0),
+    ];
+    for (name, items, _rows) in cases {
+        ui.set_home_items(ModelRc::new(VecModel::from(items)));
+        run(800);
+        let shot = frame(&window);
+        keep(&shot, &format!("event-widget-{name}"));
+        assert!(lit_rows(&shot, 50, 130) > 300, "{name}: nothing drawn");
+    }
+    // two rows high: a second event under the first; one row: only one
+    ui.set_home_items(ModelRc::new(VecModel::from(vec![widget(0, 0, 4, 2, 3)])));
+    run(800);
+    let two = frame(&window);
+    assert!(lit_rows(&two, 150, 225) > 300, "the second row high widget lists one event only");
+    ui.set_home_items(ModelRc::new(VecModel::from(vec![widget(0, 0, 4, 1, 3)])));
+    run(800);
+    let one = frame(&window);
+    assert_eq!(lit_rows(&one, 150, 225), 0, "a one row widget is one row high");
 }

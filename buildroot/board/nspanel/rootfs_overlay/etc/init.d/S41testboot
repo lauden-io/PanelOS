@@ -19,16 +19,42 @@
 #   update) the boot partition is the default: nothing to guard.
 # - A test boot by hand ("nspanel-bootmode android", then "reboot-to
 #   recovery"): restarts when there is no network within 90 s.
+# - The app of an update's start that keeps stopping (S90nspanel-app's
+#   /tmp/nspanel-app-crashloop): the guard goes back at once instead of
+#   waiting out its 180 s.
+#
+# NSPANEL_TEST_ROOT: the tests' stand-in for / (tools/test_app_supervisor.sh).
 
-NOTE=/mnt/persist/nspanel/update/trying.json
+T=${NSPANEL_TEST_ROOT:-}
+NOTE=$T/mnt/persist/nspanel/update/trying.json
+CRASHLOOP=$T/tmp/nspanel-app-crashloop
 GUARD=180
 
-log() { echo "<4>nspanel-testboot: $*" > /dev/kmsg; }
+log() { echo "<4>nspanel-testboot: $*" > "$T/dev/kmsg"; }
+
+# Waits until "$@" (a test) holds, at most GUARD s: true when it did. False at
+# once when the app keeps stopping.
+guard() {
+	i=0
+	while [ $i -lt $GUARD ]; do
+		"$@" && return 0
+		if [ -e "$CRASHLOOP" ]; then
+			log "the app of $version keeps stopping, restarting into the boot partition now"
+			return 1
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	log "$version did not pass its health check within $GUARD s, restarting into the boot partition"
+	return 1
+}
+note_gone() { [ ! -f "$NOTE" ]; }
+default_now() { nspanel-bootmode status 2>/dev/null | grep -q "open system"; }
 
 find_part() {
-	for d in /sys/class/block/mmcblk0p*; do
+	for d in "$T"/sys/class/block/mmcblk0p*; do
 		if grep -qx "PARTNAME=$1" "$d/uevent"; then
-			echo "/dev/$(basename "$d")"
+			echo "$T/dev/$(basename "$d")"
 			return 0
 		fi
 	done
@@ -39,7 +65,7 @@ find_part() {
 # carries the panelos.id of the kernel command line (the header's command
 # line: 512 bytes at offset 64, then 1024 at 608). Recovery is asked first.
 running_slot() {
-	id=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^panelos\.id=//p' | head -1)
+	id=$(tr ' ' '\n' < "$T/proc/cmdline" | sed -n 's/^panelos\.id=//p' | head -1)
 	[ -n "$id" ] || return 1
 	for s in recovery boot; do
 		dev=$(find_part "$s") || continue
@@ -57,7 +83,7 @@ start)
 	nspanel-bootmode status 2>/dev/null | grep -q "open system" && open=1
 	[ -n "$open" ] && [ ! -f "$NOTE" ] && exit 0
 	slot=$(running_slot)
-	version=$(cat /etc/panelos-version 2>/dev/null)
+	version=$(cat "$T/etc/panelos-version" 2>/dev/null)
 	if [ -f "$NOTE" ]; then
 		tried=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$NOTE")
 		if [ "$slot" != recovery ] || [ -z "$version" ] || [ "$tried" != "$version" ]; then
@@ -67,13 +93,7 @@ start)
 		if [ -n "$open" ]; then
 			log "start of $version (update, the default already): restarting into the boot partition unless its health check passes within $GUARD s"
 			(
-				i=0
-				while [ $i -lt $GUARD ]; do
-					[ -f "$NOTE" ] || { log "$version passed its health check"; exit 0; }
-					sleep 1
-					i=$((i + 1))
-				done
-				log "$version did not pass its health check within $GUARD s, restarting into the boot partition"
+				guard note_gone && { log "$version passed its health check"; exit 0; }
 				nspanel-bootmode android >/dev/null 2>&1
 				sync
 				reboot
@@ -82,13 +102,7 @@ start)
 		fi
 		log "test boot of $version (update): restarting into the previous version unless it becomes the default within $GUARD s"
 		(
-			i=0
-			while [ $i -lt $GUARD ]; do
-				nspanel-bootmode status 2>/dev/null | grep -q "open system" && { log "$version is the default now"; exit 0; }
-				sleep 1
-				i=$((i + 1))
-			done
-			log "$version did not pass its health check within $GUARD s, restarting into the boot partition"
+			guard default_now && { log "$version is the default now"; exit 0; }
 			sync
 			reboot
 		) &

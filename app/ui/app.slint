@@ -4,18 +4,9 @@
 // Wi-Fi, pairing, connecting, offline). Every page's look and data come from
 // the properties below, set by the app; taps and drags come back through
 // `act(what, value)`.
-
-import "./fonts/NotoSans[wdth,wght].ttf";
-import "./fonts/SpaceGrotesk[wght].ttf";
-import "./fonts/materialdesignicons-webfont.ttf";
-import "./fonts/DejaVuSansMono.ttf";
-import "./fonts/DejaVuSansMono-Bold.ttf";
-import "./fonts/Caveat[wght].ttf";
-// the looks' menus (record sleeve, J-card, arcade screen)
-import "./fonts/PressStart2P-Regular.ttf";
-import "./fonts/Oswald[wght].ttf";
-import "./fonts/CourierPrime-Regular.ttf";
-import "./fonts/CourierPrime-Bold.ttf";
+//
+// The fonts of ui/fonts are not imported here: the app gives them to Slint before the window is built
+// (src/fonts.rs), so a font file missing from the UI bundle is left out instead of stopping the app.
 
 import { Theme, Act, Clock, Words, Glide } from "theme.slint";
 import { Jelly, PageMenu, TextButton } from "widgets.slint";
@@ -38,7 +29,7 @@ import { StatusScreen, StatusPage, TopStrip } from "status.slint";
 import { VoicePage } from "voice.slint";
 import { QuickTile, QuickGroup, QuickDetails, QuickPage } from "quick.slint";
 import { SetRow, SetBar, SetSeg, SetSection, SettingsLayer } from "settings.slint";
-import { WebLoading, PullToRefresh, StartHandover } from "loading.slint";
+import { WebLoading, PullToRefresh, StartHandover, FetchScreen } from "loading.slint";
 import { AlarmNow } from "clocks.slint";
 
 export { WxIcons }
@@ -141,6 +132,9 @@ export struct MusicInst {
 export struct HomeInst {
     music: HomeMusic,
     event: HomeEvent,
+    // the coming events (soonest first) for the next event widgets: all, and without the all-day ones
+    events: [HomeEvent],
+    timed: [HomeEvent],
 }
 
 // One calendar page's own data: its view (the plain look's) and its calendars' events in every view and look
@@ -692,6 +686,13 @@ export component AppWindow inherits Window {
     in property <length> start-picture-y;
     in-out property <bool> intro: true;
     in-out property <bool> intro-visible: true;
+    // The system image's app fetching its files (src/fetch_screen.rs): the start-up logo with lines under it, over
+    // everything
+    in-out property <bool> fetch-on;
+    in property <string> fetch-title;
+    in property <string> fetch-line;
+    in property <string> fetch-left;
+    in property <string> fetch-hint;
     // Start-up: the page drawn once under the opaque start-up picture, so its
     // text, pictures and layers are ready before the first swipe (-1: none).
     in property <int> warm-page: -1;
@@ -1066,6 +1067,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];
@@ -1182,6 +1185,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];
@@ -1226,6 +1231,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];
@@ -2041,6 +2048,23 @@ export component AppWindow inherits Window {
         picture: root.start-picture;
         picture-x: root.start-picture-x;
         picture-y: root.start-picture-y;
+    }
+    if root.fetch-on: FetchScreen {
+        x: 0; y: 0; width: root.width; height: root.height;
+        over-logo: root.intro-visible && root.intro;
+        mark: root.start-mark;
+        mark-x: root.start-mark-x;
+        mark-y: root.start-mark-y;
+        dot: root.start-dot;
+        dot-x: root.start-dot-x;
+        dot-y: root.start-dot-y;
+        name: root.start-name;
+        name-x: root.start-name-x;
+        name-y: root.start-name-y;
+        title: root.fetch-title;
+        line: root.fetch-line;
+        left: root.fetch-left;
+        hint: root.fetch-hint;
     }
     // the theme crossfade's picture of the screen before the switch, over everything
     if root.shot-k > 0.001: Image { x: 0; y: 0; width: root.width; height: root.height; source: root.theme-shot; opacity: root.shot-k; }
