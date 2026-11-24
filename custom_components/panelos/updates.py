@@ -194,7 +194,9 @@ class Updates:
         self._requested: dict[str, tuple[str, float]] = {}
         # entry id → why the last automatic update did not start
         self.errors: dict[str, str] = {}
-        self._last_check = 0.0
+        # when GitHub was last asked (monotonic seconds), None before the first time (the monotonic clock starts with
+        # the machine, so 0 would turn away a check asked for in its first minute)
+        self._last_check: float | None = None
         self._prune_later: CALLBACK_TYPE | None = None
         self._unsubs: list[Callable[[], None]] = []
         self._refused_files: dict[str, tuple[int, float]] = {}
@@ -290,7 +292,7 @@ class Updates:
         self.checking = True
         self._changed()
         try:
-            if not force or time.monotonic() - self._last_check >= CHECK_AGAIN_AFTER:
+            if not force or self._last_check is None or time.monotonic() - self._last_check >= CHECK_AGAIN_AFTER:
                 self._last_check = time.monotonic()
                 try:
                     self.data["releases"] = await self._async_releases()
@@ -426,7 +428,7 @@ class Updates:
     async def async_set_prereleases(self, on: bool) -> None:
         self.data["prereleases"] = bool(on)
         self._save()
-        self._last_check = 0.0
+        self._last_check = None
         await self.async_check()
 
     # -- the store -------------------------------------------------------------------------------
