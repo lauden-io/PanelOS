@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime
 import json
 import logging
 import re
@@ -28,7 +29,6 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import UNDEFINED
-from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_DASHBOARD,
@@ -886,7 +886,7 @@ class Panel:
         stored at once, given back when the panel links again after a new install (`settings_back`)."""
         if self.settings is None:
             raise HomeAssistantError(f"The PanelOS panel '{self.panel_id}' has not sent its settings yet; try again in a moment")
-        self.settings_copy = {"id": dt_util.utcnow().isoformat(), "values": dict(self.settings)}
+        self.settings_copy = {"id": datetime.now(UTC).isoformat(), "values": dict(self.settings)}
         await self._pending_store.async_save(self._pending_data())
 
     def settings_back(self) -> dict[str, Any] | None:
