@@ -777,6 +777,9 @@ button { cursor: pointer; }
 .row.atop { align-items: flex-start; }
 .row.atop > .control { padding-top: 1px; flex: none; }
 .row.stack > .control { justify-content: flex-start; width: 100%; }
+/* a row kept on one line: its button or switch keeps its width and the text beside it wraps (a control that shrank
+   left its button sticking out of the card) */
+.row.keep > .control { flex: none; }
 :host([size=narrow]) .row:not(.stack):not(.keep) { flex-wrap: wrap; gap: 8px 16px; }
 :host([size=narrow]) .row:not(.stack):not(.keep) > .control { margin-left: auto; }
 .lead { width: 38px; height: 38px; border-radius: 12px; background: var(--raised); display: grid; place-items: center; flex: none; color: var(--muted); }
@@ -997,8 +1000,14 @@ input[type=range]:disabled { opacity: .4; cursor: default; }
 .pcard.add { border-style: dashed; box-shadow: none; display: grid; place-items: center; min-height: 300px; color: var(--muted); background: none; }
 .pcard.add .mdi { --mdc-icon-size: 34px; }
 .matrix { width: 100%; border-collapse: collapse; font-size: 14px; }
-.matrix th, .matrix td { padding: 9px 8px; border-top: 1px solid var(--line); text-align: center; overflow-wrap: anywhere; }
+/* (words whole: a column is at least as wide as its longest word; a word longer than the space breaks only then) */
+.matrix th, .matrix td { padding: 9px 8px; border-top: 1px solid var(--line); text-align: center; overflow-wrap: break-word; }
 .matrix th:first-child, .matrix td:first-child { text-align: left; padding-left: 0; }
+/* when whole words do not fit (three panels on a phone) the table scrolls in its card: the names of the rows stay */
+.matrix th:first-child, .matrix td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+/* on a phone the cells keep less room beside their words: three panels with short names fit without scrolling */
+:host([size=narrow]) .matrix th, :host([size=narrow]) .matrix td { padding-left: 4px; padding-right: 4px; }
+:host([size=narrow]) .matrix th:first-child, :host([size=narrow]) .matrix td:first-child { padding-left: 0; }
 .matrix thead th { border-top: 0; font-weight: 600; font-size: 13px; color: var(--muted); }
 .matrix .mdi { --mdc-icon-size: 18px; }
 .matrix .y { color: var(--ok); } .matrix .n { color: var(--faint); }
