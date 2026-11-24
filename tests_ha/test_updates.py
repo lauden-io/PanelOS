@@ -183,6 +183,7 @@ async def test_github_release_install(hass, hass_ws_client, hass_client, aioclie
     aioclient_mock.get(DOWNLOAD.format(v="0.1.1"), content=data)
     aioclient_mock.get(SIG.format(v="0.1.1"), content=private.sign(manifest_of("0.1.1")))
     await setup(hass, tmp_path)
+    keys_before = dict(mod("updates").RELEASE_KEYS)
     mod("updates").RELEASE_KEYS["release"] = public
     try:
         panel = Sim(await hass_ws_client(hass))
@@ -237,17 +238,18 @@ async def test_github_release_install(hass, hass_ws_client, hass_client, aioclie
         assert state.state == "off" and state.attributes["installed_version"] == "0.1.1"
         assert updates.result(hass.config_entries.async_entries("panelos")[0].runtime_data)["ok"] is True
     finally:
-        mod("updates").RELEASE_KEYS.pop("release", None)
+        mod("updates").RELEASE_KEYS.clear()
+        mod("updates").RELEASE_KEYS.update(keys_before)
 
 
 async def test_release_not_signed_with_release_key(hass, hass_ws_client, aioclient_mock, tmp_path):
-    """The release keys are placeholders: a package from GitHub is refused, and the reason shown."""
+    """A package from GitHub signed with another key than the release keys is refused, and the reason shown."""
     private, _public = new_key()
     data = package(private, "0.1.1")
     aioclient_mock.get(RELEASES, json=[release_json("0.1.1", data, sig=False)])
     aioclient_mock.get(DOWNLOAD.format(v="0.1.1"), content=data)
     await setup(hass, tmp_path)
-    assert mod("update_keys").RELEASE_KEYS == {}
+    assert set(mod("update_keys").RELEASE_KEYS) == {"release", "backup"}
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
     await panel.report(**report())
@@ -273,6 +275,7 @@ async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mo
     aioclient_mock.get(DOWNLOAD.format(v="0.2.0"), content=data)
     aioclient_mock.get(SIG.format(v="0.2.0"), content=private.sign(manifest_of("0.2.0", "9.0.0")))
     await setup(hass, tmp_path)
+    keys_before = dict(mod("updates").RELEASE_KEYS)
     mod("updates").RELEASE_KEYS["release"] = public
     try:
         panel = Sim(await hass_ws_client(hass))
@@ -293,7 +296,8 @@ async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mo
         assert "limit for checks without a login" in updates.data["error"]
         assert [r["version"] for r in updates.data["releases"]] == ["0.2.0"]
     finally:
-        mod("updates").RELEASE_KEYS.pop("release", None)
+        mod("updates").RELEASE_KEYS.clear()
+        mod("updates").RELEASE_KEYS.update(keys_before)
 
 
 async def test_a_check_in_the_machines_first_minute(hass, aioclient_mock, tmp_path, monkeypatch):
