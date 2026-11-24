@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "nspanel-app"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "alsa",
  "base64 0.22.1",
