@@ -570,8 +570,14 @@ pub struct Updater<S: System, F: Fetch> {
     health_seen: HealthSeen,
     /// The running set still to be checked (once after the start) and when a repair is tried next.
     check_set_at: Option<Instant>,
-    /// The bundles fetched after the health check are in place: a restart at a quiet moment puts them in use.
+    /// The bundles fetched after the health check, or repaired while the image's app runs, are in place: a restart
+    /// at a quiet moment puts them in use.
     restart_for_bundles: bool,
+    /// A repair that started over a failed update's state: that state (its target and reason) comes back after it.
+    failed_before_repair: Option<(Option<String>, Option<String>)>,
+    /// The app is the system image's own (no UI bundle in use, or the GPU app switched off): a repair is followed by
+    /// the restart that puts the bundles in use.
+    pub image_app: bool,
     /// Whether the updater may lock files (the tests' temporary folders may not support it).
     pub lock_files: bool,
     /// A message for the panel's screen (title, text).
@@ -617,6 +623,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
             health_seen: HealthSeen::default(),
             check_set_at: None,
             restart_for_bundles: false,
+            failed_before_repair: None,
+            image_app: false,
             lock_files: true,
             notice: None,
             on_status: |_| {},
@@ -1256,11 +1264,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
 
     /// Once a second: a restart waiting for a quiet moment.
     pub fn tick(&mut self, quiet: bool) {
-        if self.restart_for_bundles && matches!(self.status.state, State::Idle | State::Installed) {
+        if self.restart_for_bundles && matches!(self.status.state, State::Idle | State::Installed | State::Failed) {
             if quiet {
-                // a plain restart: the boot command says recovery, the version that runs now, with its bundles
+                // a plain restart: the boot command says the version that runs now, which mounts its bundles then
                 self.restart_for_bundles = false;
-                if !self.clear_bundles_later() {
+                if self.bundles_later_due() && !self.clear_bundles_later() {
                     return;
                 }
                 let before = self.status.state;
@@ -1937,7 +1945,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
     /// Whether `check_set` has its work to do now.
     pub fn check_set_due(&self) -> bool {
         self.check_set_at.is_some_and(|at| Instant::now() >= at)
-            && matches!(self.status.state, State::Idle | State::Installed | State::Repairing)
+            && matches!(self.status.state, State::Idle | State::Installed | State::Repairing | State::Failed)
     }
 
     /// Checks the running version's set against its manifest (once after the start, and again while a repair is
@@ -1985,6 +1993,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
             return;
         }
         let before = self.status.state;
+        if before == State::Failed {
+            self.failed_before_repair = Some((self.status.target.clone(), self.status.error.clone()));
+        }
         self.status.target = Some(self.running.clone());
         self.set_state(State::Repairing, None);
         let base = format!("/api/panelos/update/{}/", self.running);
@@ -2020,9 +2031,18 @@ impl<S: System, F: Fetch> Updater<S, F> {
         eprintln!("nspanel-app: update: bundles of {} repaired (in use after the next restart)", self.running);
         self.status.error = None;
         self.status.target = None;
-        self.set_state(if before == State::Installed { State::Installed } else { State::Idle }, None);
-        // the bundles an update left for after its health check: the restart that puts them in use, at a quiet moment
-        if self.bundles_later_due() {
+        match self.failed_before_repair.take() {
+            Some((target, error)) => {
+                // the failed update is still what the report says
+                self.status.target = target;
+                self.status.error = error;
+                self.set_state(State::Failed, None);
+            }
+            None => self.set_state(if before == State::Installed { State::Installed } else { State::Idle }, None),
+        }
+        // the bundles an update left for after its health check, or bundles the image's app runs without: the restart
+        // that puts them in use, at a quiet moment
+        if self.image_app || self.bundles_later_due() {
             self.restart_for_bundles = true;
         }
     }
@@ -2181,6 +2201,8 @@ pub fn spawn() {
                 }
             };
             u.bundles_in_use = |paths, running| panel::health(paths, running).bundles;
+            // the system image's app: no bundle of its own to draw with (after a repair the restart puts them in use)
+            u.image_app = !cfg!(feature = "gpu");
             u.card_up = || CARD_UP.load(Ordering::Relaxed);
             u.startup();
             loop {

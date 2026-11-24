@@ -861,6 +861,54 @@ fn a_damaged_bundle_is_fetched_again() {
 }
 
 #[test]
+fn the_image_app_restarts_once_its_missing_bundles_are_repaired() {
+    let d = temp("repair-image");
+    let v0 = version("0.1.0", b"ui of 0.1.0");
+    let mut ha = FakeHa::default();
+    v0.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &v0.image(), ha);
+    u.image_app = true;
+    let s0 = u.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    u.startup();
+    // the last update failed: the report keeps saying so after the repair
+    u.fail_now("0.1.1", "PanelOS 0.1.1 did not start on this panel; the panel went back to 0.1.0.".into());
+    assert!(u.check_set_due(), "a failed update's state does not stop the repair");
+    u.check_set();
+    assert_eq!(std::fs::read(s0.join("panelos-ui.squashfs")).unwrap(), v0.ui);
+    assert_eq!(std::fs::read(s0.join("panelos-web.squashfs")).unwrap(), v0.web);
+    assert_eq!(u.status.state, State::Failed);
+    assert_eq!(u.status.target.as_deref(), Some("0.1.1"));
+    assert!(u.status.error.as_deref().unwrap_or_default().contains("did not start"), "{:?}", u.status.error);
+    // the bundles are put in use with one plain restart at a quiet moment, and that is all
+    u.tick(false);
+    assert!(u.sys.restarts.is_empty());
+    u.tick(true);
+    assert_eq!(u.sys.restarts, vec![false]);
+    let mut again = after_restart(u, &v0, "boot-2");
+    again.image_app = true;
+    again.check_set();
+    again.tick(true);
+    assert!(again.sys.restarts.is_empty() && again.fetch.requests.borrow().is_empty());
+    // the GPU app's repair: no restart (its bundles are in use already; the next start takes the repaired ones)
+    let d = temp("repair-gpu");
+    let mut ha = FakeHa::default();
+    v0.serve(&mut ha, 1);
+    let mut g = panel(&d, &v0, &v0.image(), ha);
+    let s0 = g.paths.set("0.1.0");
+    std::fs::create_dir_all(&s0).unwrap();
+    std::fs::write(s0.join("manifest.json"), &v0.manifest).unwrap();
+    std::fs::write(s0.join("manifest.sig"), signing_key(1).sign(&v0.manifest).to_bytes()).unwrap();
+    g.startup();
+    g.check_set();
+    assert_eq!(g.status.state, State::Idle);
+    g.tick(true);
+    assert!(g.sys.restarts.is_empty());
+}
+
+#[test]
 fn the_cpu_clock_is_held_while_the_updater_works() {
     thread_local!(static SEEN: RefCell<Vec<State>> = const { RefCell::new(Vec::new()) });
     let d = temp("clock");
