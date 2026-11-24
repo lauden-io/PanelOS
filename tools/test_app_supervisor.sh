@@ -14,6 +14,8 @@
 #   3. the same during an A/B test start: the guard restarts at once
 #   4. an app that keeps running during that start: the guard waits for the health check as before
 #   5. both apps stop at once: the GPU app gets another try after the image app's crash loop
+#   6. the GPU app stops at once during an update's start with the stock Android kept, the image app runs:
+#      the guard goes back at once all the same (the image app taking over is not a healthy start)
 
 here=$(cd "$(dirname "$0")" && pwd)
 init="$here/../buildroot/board/nspanel/rootfs_overlay/etc/init.d"
@@ -119,7 +121,7 @@ if wait_for "$R/starts" '^image' 30; then
 	[ -e "$R/tmp/nspanel-gpu-off" ] || fail "1: no /tmp/nspanel-gpu-off"
 	[ "$(lines "$R/mnt/persist/nspanel/app-crashes" "^$boot [0-9]* gpu 101 [0-9]*\$")" = 3 ] || fail "1: app-crashes: $(cat "$R/mnt/persist/nspanel/app-crashes")"
 	grep -q "using the image app until reboot" "$R/dev/kmsg" || fail "1: no kernel log line"
-	[ ! -e "$R/tmp/nspanel-app-crashloop" ] || fail "1: a crash loop of the image app noted"
+	[ -e "$R/tmp/nspanel-app-crashloop" ] || fail "1: the crash loop not marked"
 	ok "1: the GPU app's crash loop: the image app runs ($(tr '\n' ' ' < "$R/starts"))"
 else
 	fail "1: the image app did not start: $(cat "$R/starts" "$R/dev/kmsg")"
@@ -193,6 +195,24 @@ if wait_for "$R/dev/kmsg" "the GPU app gets another try" 40; then
 	[ -e "$R/tmp/nspanel-app-crashloop" ] || fail "5: no /tmp/nspanel-app-crashloop"
 else
 	fail "5: $(cat "$R/starts" "$R/dev/kmsg")"
+fi
+
+# 6 ------------------------------------------------------------------------
+root gpu-android-kept
+update_start
+gpu_app crash
+app "$R/usr/bin/nspanel-app" run image
+start S41testboot
+start S90nspanel-app
+t0=$(cut -d. -f1 /proc/uptime)
+if wait_for "$R/calls" '^reboot' 40; then
+	t=$(( $(sed -n 's/^reboot //p' "$R/calls") - t0 ))
+	sed -n 1p "$R/calls" | grep -q '^android' || fail "6: the boot command was not set to Android before the restart: $(cat "$R/calls")"
+	[ "$(lines "$R/starts" '^gpu')" = 3 ] || fail "6: the GPU app started $(lines "$R/starts" '^gpu') times (3 expected)"
+	[ "$t" -lt 30 ] || fail "6: the restart came $t s after the start"
+	ok "6: Android kept, the GPU app's crash loop (the image app running): Android set and restarted $t s after the start"
+else
+	fail "6: no restart within 40 s: $(cat "$R/calls" "$R/dev/kmsg")"
 fi
 
 [ $failed = 0 ] && echo "all cases passed"

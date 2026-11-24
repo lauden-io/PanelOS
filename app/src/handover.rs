@@ -166,11 +166,16 @@ const SETTLE_FRAMES: u64 = 3;
 /// Longest time the pages are drawn under the picture (from its first step; the wait for the splash not counted): a
 /// page that takes longer does not keep the panel on the logo.
 const WARM_MOST: Duration = Duration::from_secs(5);
+/// The picture still held this long after its first step: the waiting light runs on the name (it never looks frozen).
+const LIGHT_AFTER: Duration = Duration::from_secs(1);
+/// The light fades out this long before the picture opens.
+const LIGHT_OUT: Duration = Duration::from_millis(200);
 
 /// The start-up picture after the first frame (the app's intro timer, every 20 ms): every page is drawn once under it
 /// (the next page only once a frame showed the one before: the first frames on the GPU are slow, so a clock would
 /// leave pages undrawn), a few frames more, then it opens onto them, not before 300 ms after the first frame and
-/// 600 ms after the splash's picture stood. While the panel shows what it fetches (`fetch_screen.rs`, an update's
+/// 600 ms after the splash's picture stood. Held longer than 1 s, the splash's waiting light runs on the name, and it
+/// fades out (200 ms) before the picture opens. While the panel shows what it fetches (`fetch_screen.rs`, an update's
 /// first start without its bundles) the picture stays under that screen, and the app's frames count as on the screen
 /// from then on (the update's health check waits for that).
 pub struct Intro {
@@ -181,6 +186,8 @@ pub struct Intro {
     warm_frame: Option<u64>,
     hold_until: Option<Instant>,
     kept: bool,
+    /// The waiting light was switched off at the opening: the picture opens once it has faded.
+    light_out_until: Option<Instant>,
 }
 
 /// What a step of the start-up picture did.
@@ -196,7 +203,7 @@ pub enum IntroStep {
 
 impl Intro {
     pub fn new(now: Instant) -> Intro {
-        Intro { warm_from: now, first: None, warm_next: 0, warm_frame: None, hold_until: None, kept: false }
+        Intro { warm_from: now, first: None, warm_next: 0, warm_frame: None, hold_until: None, kept: false, light_out_until: None }
     }
 
     /// The first frame's start-up picture: the time spent waiting for the splash, and when its picture stood.
@@ -210,6 +217,13 @@ impl Intro {
     pub fn step(&mut self, ui: &AppWindow, now: Instant, frames: u64, fetching: bool, updater_ready: bool) -> IntroStep {
         use slint::{ComponentHandle, Model};
         let first = *self.first.get_or_insert(now);
+        // held longer: the waiting light on the name (only while it is held; not under the fetch screen, which has its own)
+        let held_long = !fetching && self.light_out_until.is_none() && now.saturating_duration_since(first) >= LIGHT_AFTER;
+        let light = |ui: &AppWindow| {
+            if held_long && ui.get_intro() && !ui.get_start_waiting() {
+                ui.set_start_waiting(true);
+            }
+        };
         let n = ui.get_pages().row_count() as i32;
         let k = self.warm_next;
         let warming = now.saturating_duration_since(self.warm_from.max(first)) < WARM_MOST;
@@ -223,6 +237,7 @@ impl Intro {
             }
             // a frame also when nothing under the picture changed (a still page: the shown one, or none moving)
             ui.window().request_redraw();
+            light(ui);
             return IntroStep::None;
         }
         if !ui.get_intro() {
@@ -235,6 +250,7 @@ impl Intro {
         }
         let held = self.hold_until.is_none_or(|t| now >= t);
         if now.saturating_duration_since(first) < Duration::from_millis(300) || !held || (warming && !settled) {
+            light(ui);
             return IntroStep::None;
         }
         if fetching {
@@ -242,11 +258,22 @@ impl Intro {
                 return IntroStep::None;
             }
             self.kept = true;
+            ui.set_start_waiting(false);
             crate::update::FIRST_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
             eprintln!("nspanel-app: start-up picture stays under the fetch screen ({k} of {n} pages drawn under it)");
             return IntroStep::Kept;
         }
         if !updater_ready && now.saturating_duration_since(first) < UPDATER_WAIT {
+            light(ui);
+            return IntroStep::None;
+        }
+        // the waiting light fades out first
+        if ui.get_start_waiting() {
+            ui.set_start_waiting(false);
+            self.light_out_until = Some(now + LIGHT_OUT);
+            return IntroStep::None;
+        }
+        if self.light_out_until.is_some_and(|t| now < t) {
             return IntroStep::None;
         }
         eprintln!(
