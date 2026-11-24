@@ -172,6 +172,7 @@ component PagerLook inherits Rectangle {
     in property <image> led;               // the lit alert LED
     in property <int> first-row: 0;        // the first list row shown (the arrows scroll)
     in property <bool> backlight;          // 25.N3: lit while it buzzes for a new message
+    in property <bool> light;              // a finish drawn on a light ground (clear, off-white)
     // its own menu on the LCD (39.3): MENU and the clock over the rule, then LOOK, FINISH, TIME and EXIT with a ▶ cursor
     // and the chosen line inverted; the lines come on one after another (an LCD's lag)
     in property <bool> menu;
@@ -193,6 +194,13 @@ component PagerLook inherits Rectangle {
         }
     }
     if root.rows > 0: Image { x: 390px; y: 64px; width: 44px; height: 44px; source: root.led; }
+    // an open message: Dismiss under the pager, as in the pager's window (gone here and in Home Assistant)
+    if root.open && root.lcd-free: Rectangle {
+        x: (480px - pz.preferred-width - 36px) / 2; y: 420px; width: pz.preferred-width + 36px; height: 36px; border-radius: 18px;
+        background: root.light ? #10111417 : #ffffff2e;
+        TouchArea { clicked => { Act.act("info.action", 0); } }
+        pz := Text { x: 18px; width: self.preferred-width; height: parent.height; text: "Dismiss"; font-size: 15px; font-weight: 600;
+            color: root.light ? #1d1d1f : #ffffff; vertical-alignment: center; } }
     if root.backlight: Rectangle { x: 64px; y: 118px; width: 352px; height: 184px; background: #c8ff9a59; }
     if root.menu: Rectangle { x: 64px; y: 118px; width: 352px; height: 184px; clip: true;
         if root.menu-t >= 20: LcdText { x: 12px; y: 6px; width: parent.width - 24px; height: 22px; text: "MENU"; }
@@ -271,6 +279,12 @@ component NewsLook inherits Rectangle {
         Rectangle { x: 16px; y: 90px; width: 448px; height: 52px; background: #e9edf5;
             Text { x: 14px; y: 0; width: parent.width - 28px; height: parent.height; text: root.n.message; font-size: 15px; font-weight: 500; color: #1d2a44;
                 vertical-alignment: center; wrap: word-wrap; overflow: elide; } } }
+    // its buttons, as the TV news window's: Dismiss (gone here and in Home Assistant), then OK or the notification's own
+    if root.open: HorizontalLayout { x: 16px; y: 354px; width: 448px; height: 44px; spacing: 8px; alignment: end;
+        for a[i] in root.n.actions: Rectangle { width: na.preferred-width + 32px; background: i == root.n.actions.length - 1 ? #d8202a : #ffffff;
+            TouchArea { clicked => { Act.act("info.action", i); } }
+            na := Text { x: 16px; width: self.preferred-width; height: parent.height; text: a.to-uppercase(); font-size: 14px; font-weight: 900; letter-spacing: 1px;
+                color: i == root.n.actions.length - 1 ? #ffffff : #0b1f4d; vertical-alignment: center; } } }
     if !root.open: VerticalLayout { x: 16px; y: 90px; width: 448px; spacing: 6px; alignment: start;
         // a status screen: its picture and NOW in its own colour (the critical alert: ALERT in red), its words as the
         // headline (two lines when long); a tap opens it
@@ -485,6 +499,7 @@ export component InfoPage inherits Rectangle {
     if root.look == 2: PagerLook { x: root.buzz; notes: root.notes; statuses: root.statuses; open: root.card; n: root.card-note; index: root.card-index;
         clock: NoteTime.text(root.minute, 1);
         empty: root.pager-empty; body: root.pager-body; led: root.pager-led; first-row: root.pager-first; backlight: root.arrive-t < 1100;
+        light: root.finish >= 2;
         menu: root.lcd-want && !root.lcd-leaving; menu-blank: root.lcd-want && root.lcd-leaving; menu-t: root.lcd-t; menu-cur: root.lcd-cur;
         menu-values: [Words.line("ui.looks.info." + (root.lcd-pend >= 0 ? root.lcd-pend : root.look)).to-uppercase(), root.finish-names[root.finish],
             Clock.h24 ? "24H" : "12H"];

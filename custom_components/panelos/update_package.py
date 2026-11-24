@@ -374,6 +374,8 @@ def clean_report(value: dict) -> dict:
         # how the update that waits restarts, and the latest choice on the panel (optional, PanelOS 0.1.0 and later)
         "restart": _restart(value.get("restart")),
         "choice": _choice(value.get("choice")),
+        # the last stage found the version's system running already: nothing was installed (optional, 0.1.0 and later)
+        "same_image": _same_image(value.get("same_image")),
     }
 
 
@@ -396,6 +398,16 @@ def _restart(value: object) -> dict | None:
         "picked": value.get("picked") if value.get("picked") in ("panel", "ha") else None,
         "postponed": value.get("postponed") if value.get("postponed") in ("off", "window") else None,
     }
+
+
+def _same_image(value: object) -> dict | None:
+    """The version whose system the panel found running already when it was to install it, and when (seconds since
+    the epoch): each such stage once in the update history."""
+    if not isinstance(value, dict):
+        return None
+    version = _short(value.get("version"), 32)
+    when = _epoch(value.get("time"))
+    return {"version": version, "time": when} if version and when else None
 
 
 def _choice(value: object) -> dict | None:

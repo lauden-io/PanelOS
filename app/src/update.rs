@@ -136,6 +136,8 @@ pub struct Status {
     pub plan: Option<Plan>,
     /// The latest choice on the panel about this update (`choice` in the report, for the integration's history).
     pub choice: Option<Choice>,
+    /// The last stage found the version's system running already (the version and when): nothing was installed.
+    pub same_image: Option<(String, u64)>,
 }
 
 impl Status {
@@ -165,6 +167,7 @@ impl Status {
                 "at": c.at,
                 "time": c.time,
             })),
+            "same_image": self.same_image.as_ref().map(|(v, t)| json!({"version": v, "time": t})),
         })
     }
 }
@@ -369,6 +372,9 @@ pub struct Last {
     /// Installed with bundles still to be fetched (`Note::bundles_later`): a restart follows once they are in place.
     #[serde(default)]
     pub bundles_later: bool,
+    /// Nothing was installed: the version's system was the one running already.
+    #[serde(default)]
+    pub same_image: bool,
 }
 
 /// What the app says about its health right now.
@@ -593,6 +599,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             keys: update_pkg::keys_report(&keys),
             plan: None,
             choice: None,
+            same_image: None,
         };
         Updater {
             sys,
@@ -741,12 +748,51 @@ impl<S: System, F: Fetch> Updater<S, F> {
     /// State `failed` with the reason (kept across restarts until the next stage or cancel) and a notice on the screen.
     fn fail_with(&mut self, title: &str, version: &str, error: String) {
         eprintln!("nspanel-app: update to {version}: {error}");
-        let last = Last { result: "failed".into(), version: version.into(), from: self.running.clone(), error: Some(error.clone()), time: self.sys.now(), bundles_later: false };
+        let last = Last {
+            result: "failed".into(),
+            version: version.into(),
+            from: self.running.clone(),
+            error: Some(error.clone()),
+            time: self.sys.now(),
+            bundles_later: false,
+            same_image: false,
+        };
         let _ = write_json(&self.paths.notes.join("last.json"), &last);
         self.status.target = Some(version.into());
         self.status.error = Some(error.clone());
+        self.status.same_image = None;
         self.notice = Some((title.into(), error));
         self.set_state(State::Failed, None);
+    }
+
+    /// The update of `version` counts as installed without a restart: its system is the one that runs (a stage of it,
+    /// or the note of an update that wrote it again). Not a failure; the result says that nothing was new.
+    fn installed_already(&mut self, version: &str, from: &str) {
+        let now = self.sys.now();
+        let last = Last {
+            result: "installed".into(),
+            version: version.into(),
+            from: from.into(),
+            error: None,
+            time: now,
+            bundles_later: false,
+            same_image: true,
+        };
+        if let Err(e) = write_json(&self.paths.notes.join("last.json"), &last) {
+            eprintln!("nspanel-app: update: keeping the result: {e}");
+        }
+        self.status.target = Some(version.into());
+        self.status.error = None;
+        self.status.same_image = Some((version.into(), now));
+        self.set_state(State::Installed, None);
+    }
+
+    /// The note's image is the system that runs, and the boot partition holds it too: both partitions hold the same
+    /// system (an update that wrote the running system again, as the updater did before such a stage counted as
+    /// installed). There is nothing to try: no test start, and no failure when it starts from boot.
+    fn same_image_in_both(&self, note: &Note, slots: &Slots) -> bool {
+        let running = bootimg::panelos_id(&self.sys.cmdline()).map(str::to_string);
+        !note.id.is_empty() && running.as_deref() == Some(note.id.as_str()) && slots.boot.as_ref().and_then(Header::panelos_id) == Some(note.id.as_str())
     }
 
     // ---- start -----------------------------------------------------------------------------------------------
@@ -774,6 +820,23 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     }
                     self.set_state(State::ReadyToRestart, None);
                 }
+                return;
+            }
+            if self.same_image_in_both(&note, &slots) {
+                eprintln!(
+                    "nspanel-app: update: PanelOS {} (its note: {}) is the system that runs, in both partitions: nothing to install",
+                    note.version, note.phase
+                );
+                // recovery holds the same system, written and read back (not a write that stopped half way): it may be
+                // the default again, which also ends S41testboot's wait for a test start that is none
+                let recovery_holds_it = slots.recovery.as_ref().and_then(Header::panelos_id) == Some(note.id.as_str());
+                if note.phase != "writing" && recovery_holds_it && matches!(self.sys.bcb_open(), Ok(false)) {
+                    if let Err(e) = self.sys.set_bcb_open(true) {
+                        eprintln!("nspanel-app: update: setting the boot command: {e}");
+                    }
+                }
+                self.forget_note();
+                self.installed_already(&note.version, &note.from);
                 return;
             }
             if note.version == self.running && slots.running == Some(Slot::Recovery) {
@@ -825,6 +888,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 self.set_state(State::Failed, None);
             }
             Some(last) if last.result == "installed" && last.version == self.running => {
+                self.status.same_image = last.same_image.then(|| (last.version.clone(), last.time));
                 self.status.target = Some(last.version);
                 self.set_state(State::Installed, None);
             }
@@ -833,7 +897,13 @@ impl<S: System, F: Fetch> Updater<S, F> {
     }
 
     fn failure_reason(&self, note: &Note) -> String {
-        let back = format!("the panel went back to {}", self.running);
+        // the same version number on both sides: another build of it was tried ("went back to" that very number would
+        // read as nonsense)
+        let back = if note.version == self.running {
+            format!("the panel went back to the build of PanelOS {} it ran before", self.running)
+        } else {
+            format!("the panel went back to {}", self.running)
+        };
         if note.phase == "writing" {
             return format!("The update to {} was interrupted while it was being written (a restart or a power cut); {back}. Install it again.", note.version);
         }
@@ -944,6 +1014,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             error: None,
             time: self.sys.now(),
             bundles_later: note.bundles_later,
+            same_image: false,
         };
         let _ = write_json(&self.paths.notes.join("last.json"), &last);
         self.forget_note();
@@ -955,6 +1026,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         );
         self.status.target = Some(note.version.clone());
         self.status.error = None;
+        self.status.same_image = None;
         self.set_state(State::Installed, None);
         self.retire_sets(None);
     }
@@ -980,13 +1052,21 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 // (a restart for fetched bundles is replaced by this update's own)
                 self.restart_for_bundles = false;
                 self.status.error = None;
+                self.status.same_image = None;
                 self.status.target = Some(version.clone());
                 self.restart_asked = None;
                 self.plan = Plan::default();
                 self.choice = None;
                 match self.stage(&version, &files_url) {
-                    Ok(()) => {
+                    Ok(true) => {
                         self.set_state(State::ReadyToRestart, None);
+                    }
+                    Ok(false) => {
+                        // its system runs already: nothing written, the sets as they are
+                        eprintln!("nspanel-app: update: PanelOS {version} is the system that runs already: nothing to install");
+                        let _ = std::fs::remove_dir_all(self.paths.staging(&version));
+                        let from = self.running.clone();
+                        self.installed_already(&version, &from);
                     }
                     Err(Stop::Cancelled) => {
                         eprintln!("nspanel-app: update to {version}: cancelled");
@@ -1062,6 +1142,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     let _ = std::fs::remove_file(self.paths.notes.join("last.json"));
                     self.status.target = None;
                     self.status.error = None;
+                    self.status.same_image = None;
                     self.set_state(State::Idle, None);
                     // the cancel that stopped a download is done with (a later repair must not see it)
                     self.cancel.store(false, Ordering::SeqCst);
@@ -1321,7 +1402,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
             .sum()
     }
 
-    fn stage(&mut self, version: &str, base: &str) -> Result<(), Stop> {
+    /// Ok(true): written and checked, ready for the restart; Ok(false): the package's system is the one that runs, so
+    /// there is nothing to write.
+    fn stage(&mut self, version: &str, base: &str) -> Result<bool, Stop> {
         // no way down by an update: the previous version comes back with Roll back (it is in the other slot)
         if update_pkg::compare(version, &self.running) == std::cmp::Ordering::Less {
             return Err(Stop::Error(format!(
@@ -1333,6 +1416,15 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.set_state(State::Downloading, Some(0));
         let (m, bytes, sig, key) = self.manifest(base, version)?;
         eprintln!("nspanel-app: update: {version} signed by the {key}");
+        // the package's system is the one that runs (the same kernel and ramdisk give the same id): writing it would
+        // only put the running system into both partitions, over the previous version, and leave nothing to try
+        let running_id = bootimg::panelos_id(&self.sys.cmdline()).map(str::to_string);
+        if running_id.is_some() && bootimg::panelos_id(&m.boot.cmdline) == running_id.as_deref() {
+            if let Some(why) = self.other_bundles(&m) {
+                return Err(Stop::Error(why));
+            }
+            return Ok(false);
+        }
         let slots = self.slots();
         let Some(running) = slots.running else {
             return Err(Stop::Error("This panel cannot tell which partition it runs from (its system was not built with the update support), so it cannot update itself.".into()));
@@ -1422,7 +1514,20 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.cancelled()?;
         self.write(&m, &bytes, &sig, &slots, running, later)?;
         let _ = std::fs::remove_dir_all(&staging);
-        Ok(())
+        Ok(true)
+    }
+
+    /// A package with the system that runs: why it is refused when its bundles are other than the running set's (an
+    /// update never replaces the bundles alone; None: the same, or no set to compare with).
+    fn other_bundles(&self, m: &Manifest) -> Option<String> {
+        let set = update_pkg::parse(&std::fs::read(self.paths.set(&self.running).join("manifest.json")).ok()?).ok()?;
+        let differ = update_pkg::BUNDLES.iter().any(|n| set.part(n).map(|p| &p.sha256) != m.part(n).map(|p| &p.sha256));
+        differ.then(|| {
+            format!(
+                "PanelOS {} has the system this panel runs already, but other UI or web bundles than the ones it has, and an update does not replace the bundles alone. Give the package a version of its own.",
+                m.version
+            )
+        })
     }
 
     fn second_len(&self, slots: &Slots, running: Slot) -> Result<u32, String> {
