@@ -203,10 +203,10 @@ if [ ! -e "$BROUT"/build/e2fsprogs-*/resize/resize2fs ] && ls -d "$BROUT"/build/
   make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" e2fsprogs-dirclean >/dev/null
 fi
 # Panel app (Rust, app/): needs Buildroot's host Rust and the target
-# libraries it links (fontconfig, TensorFlow Lite, WebRTC audio processing)
-# first; the binary then goes into the overlay.
+# libraries it links (ALSA, fontconfig, TensorFlow Lite, WebRTC audio
+# processing) first; the binary then goes into the overlay.
 echo "== panel app"
-make -C "$BRSRC" O="$BROUT" -j"$JOBS" host-rustc fontconfig tensorflow-lite webrtc-audio-processing 2>&1 | tail -2
+make -C "$BRSRC" O="$BROUT" -j"$JOBS" host-rustc alsa-lib fontconfig tensorflow-lite webrtc-audio-processing 2>&1 | tail -2
 BROUT="$BROUT" WORK="$APP_WORK" RELEASE="$RELEASE" bash "$REPO/tools/build_app.sh" 2>&1 | tail -2
 install -D -m 755 "$APP_WORK/target/aarch64-unknown-linux-gnu/release/nspanel-app" \
   "$BREXT/board/nspanel/rootfs_overlay/usr/bin/nspanel-app"
