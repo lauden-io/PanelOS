@@ -270,10 +270,10 @@ async def test_release_not_signed_with_release_key(hass, hass_ws_client, aioclie
 
 async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mock, tmp_path):
     private, public = new_key()
-    data = package(private, "0.2.0", min_integration="9.0.0")
-    aioclient_mock.get(RELEASES, json=[release_json("0.2.0", data)])
-    aioclient_mock.get(DOWNLOAD.format(v="0.2.0"), content=data)
-    aioclient_mock.get(SIG.format(v="0.2.0"), content=private.sign(manifest_of("0.2.0", "9.0.0")))
+    data = package(private, "0.1.7", min_integration="9.0.0")
+    aioclient_mock.get(RELEASES, json=[release_json("0.1.7", data)])
+    aioclient_mock.get(DOWNLOAD.format(v="0.1.7"), content=data)
+    aioclient_mock.get(SIG.format(v="0.1.7"), content=private.sign(manifest_of("0.1.7", "9.0.0")))
     await setup(hass, tmp_path)
     keys_before = dict(mod("updates").RELEASE_KEYS)
     mod("updates").RELEASE_KEYS["release"] = public
@@ -294,7 +294,7 @@ async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mo
         updates._last_check = None
         await updates.async_check(force=True)
         assert "limit for checks without a login" in updates.data["error"]
-        assert [r["version"] for r in updates.data["releases"]] == ["0.2.0"]
+        assert [r["version"] for r in updates.data["releases"]] == ["0.1.7"]
     finally:
         mod("updates").RELEASE_KEYS.clear()
         mod("updates").RELEASE_KEYS.update(keys_before)
@@ -341,7 +341,7 @@ async def test_failure_notified(hass, hass_ws_client, tmp_path):
     assert not [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
 
 
-async def upload(client, data: bytes, name: str = "panelos-0.2.0-dev.1-nspanel-pro-86.tar"):
+async def upload(client, data: bytes, name: str = "panelos-0.1.7-dev.1-nspanel-pro-86.tar"):
     form = aiohttp.FormData()
     form.add_field("file", data, filename=name, content_type="application/x-tar")
     resp = await client.post("/api/panelos/update/upload", data=form)
@@ -357,20 +357,20 @@ async def test_own_package(hass, hass_ws_client, hass_client, hass_read_only_acc
     await panel.report(**report())
     client = await hass_client()
     # administrators only
-    status, _body = await upload(await hass_client(hass_read_only_access_token), package(builder, "0.2.0-dev.1"))
+    status, _body = await upload(await hass_client(hass_read_only_access_token), package(builder, "0.1.7-dev.1"))
     assert status == 403
     # a damaged one is refused with the reason, and listed
-    status, body = await upload(client, package(builder, "0.2.0-dev.1", damaged=True))
+    status, body = await upload(client, package(builder, "0.1.7-dev.1", damaged=True))
     assert status == 400 and "kernel.bin" in body["reason"] and "damaged" in body["reason"]
-    assert hass.data["panelos"]["updates"].page_global()["refused"][0]["name"] == "panelos-0.2.0-dev.1-nspanel-pro-86.tar"
-    status, body = await upload(client, package(builder, "0.2.0-dev.1"))
-    assert status == 200 and body == {"ok": True, "version": "0.2.0-dev.1", "reason": None}
+    assert hass.data["panelos"]["updates"].page_global()["refused"][0]["name"] == "panelos-0.1.7-dev.1-nspanel-pro-86.tar"
+    status, body = await upload(client, package(builder, "0.1.7-dev.1"))
+    assert status == 200 and body == {"ok": True, "version": "0.1.7-dev.1", "reason": None}
     assert hass.data["panelos"]["updates"].page_global()["refused"] == []
     await hass.async_block_till_done()
     eid = entity_id(hass)
     state = hass.states.get(eid)
     # the panel reports no keys: offered, the panel decides
-    assert state.attributes["latest_version"] == "0.2.0-dev.1"
+    assert state.attributes["latest_version"] == "0.1.7-dev.1"
     assert state.attributes["release_summary"] == "A package you built."
     # a panel that trusts other keys: not offered, with the reason
     await panel.report(**report(keys=[{"name": "release", "ed25519": b64(other_public)}]))
@@ -381,17 +381,17 @@ async def test_own_package(hass, hass_ws_client, hass_client, hass_read_only_acc
     # its builder's key: offered (checked again with the keys it reports now)
     await panel.report(**report(keys=[{"name": "release", "ed25519": b64(other_public)}, {"name": "builder", "ed25519": b64(builder_public)}]))
     await hass.async_block_till_done()
-    assert hass.states.get(eid).attributes["latest_version"] == "0.2.0-dev.1"
-    await hass.services.async_call("update", "install", {"entity_id": eid, "version": "0.2.0-dev.1"}, blocking=True)
-    assert (await panel.show())["version"] == "0.2.0-dev.1"
+    assert hass.states.get(eid).attributes["latest_version"] == "0.1.7-dev.1"
+    await hass.services.async_call("update", "install", {"entity_id": eid, "version": "0.1.7-dev.1"}, blocking=True)
+    assert (await panel.show())["version"] == "0.1.7-dev.1"
 
 
 async def test_file_view_users(hass, hass_ws_client, hass_client, hass_read_only_access_token, hass_read_only_user, tmp_path):
     builder, _public = new_key()
     await setup(hass, tmp_path)
     client = await hass_client()
-    assert (await upload(client, package(builder, "0.2.0-dev.1")))[0] == 200
-    url = "/api/panelos/update/0.2.0-dev.1/kernel.bin"
+    assert (await upload(client, package(builder, "0.1.7-dev.1")))[0] == 200
+    url = "/api/panelos/update/0.1.7-dev.1/kernel.bin"
     # a user that is not the panel's: refused
     assert (await (await hass_client(hass_read_only_access_token)).get(url)).status == 403
     # the same user once the panel logs in with it (the first one that is not an administrator to subscribe)
@@ -410,20 +410,20 @@ async def test_folder_and_prune(hass, hass_ws_client, aioclient_mock, tmp_path):
     await panel.report(**report())
     drop = tmp_path / "panelos" / "updates"
     drop.mkdir(parents=True)
-    (drop / "panelos-0.2.0-dev.1-nspanel-pro-86.tar").write_bytes(package(builder, "0.2.0-dev.1"))
+    (drop / "panelos-0.1.7-dev.1-nspanel-pro-86.tar").write_bytes(package(builder, "0.1.7-dev.1"))
     (drop / "broken.tar").write_bytes(b"not a tar")
     updates = hass.data["panelos"]["updates"]
     await updates.async_check(force=True)
-    assert "0.2.0-dev.1" in updates.data["packages"]
+    assert "0.1.7-dev.1" in updates.data["packages"]
     # taken in: removed from the folder; the refused one stays, with its reason
     assert sorted(os.listdir(drop)) == ["broken.tar"]
     assert updates.page_global()["refused"][0]["name"] == "broken.tar"
-    (drop / "panelos-0.2.0-dev.2-nspanel-pro-86.tar").write_bytes(package(builder, "0.2.0-dev.2"))
+    (drop / "panelos-0.1.7-dev.2-nspanel-pro-86.tar").write_bytes(package(builder, "0.1.7-dev.2"))
     await updates.async_check(force=True)
     await updates.async_prune()
     # the panel needs 0.1.0 and 0.0.9 (not here) and the newest offered: dev.1 goes
-    assert sorted(updates.data["packages"]) == ["0.2.0-dev.2"]
-    assert sorted(os.listdir(tmp_path / ".cache" / "panelos" / "updates")) == ["0.2.0-dev.2"]
+    assert sorted(updates.data["packages"]) == ["0.1.7-dev.2"]
+    assert sorted(os.listdir(tmp_path / ".cache" / "panelos" / "updates")) == ["0.1.7-dev.2"]
 
 
 async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
@@ -433,7 +433,7 @@ async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_m
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
     await panel.report(**report())
-    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    assert (await upload(await hass_client(), package(builder, "0.1.7-dev.1")))[0] == 200
     await hass.async_block_till_done()
     assert panel.no_show()
     now = dt_util.now()
@@ -442,7 +442,7 @@ async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_m
     assert (await page.call(type="panelos/page/options", entry_id=entry.entry_id, options={"auto_update": window}))["success"]
     await hass.async_block_till_done()
     assert (await panel.show())["action"] == "stage"
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1"))
     show = await panel.show()
     assert show["action"] == "restart" and show["when"] == "quiet" and 0 < show["within"] <= 3600 and show["card"] == "countdown"
     # once per window (the minute's look, two minutes on)
@@ -470,21 +470,21 @@ async def test_auto_update_at_a_time_i_pick(hass, hass_ws_client, hass_client, a
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
     await panel.report(**report())
-    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    assert (await upload(await hass_client(), package(builder, "0.1.7-dev.1")))[0] == 200
     assert (await panel.show())["action"] == "stage"
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1"))
     show = await panel.show()
     assert show["action"] == "restart" and show["card"] == "ask" and "at" not in show and "within" not in show
     page = Sim(await hass_ws_client(hass))
     notes = (await page.call(type="persistent_notification/get"))["result"]
     assert not [n for n in notes if n["notification_id"].startswith("panelos_update_")]
     # the panel says it asks: a reconnect sends nothing again
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"card": "ask"}))
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1", restart={"card": "ask"}))
     await panel.call(type="panelos/alive", panel_id=PANEL)
     assert panel.no_show()
     # a day and a time picked on the panel
     at = int((dt_util.utcnow() + timedelta(days=2)).timestamp())
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"at": at, "picked": "panel"},
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1", restart={"at": at, "picked": "panel"},
                                 choice={"id": 1, "what": "set", "card": "ask", "at": at, "time": at - 172800}))
     await hass.async_block_till_done()
     kept = updates.page_panel(entry.runtime_data)
@@ -493,7 +493,7 @@ async def test_auto_update_at_a_time_i_pick(hass, hass_ws_client, hass_client, a
     when = mod("updates").local_when(dt_util.utc_from_timestamp(at))
     assert history(hass)[-1] == f"Asked on the panel: restart set for {when}."
     # the same report again (a reconnect): logged once
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"at": at, "picked": "panel"},
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1", restart={"at": at, "picked": "panel"},
                                 choice={"id": 1, "what": "set", "card": "ask", "at": at, "time": at - 172800}, free_bytes=7))
     assert history(hass).count(f"Asked on the panel: restart set for {when}.") == 1
     # a time picked on the page: the later pick, sent to the panel
@@ -523,14 +523,14 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
     await panel.report(**report())
-    assert (await upload(await hass_client(), package(builder, "0.2.0-dev.1")))[0] == 200
+    assert (await upload(await hass_client(), package(builder, "0.1.7-dev.1")))[0] == 200
     page = Sim(await hass_ws_client(hass))
-    assert (await page.call(type="panelos/page/update", action="install", entry_id=entry.entry_id, version="0.2.0-dev.1"))["success"]
+    assert (await page.call(type="panelos/page/update", action="install", entry_id=entry.entry_id, version="0.1.7-dev.1"))["success"]
     assert (await panel.show())["action"] == "stage"
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1"))
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1"))
     assert (await panel.show())["card"] == "countdown"
     # "later" on the countdown card: postponed, only Restart now here restarts it
-    await panel.report(**report(state="ready_to_restart", target="0.2.0-dev.1", restart={"postponed": "off"},
+    await panel.report(**report(state="ready_to_restart", target="0.1.7-dev.1", restart={"postponed": "off"},
                                 choice={"id": 1, "what": "later", "card": "countdown", "time": 1_800_000_000}))
     await hass.async_block_till_done()
     data = hass.data["panelos"]["updates"].page_panel(entry.runtime_data)
@@ -541,9 +541,9 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
         "Countdown on the panel: postponed until a restart from Home Assistant.",
     ]
     # weeks later a power cut: the panel goes straight on into the new version and reports it from there
-    await panel.report(**report(installed="0.2.0-dev.1", state="testing", target="0.2.0-dev.1",
+    await panel.report(**report(installed="0.1.7-dev.1", state="testing", target="0.1.7-dev.1",
                                 choice={"id": 2, "what": "unasked", "time": 1_800_000_100}))
-    await panel.report(**report(installed="0.2.0-dev.1", state="installed", target="0.2.0-dev.1",
+    await panel.report(**report(installed="0.1.7-dev.1", state="installed", target="0.1.7-dev.1",
                                 choice={"id": 2, "what": "unasked", "time": 1_800_000_100}))
     await hass.async_block_till_done()
     assert history(hass)[-2:] == [
@@ -554,17 +554,17 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
     # a window: the countdown card in it; "later" waits for the next window; no quiet moment in one; a failure
     hass.config_entries.async_update_entry(entry, options={"auto_update": {"mode": "window", "from": "01:00", "to": "03:00"}})
     await hass.async_block_till_done()
-    rep = report(installed="0.2.0-dev.1", state="ready_to_restart", target="0.2.0-dev.2")
+    rep = report(installed="0.1.7-dev.1", state="ready_to_restart", target="0.1.7-dev.2")
     await panel.report(**rep)
     await panel.report(**{**rep, "restart": {"postponed": "window"}, "choice": {"id": 1, "what": "later", "card": "countdown", "time": 1_800_000_200}})
-    await panel.report(**{**rep, "error": "No quiet moment came before the time window ended, so the panel did not restart; PanelOS 0.2.0-dev.2 stays ready for the next window."})
-    await panel.report(**{**rep, "state": "failed", "error": "PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1."})
+    await panel.report(**{**rep, "error": "No quiet moment came before the time window ended, so the panel did not restart; PanelOS 0.1.7-dev.2 stays ready for the next window."})
+    await panel.report(**{**rep, "state": "failed", "error": "PanelOS 0.1.7-dev.2 did not start on this panel; the panel went back to 0.1.7-dev.1."})
     await hass.async_block_till_done()
     assert history(hass)[-4:] == [
         "Ready, waiting for the restart.",
         "Countdown on the panel in the 01:00\u201303:00 window: postponed to the next window.",
         "No quiet moment in the 01:00\u201303:00 window; waiting for the next one.",
-        "Failed: PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1. Still running PanelOS 0.2.0-dev.1.",
+        "Failed: PanelOS 0.1.7-dev.2 did not start on this panel; the panel went back to 0.1.7-dev.1. Still running PanelOS 0.1.7-dev.1.",
     ]
     # the last 100 kept
     updates = hass.data["panelos"]["updates"]

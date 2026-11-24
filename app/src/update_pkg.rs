@@ -441,7 +441,7 @@ pub mod tests {
         assert_eq!(compare("0.1.0", "0.1.0"), Ordering::Equal);
         assert_eq!(compare("0.1.0-dev", "0.1.0"), Ordering::Less);
         assert_eq!(compare("0.1.10", "0.1.9"), Ordering::Greater);
-        assert_eq!(compare("0.2.0-rc1", "0.1.9"), Ordering::Greater);
+        assert_eq!(compare("0.1.10-rc1", "0.1.9"), Ordering::Greater);
         assert_eq!(compare("0.1.0-rc1", "0.1.0-rc2"), Ordering::Less);
         assert!(may_update_from("0.1.0-dev", "0.1.0"));
         assert!(may_update_from("0.1.2", "0.1.0"));

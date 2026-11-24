@@ -107,7 +107,7 @@ class Versions(unittest.TestCase):
     def test_package_names(self) -> None:
         self.assertEqual(pkg.package_name("0.1.0"), "panelos-0.1.0-nspanel-pro-86.tar")
         self.assertEqual(pkg.name_version("panelos-0.1.0-rc.1-nspanel-pro-86.tar"), "0.1.0-rc.1")
-        self.assertEqual(pkg.name_version("/x/panelos-0.2.0-nspanel-pro-86.tar"), "0.2.0")
+        self.assertEqual(pkg.name_version("/x/panelos-0.1.7-nspanel-pro-86.tar"), "0.1.7")
         self.assertIsNone(pkg.name_version("panelos-0.1.0-other-model.tar"))
         self.assertIsNone(pkg.name_version("panelos.zip"))
 
