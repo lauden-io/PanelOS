@@ -1104,6 +1104,57 @@ fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3
     assert!(opened.is_some_and(|ms| ms <= 400), "{opened:?}");
 }
 
+/// The waiting light's band middle (x on the screen) on the name's rows `rows`: each lit pixel of the name (red over 100
+/// at full brightness) shows 60 % + 40 % of a Gaussian of its distance from the band (14 px across a band slanted 15° are
+/// 14.5 px along a row); the middle that fits best, to a quarter pixel.
+fn band_middle(shot: &[Rgb8Pixel], full: &[Rgb8Pixel], rows: std::ops::Range<usize>) -> f32 {
+    let sigma = 14.0 / 15f32.to_radians().cos();
+    let lit: Vec<(f32, f32)> = rows
+        .flat_map(|y| (100..400).map(move |x| (x, y)))
+        .filter(|&(x, y)| full[y * 480 + x].r > 100)
+        .map(|(x, y)| (x as f32 + 0.5, shot[y * 480 + x].r as f32 / full[y * 480 + x].r as f32))
+        .collect();
+    assert!(lit.len() > 200, "the name is not there ({} pixels)", lit.len());
+    let misfit = |c: f32| lit.iter().map(|&(x, r)| (r - 0.6 - 0.4 * (-((x - c) / sigma).powi(2)).exp()).powi(2)).sum::<f32>();
+    (0..1200).map(|i| 100.0 + i as f32 * 0.25).min_by(|a, b| misfit(*a).total_cmp(&misfit(*b))).unwrap()
+}
+
+/// The waiting light on the name, in the start-up picture held longer and on the fetch screen, is slanted like the boot
+/// splash's band: 15° from vertical, its top ahead in the direction it runs. Its middle on the name's top rows (266 on
+/// average) and bottom rows (293) about a pass's two thirds in: 27 rows apart, 7.2 px at 15°.
+#[test]
+fn the_waiting_light_is_slanted_like_the_boot_splash() {
+    use crate::update::{FetchPhase, FetchScreen};
+    let (ui, window) = start();
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    run(50);
+    let full = frame(&window);
+    let slant = |name: &str| {
+        let shot = frame(&window);
+        keep(&shot, name);
+        (band_middle(&shot, &full, 260..273), band_middle(&shot, &full, 287..300))
+    };
+    // the start-up picture held: the band about 1170 ms after the light came on (400 ms dimming, 770 ms of its pass)
+    ui.set_start_waiting(true);
+    run(1170);
+    let (top, bottom) = slant("waiting-light-start");
+    assert!((5.0..=9.5).contains(&(top - bottom)), "start-up picture: the band's middle at x {top} on the top rows, {bottom} on the bottom rows");
+    ui.set_start_waiting(false);
+    run(400);
+    // the fetch screen over it
+    let mut speed = crate::fetch_screen::Speed::default();
+    let view = FetchScreen { update_start: true, version: "0.1.1".into(), phase: FetchPhase::Starting, fetched: None };
+    assert!(crate::fetch_screen::refresh(&ui, &mut speed, Some(view)));
+    // (the screen is made with its first frame; its light starts then)
+    frame(&window);
+    run(1170);
+    let (top, bottom) = slant("waiting-light-fetch");
+    assert!((5.0..=9.5).contains(&(top - bottom)), "fetch screen: the band's middle at x {top} on the top rows, {bottom} on the bottom rows");
+    crate::fetch_screen::refresh(&ui, &mut speed, None);
+}
+
 // ---------------------------------------------------------------- the next event widget
 
 /// The next event widget on a plain custom page: one row high it shows one event (without all-day events the next

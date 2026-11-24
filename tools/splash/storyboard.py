@@ -49,6 +49,7 @@ FPS = 60                      # the panel refreshes at 60.1 Hz (REFRESH_HZ)
 SLOW = 1.5                    # 1.5x the first timing
 DIM = 0.6                     # waiting: the name's brightness outside the light band
 BAND = 14.0                   # light band width (Gaussian sigma, px)
+TILT_DEG = 15.0               # light band slant from vertical (its top ahead in the direction it runs)
 FADE_S = 0.4                  # finished picture <-> dimmed name
 SWEEP_S = 1.2                 # one pass of the light band
 PAUSE_S = 0.4                 # dimmed pause between passes
@@ -320,8 +321,10 @@ class Logo:
         img = np.zeros((SIZE, SIZE, 3), np.float32)
         for cov, color, alpha, part in self.parts(t):
             if part == "name" and name_bright is not None:
+                # per column, or per pixel (a slanted band)
                 a = cov[..., None]
-                img = img * (1 - a) + color[None, None, :] * name_bright[None, :, None] * a
+                bright = name_bright[None, :, None] if name_bright.ndim == 1 else name_bright[..., None]
+                img = img * (1 - a) + color[None, None, :] * bright * a
             else:
                 img = paint(img, cov, color, alpha)
         return img
@@ -358,17 +361,23 @@ def logo_part(logo):
 def waiting(logo, p_img):
     """While the app starts: the name dims, a light band runs across it, a dimmed pause, again.
     The loop starts and ends on the dimmed picture; the player fades back to P itself."""
-    xs = np.arange(SIZE, dtype=np.float32) + 0.5
     u_img = q(logo.picture(T_DONE, np.full(SIZE, DIM, np.float32)))
     k = int(FADE_S * FPS)
     fade_in = [(q(p_img * (1 - ease(f / k)) + u_img * ease(f / k)), 1) for f in range(1, k)] + [(u_img, 1)]
-    x0, _, x1, _ = sr.bounds(logo.word)
-    x_from, x_to = WORD_X + x0 * WORD_K - 3 * BAND, WORD_X + x1 * WORD_K + 3 * BAND
+    x0, y0, x1, y1 = sr.bounds(logo.word)
+    # the band's centre line: through (xc, yc), its top TILT_DEG ahead; BAND across it
+    tilt = math.radians(TILT_DEG)
+    yc = WORD_BASE + (y0 + y1) / 2 * WORD_K
+    reach = (y1 - y0) / 2 * WORD_K * math.tan(tilt)
+    x_from, x_to = WORD_X + x0 * WORD_K - 3 * BAND - reach, WORD_X + x1 * WORD_K + 3 * BAND + reach
+    xs = np.arange(SIZE, dtype=np.float32)[None, :] + 0.5
+    ys = np.arange(SIZE, dtype=np.float32)[:, None] + 0.5
     loop = []
     steps = int(SWEEP_S * FPS / LOOP_STEP)
     for f in range(1, steps + 1):
         xc = x_from + (x_to - x_from) * f / steps
-        loop.append((q(logo.picture(T_DONE, DIM + (1 - DIM) * np.exp(-((xs - xc) / BAND) ** 2))), LOOP_STEP))
+        across = (xs - xc - (yc - ys) * np.float32(math.tan(tilt))) * np.float32(math.cos(tilt))
+        loop.append((q(logo.picture(T_DONE, DIM + (1 - DIM) * np.exp(-(across / BAND) ** 2))), LOOP_STEP))
     loop.append((u_img, int(PAUSE_S * FPS)))        # ends on the dimmed picture: loops without a seam
     # the band crosses the whole name: in the middle of its pass it lights the name's middle
     lit = loop[steps // 2][0][int(WORD_BASE) - 30:int(WORD_BASE), :].astype(int).sum(axis=(0, 2))

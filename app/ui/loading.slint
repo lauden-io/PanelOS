@@ -62,36 +62,31 @@ export component MorseWrite inherits Rectangle {
 }
 
 // The boot splash's waiting light on the PanelOS name (the name dims to 60 %,
-// a light band, a Gaussian of 14 px, crosses it in 1.2 s, a 0.4 s pause,
-// again): black over the name, 40 % outside the band and none in its middle
-// (on black that is the name's brightness). `t`: ms since the light started
-// (the band's first pass from 400 ms on, after the name has dimmed); `k`: how
-// far the name is dimmed (0..1).
+// a light band, a Gaussian of 14 px across it, slanted 15° with its top
+// ahead, crosses it in 1.2 s, a 0.4 s pause, again): black over the name,
+// 40 % outside the band and none in its middle (on black that is the name's
+// brightness). `t`: ms since the light started (the band's first pass from
+// 400 ms on, after the name has dimmed); `k`: how far the name is dimmed (0..1).
 component NameLight inherits Rectangle {
     in property <float> t;
     in property <float> k;
     property <float> pass: mod(max(0, root.t - 400), 1600);
-    property <length> band-x: root.pass < 1200 ? -42px + (root.width + 84px) * root.pass / 1200 : root.width + 84px;
+    // the band's middle on the name's middle row: it starts and ends further out by its slant over half the name's height
+    property <length> reach: root.height / 2 * 0.267949;   // tan 15°
+    property <length> band-x: root.pass < 1200 ? -42px - root.reach + (root.width + 84px + 2 * root.reach) * root.pass / 1200
+        : root.width + 84px + root.reach;
     clip: true;
+    // one strip 640 × 64 px round the band's middle (it covers the name wherever the band is); its gradient runs across
+    // the slanted band (105deg): the gradient line is 640 sin 105° + 64 |cos 105°| = 634.75 px long, so 7 px across the
+    // band are 1.1028 % of it; 0.4 (1 - e^(-(d / 14 px)^2)) every 7 px from -42 to 42 px, 40 % beyond
     Rectangle {
-        x: 0;
-        width: max(0px, root.band-x - 42px);
-        background: #00000066;
-        opacity: root.k;
-    }
-    Rectangle {
-        x: root.band-x - 42px;
-        width: 84px;
-        // 0.4 (1 - e^(-(d / 14 px)^2)) every 7 px from -42 to 42 px
-        background: @linear-gradient(90deg, #00000066 0%, #00000066 8.333%, #00000064 16.667%, #0000005B 25%, #00000040 33.333%,
-            #00000017 41.667%, #00000000 50%, #00000017 58.333%, #00000040 66.667%, #0000005B 75%, #00000064 83.333%,
-            #00000066 91.667%, #00000066 100%);
-        opacity: root.k;
-    }
-    Rectangle {
-        x: root.band-x + 42px;
-        width: max(0px, root.width - root.band-x - 42px);
-        background: #00000066;
+        x: root.band-x - 320px;
+        y: (root.height - 64px) / 2;
+        width: 640px;
+        height: 64px;
+        background: @linear-gradient(105deg, #00000066 0%, #00000066 43.383%, #00000066 44.486%, #00000064 45.589%,
+            #0000005B 46.692%, #00000040 47.794%, #00000017 48.897%, #00000000 50%, #00000017 51.103%, #00000040 52.206%,
+            #0000005B 53.308%, #00000064 54.411%, #00000066 55.514%, #00000066 56.617%, #00000066 100%);
         opacity: root.k;
     }
 }
@@ -260,7 +255,7 @@ export component StartHandover inherits Rectangle {
 // While the system image's app fetches its files (an update's first start
 // with the stock Android kept, or a repair): the start-up logo stays, with the
 // boot splash's waiting light on the name (the name dims to 60 % in 0.4 s, a
-// light band, a Gaussian of 14 px, crosses it in 1.2 s, a 0.4 s pause, again),
+// light band, a Gaussian of 14 px slanted 15°, crosses it in 1.2 s, a 0.4 s pause, again),
 // and plain lines under it say what is going on. It covers everything and
 // takes every tap. Its logo is the start-up picture's to the pixel, so it
 // comes over that picture unseen; over the pages it fades in (300 ms).
