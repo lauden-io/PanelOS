@@ -158,6 +158,81 @@ fn image(l: &Layer) -> slint::Image {
     slint::Image::from_rgba8_premultiplied(pic)
 }
 
+/// Longest time the start-up picture waits for the updater to say whether the panel shows what it fetches.
+const UPDATER_WAIT: Duration = Duration::from_secs(3);
+
+/// The start-up picture after the first frame (the app's intro timer, every 20 ms): every page is drawn once under it
+/// (one a step, at most 1.5 s, the wait for the splash's picture not counted), then it opens onto them, not before
+/// 300 ms after the first frame and 600 ms after the splash's picture stood. While the panel shows what it fetches
+/// (`fetch_screen.rs`, an update's first start without its bundles) the picture stays under that screen, and the
+/// app's frames count as on the screen from then on (the update's health check waits for that).
+pub struct Intro {
+    warm_from: Instant,
+    first: Option<Instant>,
+    warm_next: i32,
+    hold_until: Option<Instant>,
+    kept: bool,
+}
+
+/// What a step of the start-up picture did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntroStep {
+    /// Nothing to tell.
+    None,
+    /// It opens onto the pages now.
+    Opens,
+    /// It stays under the fetch screen; the app's frames are on the screen now (once).
+    Kept,
+}
+
+impl Intro {
+    pub fn new(now: Instant) -> Intro {
+        Intro { warm_from: now, first: None, warm_next: 0, hold_until: None, kept: false }
+    }
+
+    /// The first frame's start-up picture: the time spent waiting for the splash, and when its picture stood.
+    pub fn started(&mut self, start: &StartPicture) {
+        self.warm_from += start.waited;
+        self.hold_until = start.still_at.map(|t| t + Duration::from_millis(600));
+    }
+
+    /// One step at `now`; `fetching`: the fetch screen is up; `updater_ready`: the updater has read its notes.
+    pub fn step(&mut self, ui: &AppWindow, now: Instant, fetching: bool, updater_ready: bool) -> IntroStep {
+        use slint::Model;
+        let first = *self.first.get_or_insert(now);
+        let n = ui.get_pages().row_count() as i32;
+        let k = self.warm_next;
+        if k < n && now.saturating_duration_since(self.warm_from) < Duration::from_millis(1500) {
+            ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
+            self.warm_next = k + 1;
+            return IntroStep::None;
+        }
+        if !ui.get_intro() {
+            return IntroStep::None;
+        }
+        ui.set_warm_page(-1);
+        let held = self.hold_until.is_none_or(|t| now >= t);
+        if now.saturating_duration_since(first) < Duration::from_millis(300) || !held {
+            return IntroStep::None;
+        }
+        if fetching {
+            if self.kept {
+                return IntroStep::None;
+            }
+            self.kept = true;
+            crate::update::FIRST_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
+            eprintln!("nspanel-app: start-up picture stays under the fetch screen ({k} of {n} pages drawn under it)");
+            return IntroStep::Kept;
+        }
+        if !updater_ready && now.saturating_duration_since(first) < UPDATER_WAIT {
+            return IntroStep::None;
+        }
+        eprintln!("nspanel-app: start-up picture opens ({k} of {n} pages drawn under it)");
+        ui.set_intro(false);
+        IntroStep::Opens
+    }
+}
+
 /// The finished logo's layers into the start-up picture (they are part of the app, not of the UI bundle).
 pub fn set_layers(ui: &AppWindow) -> bool {
     let parts = layers(LAYERS);

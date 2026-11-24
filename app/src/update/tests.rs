@@ -1279,6 +1279,79 @@ fn the_apps_crashes_during_an_updates_start_are_reported() {
     assert_eq!(again.status.to_json()["crashes"], Value::Null);
 }
 
+/// The stock Android kept, an update to 0.1.1 whose bundles come after its health check, at its first start (the
+/// image's app, no bundles mounted).
+fn android_kept_started(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version) {
+    let d = temp(name);
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = MARGIN + (64 << 10);
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    u.startup();
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    n.image_app = true;
+    n.note_screen();
+    (d, n, v1)
+}
+
+/// The UI tests' health check of that start: Wi-Fi and Home Assistant up, no bundles mounted, `frame` as the image's
+/// app reports it; the state after it.
+pub(crate) fn android_kept_first_start(frame: bool) -> State {
+    let (_d, mut n, _) = android_kept_started("android-first-start");
+    assert_eq!(n.status.state, State::Testing);
+    n.health(Health { wifi: true, ha: true, frame, bundles: false });
+    n.status.state
+}
+
+#[test]
+fn the_image_app_says_what_it_fetches() {
+    thread_local!(static SEEN: RefCell<Vec<Option<FetchPhase>>> = const { RefCell::new(Vec::new()) });
+    let (_d, mut n, v1) = android_kept_started("fetch-screen");
+    n.on_status = |s| SEEN.with(|v| v.borrow_mut().push(s.screen.as_ref().map(|s| s.phase)));
+    let phase = |n: &Updater<Fake, FakeHa>| n.status.screen.as_ref().map(|s| (s.phase, s.update_start, s.version.clone()));
+    // the test start: the bundles come after it
+    assert_eq!(phase(&n), Some((FetchPhase::Starting, true, "0.1.1".to_string())));
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Installed);
+    assert_eq!(phase(&n).map(|p| p.0), Some(FetchPhase::Starting));
+    // fetched (reported as a repair), then the restart that puts them in use
+    n.check_set();
+    assert!(SEEN.with(|v| v.borrow().contains(&Some(FetchPhase::Fetching))), "{:?}", SEEN.with(|v| v.borrow().clone()));
+    assert_eq!(phase(&n), Some((FetchPhase::Restarting, true, "0.1.1".to_string())));
+    n.tick(true);
+    assert_eq!(n.sys.restarts, vec![false]);
+    n.note_screen();
+    assert_eq!(phase(&n), Some((FetchPhase::Restarting, true, "0.1.1".to_string())), "until the panel goes");
+    // the next start mounts them: nothing to show
+    let mut again = after_restart(n, &v1, "boot-3");
+    again.image_app = true;
+    again.check_set();
+    again.note_screen();
+    assert_eq!(again.status.screen, None);
+    // the GPU app (bundles mounted) never shows it
+    let (_d, mut g, _) = android_kept_started("fetch-screen-gpu");
+    g.image_app = false;
+    g.note_screen();
+    assert_eq!(g.status.screen, None);
+    // a fetch that fails waits, and says so
+    let (_d, mut w, _) = android_kept_started("fetch-screen-waits");
+    w.fetch = FakeHa::default();
+    w.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    w.check_set();
+    assert_eq!(w.status.state, State::Repairing);
+    assert_eq!(phase(&w).map(|p| p.0), Some(FetchPhase::Waiting));
+}
+
 #[test]
 fn with_the_stock_android_kept_a_full_update_may_still_not_fit() {
     let d = temp("android-space");

@@ -145,6 +145,32 @@ pub struct Status {
     /// that puts them in use): how often the app stopped with an error within 30 s of its start in this boot
     /// (`S90nspanel-app` notes each in `app-crashes`); None otherwise.
     pub crashes: Option<u32>,
+    /// What the system image's app shows while it fetches the running version's bundles (not in the report).
+    pub screen: Option<FetchScreen>,
+}
+
+/// What the system image's app shows instead of its plain pages while it fetches the running version's bundles
+/// (`fetch_screen.rs`): an update's first start with the stock Android kept, whose bundles come after its health
+/// check, or a repair of bundles the image's app runs without.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FetchScreen {
+    /// An update's start (else a repair).
+    pub update_start: bool,
+    pub version: String,
+    pub phase: FetchPhase,
+    /// Bytes fetched and in all, while fetching.
+    pub fetched: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchPhase {
+    /// The new version's health check, or the moment before the fetching starts.
+    Starting,
+    Fetching,
+    /// The fetching failed; it is tried again later.
+    Waiting,
+    /// The bundles are in place: the restart that puts them in use.
+    Restarting,
 }
 
 impl Status {
@@ -586,6 +612,10 @@ pub struct Updater<S: System, F: Fetch> {
     /// The app is the system image's own (no UI bundle in use, or the GPU app switched off): a repair is followed by
     /// the restart that puts the bundles in use.
     pub image_app: bool,
+    /// Restarting to put the bundles in use (the image's app keeps saying so until the panel goes).
+    restarting_for_bundles: bool,
+    /// The fetch screen came for an update's start (its words stay so to the end).
+    screen_for_update: bool,
     /// Whether the updater may lock files (the tests' temporary folders may not support it).
     pub lock_files: bool,
     /// A message for the panel's screen (title, text).
@@ -615,6 +645,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             choice: None,
             same_image: None,
             crashes: None,
+            screen: None,
         };
         Updater {
             sys,
@@ -634,6 +665,8 @@ impl<S: System, F: Fetch> Updater<S, F> {
             restart_for_bundles: false,
             failed_before_repair: None,
             image_app: false,
+            restarting_for_bundles: false,
+            screen_for_update: false,
             lock_files: true,
             notice: None,
             on_status: |_| {},
@@ -715,7 +748,39 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.status.plan = (state == State::ReadyToRestart).then(|| self.plan.clone());
         self.status.choice = self.choice.clone();
         self.refresh();
+        self.note_screen();
         (self.on_status)(&self.status);
+    }
+
+    /// What the system image's app is to show now (`Status::screen`).
+    pub fn note_screen(&mut self) {
+        let screen = self.screen();
+        // the bytes fetched so far stay while it fetches
+        let fetched = self.status.screen.as_ref().and_then(|s| s.fetched);
+        self.status.screen = screen.map(|s| FetchScreen { fetched: if s.phase == FetchPhase::Fetching { fetched } else { None }, ..s });
+    }
+
+    fn screen(&mut self) -> Option<FetchScreen> {
+        if !self.image_app {
+            return None;
+        }
+        // an update's start whose bundles come after its health check (a test start that expects its bundles
+        // mounted gets no fetch screen: it fails, and its plain pages stay until the panel goes back)
+        let later = match &self.testing {
+            Some(n) => n.bundles_later,
+            None => self.bundles_later_due(),
+        };
+        let phase = if self.restarting_for_bundles || self.restart_for_bundles {
+            FetchPhase::Restarting
+        } else if self.status.state == State::Repairing {
+            if self.status.error.is_some() { FetchPhase::Waiting } else { FetchPhase::Fetching }
+        } else if later {
+            FetchPhase::Starting
+        } else {
+            return None;
+        };
+        self.screen_for_update |= later;
+        Some(FetchScreen { update_start: self.screen_for_update, version: self.running.clone(), phase, fetched: None })
     }
 
     /// The plan and the latest choice into the note (an app restart keeps them) and the report.
@@ -1293,8 +1358,10 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 }
                 let before = self.status.state;
                 eprintln!("nspanel-app: update: restarting to put the bundles of PanelOS {} in use", self.running);
+                self.restarting_for_bundles = true;
                 self.set_state(State::Restarting, None);
                 if let Err(e) = self.sys.restart(false) {
+                    self.restarting_for_bundles = false;
                     self.status.error = Some(format!(
                         "The bundles of PanelOS {} are in place, but the restart that puts them in use failed ({e}); they are used from the next restart on.",
                         self.running
@@ -1611,11 +1678,17 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 if last_shown.elapsed() > Duration::from_millis(500) {
                     last_shown = Instant::now();
                     shown.progress = Some(((*done + got) * 100 / total).min(99) as u8);
+                    if let Some(s) = shown.screen.as_mut() {
+                        s.fetched = Some((*done + got, total));
+                    }
                     publish(&shown);
                 }
                 Ok(())
             });
             self.status.progress = shown.progress;
+            if let (Some(s), Some(n)) = (self.status.screen.as_mut(), shown.screen.as_ref()) {
+                s.fetched = n.fetched;
+            }
             match result {
                 Ok(true) => {
                     have += got;
@@ -2039,6 +2112,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     self.status.error = Some(format!("The {} bundle of PanelOS {} is damaged and could not be fetched again yet ({e}); retrying in 10 minutes.", p.name, self.running));
                     self.check_set_at = Some(Instant::now() + Duration::from_secs(600));
                     self.refresh();
+                    self.note_screen();
                     return;
                 }
                 Err(Stop::Cancelled) => {
@@ -2064,6 +2138,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         // that puts them in use, at a quiet moment
         if self.image_app || self.bundles_later_due() {
             self.restart_for_bundles = true;
+            self.note_screen();
         }
     }
 
@@ -2106,6 +2181,21 @@ static CARD: Mutex<Option<CardWant>> = Mutex::new(None);
 static CARD_UP: AtomicBool = AtomicBool::new(false);
 /// The updater is restarting the panel (the app fades the screen to black).
 static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+/// What the system image's app shows while it fetches its bundles (`Status::screen`).
+static SCREEN: Mutex<Option<FetchScreen>> = Mutex::new(None);
+/// The updater has read its notes (until then nobody knows yet whether the image's app is to show the fetch screen).
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// What the system image's app is to show while it fetches its bundles (None: its pages).
+pub fn fetch_screen() -> Option<FetchScreen> {
+    SCREEN.lock().unwrap().clone()
+}
+
+/// Whether the updater has read its notes (or does not run).
+pub fn started() -> bool {
+    STARTED.load(Ordering::SeqCst)
+}
 
 /// The card the app is to show: which, and the versions for its texts.
 #[derive(Clone, Debug, PartialEq)]
@@ -2194,6 +2284,7 @@ pub fn spawn() {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("nspanel-app: update: {e}; updates from Home Assistant are off");
+                    STARTED.store(true, Ordering::SeqCst);
                     return;
                 }
             };
@@ -2215,6 +2306,7 @@ pub fn spawn() {
             let mut u = Updater::new(sys, panel::HaFetch, paths, running_version(), &CANCEL);
             u.on_status = |s| {
                 *STATUS.lock().unwrap() = Some(s.to_json());
+                *SCREEN.lock().unwrap() = s.screen.clone();
                 // a step that needs the CPU's top clock starts: at once (the loop below lets it go after the step)
                 if s.state.holds_clock() {
                     crate::cpuclock::hold("update", true);
@@ -2225,9 +2317,14 @@ pub fn spawn() {
             u.image_app = !cfg!(feature = "gpu");
             u.card_up = || CARD_UP.load(Ordering::Relaxed);
             u.startup();
+            u.note_screen();
+            *SCREEN.lock().unwrap() = u.status.screen.clone();
+            STARTED.store(true, Ordering::SeqCst);
             loop {
                 u.note_crashes();
+                u.note_screen();
                 *STATUS.lock().unwrap() = Some(u.status.to_json());
+                *SCREEN.lock().unwrap() = u.status.screen.clone();
                 let want = u.card_wanted().map(|card| {
                     let (version, running) = u.versions();
                     CardWant { card, version, running }
@@ -2508,4 +2605,4 @@ mod panel {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

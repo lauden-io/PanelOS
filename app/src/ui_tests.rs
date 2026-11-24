@@ -999,4 +999,102 @@ fn without_the_ui_bundle_the_app_starts_and_draws_its_system_screens() {
         show(&ui, false);
         run(50);
     }
+    fetch_screen_without_the_bundle(&ui, &window, &logo);
+}
+
+/// Lit pixels between two rows of a frame.
+fn lit_rows(buffer: &[Rgb8Pixel], from: usize, to: usize) -> usize {
+    lit(&buffer[from * 480..to * 480])
+}
+
+/// An update's first start without its bundles (the stock Android kept), on the real start path: the start-up
+/// picture stays under the fetch screen instead of opening onto the plain pages, the app's frames count as on the
+/// screen, and with that (Wi-Fi and Home Assistant up, no bundles mounted) the updater makes the new version the
+/// default. Then the screen while the files come, and before the restart.
+fn fetch_screen_without_the_bundle(ui: &AppWindow, window: &MinimalSoftwareWindow, logo: &[Rgb8Pixel]) {
+    use crate::handover::{Intro, IntroStep};
+    use crate::update::{FetchPhase, FetchScreen};
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    let start = |phase, fetched| FetchScreen { update_start: true, version: "0.1.1".into(), phase, fetched };
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    run(50);
+    assert!(!crate::update::FIRST_FRAME.load(Ordering::SeqCst));
+    let mut speed = crate::fetch_screen::Speed::default();
+    assert!(crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Starting, None))));
+    run(100);
+    // the logo is where the start-up picture has it (the waiting light dims the name only)
+    let shown = frame(window);
+    keep(&shown, "nobundle-fetch-starting");
+    assert_eq!(lit_rows(&shown, 170, 240), lit_rows(logo, 170, 240), "the mark moved");
+    assert!(lit_rows(&shown, 330, 480) > 800, "no lines under the logo: {}", lit_rows(&shown, 330, 480));
+    assert_eq!(lit_rows(logo, 330, 480), 0, "the start-up picture has nothing there");
+    // the start-up picture's steps, as the app's intro timer takes them (every 20 ms); the updater has not started
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let mut kept = None;
+    for i in 0..200u64 {
+        let step = intro.step(ui, t0 + Duration::from_millis(20 * i), ui.get_fetch_on(), false);
+        assert_ne!(step, IntroStep::Opens, "the start-up picture opened onto the plain pages");
+        if step == IntroStep::Kept {
+            kept = Some(i);
+        }
+        run(20);
+    }
+    let kept = kept.expect("the app's frames never counted as on the screen");
+    assert!(kept * 20 <= 400, "counted after {} ms", kept * 20);
+    assert!(ui.get_intro() && ui.get_fetch_on());
+    assert!(crate::update::FIRST_FRAME.load(Ordering::SeqCst));
+    // the updater's health check with what the image's app reports
+    assert_eq!(
+        crate::update::tests::android_kept_first_start(crate::update::FIRST_FRAME.load(Ordering::SeqCst)),
+        crate::update::State::Installed
+    );
+    // the files coming, then the restart
+    crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Fetching, Some((96_000_000, 229_000_000)))));
+    assert_eq!(ui.get_fetch_line().as_str(), "Downloading its files: 41 % (96 of 229 MB)");
+    run(700);
+    let fetching = frame(window);
+    keep(&fetching, "nobundle-fetch-downloading");
+    assert!(lit_rows(&fetching, 330, 480) > 800);
+    crate::fetch_screen::refresh(ui, &mut speed, Some(start(FetchPhase::Restarting, None)));
+    run(100);
+    keep(&frame(window), "nobundle-fetch-restarting");
+    // done without a restart: the screen goes and the start-up picture opens as on any start
+    crate::fetch_screen::refresh(ui, &mut speed, None);
+    assert!(!ui.get_fetch_on());
+    let t1 = t0 + Duration::from_secs(5);
+    assert_eq!(intro.step(ui, t1, false, true), IntroStep::Opens);
+    assert!(!ui.get_intro());
+}
+
+#[test]
+fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3_s() {
+    use crate::handover::{Intro, IntroStep};
+    use std::time::Instant;
+    let (ui, _window) = start();
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let mut opened = None;
+    for i in 0..200u64 {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), false, false) == IntroStep::Opens {
+            opened = Some(i * 20);
+            break;
+        }
+    }
+    assert_eq!(opened, Some(3000), "without word from the updater it opens after 3 s");
+    // with the updater's word at once (as soon as the pages are drawn and 300 ms have passed)
+    ui.set_intro(true);
+    let mut intro = Intro::new(t0);
+    let mut opened = None;
+    for i in 0..200u64 {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), false, true) == IntroStep::Opens {
+            opened = Some(i * 20);
+            break;
+        }
+    }
+    assert!(opened.is_some_and(|ms| ms <= 400), "{opened:?}");
 }
