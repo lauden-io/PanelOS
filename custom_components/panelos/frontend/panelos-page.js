@@ -4344,6 +4344,7 @@ class PanelOSPage extends HTMLElement {
       ...(typeof w.neon === "boolean" ? { neon: w.neon } : {}),
       ...(w.kind === 8 && w.entity ? { entity: w.entity } : {}),
       ...(w.kind === 10 && Array.isArray(w.people) && w.people.length ? { people: w.people } : {}),
+      ...(w.kind === 3 && typeof w.all_day === "boolean" ? { all_day: w.all_day } : {}),
     }));
     return this._setPage(p, i, { options: { ...(page.options || {}), items: clean } }, opts);
   }
@@ -5945,6 +5946,8 @@ class PanelOSPage extends HTMLElement {
         scroll ? this._row("Scroll speed", this._slider(w.style || 3, 1, 5, 1, (v) => set({ style: v }), (v) => ["", "Slowest", "Slow", "Medium", "Fast", "Fastest"][v], { label: "Scroll speed" })) : null));
     }
     const rows = bits.filter(([b]) => this._bitWhy(w, b) !== false).map(([b, label]) => bit(b, label));
+    // the next event: whether all-day events show (on without the key)
+    if (w.kind === 3) rows.push(this._row("All-day events", this._toggle(w.all_day !== false, (v) => set({ all_day: v }), { label: "All-day events" })));
     // the People widget: the profile pictures or the initials only (bit 2 keeps the initials, so pictures are the default)
     if (w.kind === 10) rows.unshift(this._row("Profile pictures", this._toggle(!((w.opts || 0) & 2), (v) => set({ opts: v ? (w.opts || 0) & ~2 : (w.opts || 0) | 2 }), { label: "Profile pictures" })));
     if (rows.length) { rows[0].classList.add("first"); body.push(h("div", { class: "group" }, rows)); }

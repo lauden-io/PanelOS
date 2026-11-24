@@ -195,6 +195,8 @@ _HOME_ITEM = vol.Schema(
         vol.Optional("entity"): vol.Any("", cv.entity_domain("sensor")),
         # the People widget's people (none: everyone, the ones added later too)
         vol.Optional("people"): vol.All([cv.entity_domain("person")], vol.Length(max=_PEOPLE_MAX)),
+        # the next event widget: whether all-day events show (without it: they do)
+        vol.Optional("all_day"): bool,
     }
 )
 
