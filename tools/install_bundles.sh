@@ -26,6 +26,16 @@
 # the app, unmounts the bundles, renames the new files into place (the old or
 # the new file is there, never part of one), mounts them and starts the app.
 # A bundle that is the same as the one on the panel is skipped.
+#
+# The bundle sets the updates from Home Assistant keep (panelos/system/<version>,
+# locked) of a version that no system on the panel is any more are removed
+# first: after a Reboot to Android and a new install, the version that ran
+# before still fills the persistent partition. A set mounted is never touched,
+# and the sets of the versions in the recovery and the boot partition stay. The
+# running version's own set comes first at every start: when its bundles are
+# not the ones given here, it is removed once its bundles are unmounted, before
+# these are put in place (both bundles are then installed).
+# tools/bundle_sets.sh does this on the panel.
 set -euo pipefail
 
 usage="usage: $0 <host> [ui] [web]"
@@ -57,6 +67,11 @@ push() { ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"; }
 die() { echo "$*" >&2; exit 1; }
 mb() { echo $(( ($1 + 500000) / 1000000 )); }
 kb() { echo $(( ($1 + 1023) / 1024 )); }
+SETS_SH="$(dirname "$0")/bundle_sets.sh"
+[ -f "$SETS_SH" ] || die "missing $SETS_SH"
+# taken into the scripts sent to the panel (without its own arguments)
+SETS_LIB="BUNDLE_SETS_LIB=1
+$(tr -d '\r' < "$SETS_SH")"
 # Room left free on a partition after an upload, KB.
 MARGIN=4096
 
@@ -87,12 +102,18 @@ done
 
 ########## the panel now ##########
 TARGETS="/mnt/data/panelos-ui.squashfs /mnt/persist/panelos-ui.squashfs /mnt/persist/panelos-web.squashfs"
-probe=$(push "sizes='${SIZE[*]}' files='$TARGETS' sh -s" <<'PROBE'
+probe=$({ printf '%s\n' "$SETS_LIB"; cat <<'PROBE'
 freekb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
 if mountpoint -q /mnt/persist; then echo "persist 1 $(freekb /mnt/persist)"; else echo "persist 0 0"; fi
 if mountpoint -q /mnt/data; then echo "data 1 $(freekb /mnt/data)"; else echo "data 0 0"; fi
 for s in S50panelos-web S51panelos-ui S90nspanel-app; do [ -x /etc/init.d/$s ] && echo "init $s"; done
 [ -x /mnt/data/panelos-ui-dev/bin/nspanel-app ] && echo "uidev 1"
+# the sets the updates kept; the running version's bundles are compared too (they come first)
+sets=$(bundle_sets_list)
+[ -n "$sets" ] && echo "$sets"
+for s in $(echo "$sets" | awk '$5 == "running" {print $2}'); do
+	files="$files $s/panelos-ui.squashfs $s/panelos-web.squashfs"
+done
 for t in $files; do
 	for f in "$t" "$t.new" "/mnt/data/${t##*/}.new"; do
 		[ -f "$f" ] || continue
@@ -105,18 +126,20 @@ for t in $files; do
 done
 echo end
 PROBE
-) || die "cannot reach the panel over SSH ($HOST)"
+} | push "sizes='${SIZE[*]}' files='$TARGETS' sh -s") || die "cannot reach the panel over SSH ($HOST)"
 grep -qx end <<<"$probe" || die "could not read the panel's state ($HOST)"
 
 PERSIST=0 DATA=0 UIDEV=0 INIT=""
-declare -A FREE HAVE_SIZE HAVE_SUM
-while read -r a b c d; do
+declare -A FREE HAVE_SIZE HAVE_SUM SET_KB SET_V SET_ROLE SET_MOUNTED
+SETS=()
+while read -r a b c d e f; do
   case $a in
   persist) PERSIST=$b; FREE[persist]=$c ;;
   data) DATA=$b; FREE[data]=$c ;;
   init) INIT="$INIT $b" ;;
   uidev) UIDEV=1 ;;
   file) HAVE_SIZE[$b]=$c; HAVE_SUM[$b]=$d ;;
+  set) SETS+=("$b"); SET_KB[$b]=$c; SET_V[$b]=$d; SET_ROLE[$b]=$e; SET_MOUNTED[$b]=$f ;;
   esac
 done <<<"$probe"
 [ "$PERSIST" = 1 ] || die "the panel's persistent partition (/mnt/persist) is not mounted"
@@ -133,6 +156,36 @@ need_init S90nspanel-app
 
 ########## the plan ##########
 fs_of() { case $1 in /mnt/data/*) echo data ;; *) echo persist ;; esac; }
+
+# The sets the updates kept: the ones of a version no system is any more go first (their room counts); the running
+# version's set (the data partition's first, as S51panelos-ui and S50panelos-web look) goes when its bundles are not
+# these.
+UNUSED=() RUNNING=()
+for s in "${SETS[@]}"; do
+  if [ "${SET_ROLE[$s]}" = none ] && [ "${SET_MOUNTED[$s]}" = 0 ]; then
+    UNUSED+=("$s")
+    sfs=$(fs_of "$s")
+    FREE[$sfs]=$(( FREE[$sfs] + ${SET_KB[$s]} ))
+  elif [ "${SET_ROLE[$s]}" = running ]; then
+    case $s in /mnt/data/*) RUNNING=("$s" "${RUNNING[@]}") ;; *) RUNNING+=("$s") ;; esac
+  fi
+done
+DROP=()
+if [ ${#RUNNING[@]} -gt 0 ]; then
+  first=${RUNNING[0]}
+  same=1
+  for k in "${KINDS[@]}"; do
+    [ "${HAVE_SUM[$first/panelos-$k.squashfs]:-}" = "${SUM[$k]}" ] || same=0
+  done
+  if [ "$same" = 1 ]; then
+    for k in "${KINDS[@]}"; do echo "$k bundle: the same one is on the panel already ($first/panelos-$k.squashfs)"; done
+    exit 0
+  fi
+  [ "$WANT_UI" = 1 ] && [ "$WANT_WEB" = 1 ] ||
+    die "the panel's PanelOS ${SET_V[$first]} uses the bundles its updates keep ($first), and they come first: install both bundles (give neither ui nor web) to put these in their place"
+  DROP=("${RUNNING[@]}")
+fi
+
 declare -A TARGET STAGED MODE EXTRA
 TODO=()
 for k in "${KINDS[@]}"; do
@@ -154,6 +207,10 @@ for k in "${KINDS[@]}"; do
   need=$(( $(kb "${SIZE[$k]}") + MARGIN ))
   tfs=$(fs_of "$t")
   old=$(kb "${HAVE_SIZE[$t]:-0}")
+  # the running version's set on the same partition goes before the bundles are swapped
+  for r in "${DROP[@]}"; do
+    [ "$(fs_of "$r")" = "$tfs" ] && old=$(( old + $(kb "${HAVE_SIZE[$r/panelos-$k.squashfs]:-0}") ))
+  done
   # A left-over upload under the temporary name is overwritten (or used, when it is complete).
   beside=$(( FREE[$tfs] + $(kb "${HAVE_SIZE[$t.new]:-0}") ))
   via=$(( FREE[data] + $(kb "${HAVE_SIZE[/mnt/data/${t##*/}.new]:-0}") ))
@@ -174,9 +231,15 @@ for k in "${KINDS[@]}"; do
     die "not enough room on the panel for the $k bundle: $(( (need - beside - old + 1023) / 1024 )) MB more needed on $(dirname "$t")"
   fi
 done
-[ ${#TODO[@]} -gt 0 ] || exit 0
+[ ${#TODO[@]} -gt 0 ] || [ ${#DROP[@]} -gt 0 ] || [ ${#UNUSED[@]} -gt 0 ] || exit 0
 
 echo "panel $HOST:"
+for s in "${UNUSED[@]}"; do
+  echo "  the bundles of PanelOS ${SET_V[$s]} that its updates kept, used by no system any more: removed first ($s, $(( (${SET_KB[$s]} + 1023) / 1024 )) MB)"
+done
+for s in "${DROP[@]}"; do
+  echo "  the bundles of PanelOS ${SET_V[$s]} that its updates kept would come first: removed before these are put in place ($s)"
+done
 ask=0
 for k in "${TODO[@]}"; do
   case ${MODE[$k]} in
@@ -212,6 +275,8 @@ items() { # mode... -> lines "kind staged target md5 size extra"
 panel_script() {
   echo "ITEMS='$(items beside via replace)'"
   echo "CLEAR='$(items replace)'"
+  echo "DROP='${DROP[*]}'"
+  printf '%s\n' "$SETS_LIB"
   cat <<'PANEL'
 # PanelOS bundle install, the panel's part (written by tools/install_bundles.sh).
 # Each line of ITEMS / CLEAR: kind staged target md5 size extra (an old copy to remove, or -).
@@ -265,6 +330,17 @@ unmount() {
 }
 mount_again() { "$(init_of "$1")" start > /dev/null 2>&1 9>&-; }
 
+# The running version's sets the updates kept come first at every mount: they go once both bundles are unmounted
+# (a set still mounted is never touched), so that the bundles put here are used.
+drop_sets() {
+	[ -n "$DROP" ] || return 0
+	unmount ui
+	unmount web
+	out=$(bundle_sets_remove $DROP)
+	echo "$out" | sed 's/^/set: /' >> "$LOG"
+	! echo "$out" | grep -qvE '^(freed|gone) '
+}
+
 check_uploads() {
 	while read -r kind staged target sum size extra; do
 		[ -n "$kind" ] || continue
@@ -281,6 +357,14 @@ swap() {
 	check_uploads || { say "result: failed, nothing changed"; return; }
 	app_stop
 	status=ok
+	if ! drop_sets; then
+		say "the bundles the updates kept are still in use: nothing swapped"
+		mount_again web
+		mount_again ui
+		app_start
+		say "result: failed"
+		return
+	fi
 	while read -r kind staged target sum size extra; do
 		[ -n "$kind" ] || continue
 		if ! unmount "$kind"; then
@@ -323,6 +407,11 @@ swap() {
 	done <<- EOF
 		$ITEMS
 	EOF
+	# (a bundle not swapped here came from a removed set too)
+	if [ -n "$DROP" ]; then
+		mount_again web
+		mount_again ui
+	fi
 	app_start
 	say "result: $status"
 }
@@ -330,6 +419,14 @@ swap() {
 clear_old() {
 	app_stop
 	status=ok
+	if ! drop_sets; then
+		say "the bundles the updates kept are still in use: nothing removed"
+		mount_again web
+		mount_again ui
+		app_start
+		say "result: failed"
+		return
+	fi
 	while read -r kind staged target sum size extra; do
 		[ -n "$kind" ] || continue
 		if unmount "$kind"; then
@@ -344,6 +441,10 @@ clear_old() {
 		$CLEAR
 	EOF
 	sync
+	if [ -n "$DROP" ]; then
+		mount_again web
+		mount_again ui
+	fi
 	app_start
 	say "result: $status"
 }
@@ -399,6 +500,22 @@ upload() {
 LOCAL_SCRIPT=$(mktemp)
 trap 'rm -f "$LOCAL_SCRIPT"' EXIT
 panel_script > "$LOCAL_SCRIPT"
+
+# The sets no system uses any more go first: their room is counted on.
+if [ ${#UNUSED[@]} -gt 0 ]; then
+  out=$({ printf '%s\n' "$SETS_LIB"; echo "bundle_sets_remove ${UNUSED[*]}"; } | push "sh -s") ||
+    die "cannot reach the panel to remove the bundle sets no system uses; nothing changed"
+  while read -r what dir size; do
+    case $what in
+    freed) echo "removed $dir: $(( (size + 1023) / 1024 )) MB freed" ;;
+    gone) echo "$dir: gone already" ;;
+    kept) die "$dir is in use now (mounted): not removed, and nothing else changed" ;;
+    *) die "$dir could not be removed (chattr and rm on the panel); nothing else changed" ;;
+    esac
+  done <<<"$out"
+fi
+
+[ ${#TODO[@]} -gt 0 ] || [ ${#DROP[@]} -gt 0 ] || { echo "done"; exit 0; }
 
 # First the uploads that need nothing removed: if one fails, nothing has changed.
 for k in "${TODO[@]}"; do

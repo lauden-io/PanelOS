@@ -4923,6 +4923,7 @@ class PanelOSPage extends HTMLElement {
         this._row("What it can do", null, { stack: true, sub: p.caps_reported ? "As the panel reports it" : "Not reported yet: treated as an NSPanel Pro" }),
         h("div", { class: "below muted" }, this._caps(p).map((c) => CAP_NAMES[c] || c).join(" · "))),
       this._updateCard(p),
+      this._stockCard(p),
       this._card("Wi-Fi", {},
         this._row("Signal", h("span", { style: { display: "inline-flex", gap: "10px", alignItems: "center" } }, bars, h("span", { class: "muted num" }, typeof rssi === "number" ? `${rssi} dBm` : "–"))),
         this._row("Roaming", this._toggle(st.wifi_roaming !== false, (v) => this._options(p, { wifi_roaming: v }, { optimistic: (x) => { x.wifi_roaming = v; } }), { label: "Roaming" }),
@@ -4942,6 +4943,17 @@ class PanelOSPage extends HTMLElement {
         this._more(`dev:${p.entry_id}`,
           this._row(`Remove ${this._pname(p)}`, this._armed(`remove:${p.entry_id}`, "Remove", "Tap again to remove", () => this._removePanel(p), { cls: "danger small", icon: "delete-outline" }), { sub: "Its settings are deleted from Home Assistant" }))),
     ];
+  }
+
+  // The stock firmware: whether the panel keeps Android, and while it does, Reboot to Android (its sheet tells the rest)
+  _stockCard(p) {
+    const rep = p.update && p.update.report;
+    if (!rep) return null;
+    const kept = rep.android_kept === true;
+    return this._card("Stock firmware", {},
+      this._row("Android", null, { sub: kept ? "Kept on the panel as a safety net" : "Removed: PanelOS has the whole panel and two copies of itself" }),
+      kept ? this._row("Reboot to Android", this._btn("Reboot to Android", () => this._openSheet({ kind: "toandroid", panel: p.entry_id }), { cls: "small", icon: "android", disabled: !p.connected }),
+        { sub: "PanelOS is removed; only a new install brings it back", cls: "atop" }) : null);
   }
 
   async _touchTest(p) {
@@ -5237,6 +5249,7 @@ class PanelOSPage extends HTMLElement {
       const done = p ? {
         install: `${this._pname(p)} is getting PanelOS ${extra.version}`, restart: `Restarting ${this._pname(p)}…`,
         rollback: `${this._pname(p)} goes back to the previous version`, cancel: "Update cancelled",
+        android: `${this._pname(p)} restarts into Android`,
       }[action] : null;
       if (done) this._toast(done);
       return true;
@@ -5385,6 +5398,22 @@ class PanelOSPage extends HTMLElement {
         h("span", { class: `state${x.connected && !this._updating(x) ? " on" : ""}` }, h("b")))),
       h("button", { onclick: () => { this._ui.sheet = null; this._go("/all"); } }, h("span", { class: "lead" }, icon("view-grid-outline")), h("span", { class: "t" }, h("span", null, "All panels")), icon("chevron-right")),
       h("button", { onclick: () => this._startAdd() }, h("span", { class: "lead" }, icon("plus")), h("span", { class: "t" }, h("span", null, "Add a panel")), icon("chevron-right"))), null);
+  }
+
+  // Reboot to Android: what happens, before the panel goes
+  _sheet_toandroid(sh, p) {
+    const li = (ic, label, sub, first) => this._row(label, null, { lead: h("span", { class: "lead" }, icon(ic)), sub, cls: `${first ? "first " : ""}atop`, keep: true });
+    const body = [h("div", { class: "sec" },
+      h("h3", { style: { overflowWrap: "anywhere" } }, `${this._pname(p)} restarts into Android`),
+      h("div", { class: "group" },
+        li("android", "Android starts", "The stock firmware, as it came, with its own screens and the eWeLink app", true),
+        li("delete-outline", "PanelOS is removed", "The stock firmware removes it from the panel when it starts; Home Assistant shows the panel offline"),
+        li("restart", "Back to PanelOS", "Only a new install brings it back: the install guide, over Wi-Fi, with the panel closed"),
+        li("shield-check-outline", "Its settings are kept", "Home Assistant keeps them and gives them back to the new install")))];
+    const foot = [this._btn("Cancel", () => this._closeSheet(), { cls: "ghost" }),
+      this._btn("Reboot to Android", () => { this._ui.sheet = null; this._renderLayer(); this._update(p, "android"); },
+        { cls: "primary", icon: "android", disabled: !p.connected || this._ui.updBusy === p.entry_id })];
+    return this._sheetFrame("Reboot to Android", body, foot, { center: true });
   }
 
   _sheet_rename(sh, p) {

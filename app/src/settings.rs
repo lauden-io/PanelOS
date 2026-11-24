@@ -267,7 +267,49 @@ impl Settings {
     pub fn screensaver_index(&self) -> i32 {
         SCREENSAVER_CHOICES.iter().position(|(s, _)| *s == self.screensaver_seconds).unwrap_or(0) as i32
     }
+
+    /// The panel's own settings for Home Assistant's copy (`settings` in the report): everything here but what the
+    /// integration sends anyway. Home Assistant keeps the copy at a Reboot to Android and gives it back after a new
+    /// install (`take_copy`).
+    pub fn copy(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(m) = v.as_object_mut() {
+            for key in NOT_COPIED {
+                m.remove(*key);
+            }
+        }
+        v
+    }
+
+    /// Home Assistant's copy given back: each of its settings this version knows, with a value it takes, replaces the
+    /// one here (one at a time, so one it does not take leaves the others). True when anything changed.
+    pub fn take_copy(&mut self, copy: &serde_json::Value) -> bool {
+        let Some(given) = copy.as_object() else { return false };
+        let mut now = serde_json::to_value(&*self).unwrap_or_default();
+        let before = now.clone();
+        for (key, value) in given {
+            if NOT_COPIED.contains(&key.as_str()) || now.get(key).is_none() {
+                continue;
+            }
+            let mut next = now.clone();
+            next[key] = value.clone();
+            if serde_json::from_value::<Settings>(next.clone()).is_ok() {
+                now = next;
+            }
+        }
+        // (compared as this version writes them: 1 and 1.0 are the same offset)
+        match serde_json::from_value::<Settings>(now) {
+            Ok(s) if serde_json::to_value(&s).ok() != Some(before) => {
+                *self = s;
+                true
+            }
+            _ => false,
+        }
+    }
 }
+
+/// Not in Home Assistant's copy: the integration sends these anyway (`weather_entity` only counts without it).
+const NOT_COPIED: &[&str] = &["assistant", "reporting", "web", "weather_entity"];
 
 #[cfg(test)]
 mod tests {
@@ -293,5 +335,35 @@ mod tests {
         // a file of an earlier version: on, at 30 % (the splash's BOOT_VOLUME), whatever the speaker volume
         let old = serde_json::from_str::<Settings>(r#"{"volume": 40}"#).unwrap();
         assert_eq!((old.boot_sound, old.boot_volume), (true, 30));
+    }
+
+    #[test]
+    fn home_assistants_copy_comes_back() {
+        let mut mine = Settings { theme: "dark".into(), brightness: 40, touch_offset: (1.5, -2.0), calendar_view: 2, time_24h: false, ..Settings::default() };
+        mine.alarms.push(crate::alarms::Alarm { h: 6, m: 45, label: "Work".into(), ..Default::default() });
+        mine.web.zoom = 90;
+        let copy = mine.copy();
+        // what the integration sends anyway is not in it
+        for key in NOT_COPIED {
+            assert!(copy.get(*key).is_none(), "{key}");
+        }
+        assert_eq!(copy["touch_offset"], serde_json::json!([1.5, -2.0]));
+        // a new install with the defaults takes it all back; once more changes nothing
+        let mut fresh = Settings::default();
+        assert!(fresh.take_copy(&copy));
+        assert_eq!(fresh.copy(), copy);
+        assert_eq!(fresh.web.zoom, 100, "the integration's own settings stay as they are");
+        assert!(!fresh.take_copy(&copy), "taken already: nothing changes");
+        // whole numbers for an offset are the same offset
+        let mut ints = copy.clone();
+        ints["touch_offset"] = serde_json::json!([2, -2]);
+        let mut s = Settings { touch_offset: (2.0, -2.0), ..fresh.clone() };
+        assert!(!s.take_copy(&ints));
+        // a value it does not take, a key it does not know and the integration's own are left; the rest is taken
+        let odd = serde_json::json!({"theme": "light", "brightness": "very", "colour_mode": 3, "reporting": {"wifi_signal_step": 9.0}});
+        let mut t = Settings::default();
+        assert!(t.take_copy(&odd));
+        assert_eq!((t.theme.as_str(), t.brightness, t.reporting.wifi_signal_step), ("light", 70, 3.0));
+        assert!(!Settings::default().take_copy(&serde_json::json!("not settings")));
     }
 }

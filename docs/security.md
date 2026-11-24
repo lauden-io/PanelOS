@@ -77,7 +77,8 @@ The view stays on that origin. A link, a script or a redirect that would put ano
 
 ## Home Assistant integration
 
-- **The PanelOS page** in the sidebar is for administrators only, and so are the WebSocket commands behind it (settings, pictures of the screen, the touch test, the proximity calibration, the alerts and statuses, the alarms and their music, forgetting a panel's user).
+- **The PanelOS page** in the sidebar is for administrators only, and so are the WebSocket commands behind it (settings, pictures of the screen, the touch test, the proximity calibration, the alerts and statuses, the alarms and their music, forgetting a panel's user, the updates and Reboot to Android).
+- **Reboot to Android** has no entity, so only administrators can start it (an entity's action is open to every user). The stock firmware it starts has developer mode and ADB on, as before PanelOS: anyone on the network who can use ADB can reach the panel then. The copy of the panel's own settings that Home Assistant keeps for the new install holds no login, key or Wi-Fi password.
 - **Its actions** (`panelos.show_view`, `notify`, `show_status`, `clear_status`, `critical_alert`, `clear_critical_alert`) are admin-only (`async_register_admin_service`).
 - **Uploaded sounds:** only administrators upload (`POST /api/panelos/sounds`). Any logged-in user can download one by its id (`/api/panelos/sound/<id>`), which is how the panels keep their copies.
 - **Media players:** any logged-in user can read the list of available media players (`GET /api/panelos/players`), with each player's state and the title and artist it plays; the panels' music pages list them with it.

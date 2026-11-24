@@ -2200,6 +2200,33 @@ fn start_timer(ui: &AppWindow, secs: u32, name: String) {
     start_local_timer(ui, secs, name);
 }
 
+/// Home Assistant gives back the copy of the panel's own settings it kept at a Reboot to Android (after a new
+/// install): taken and saved, then the app starts again with them (every part reads its settings at its start). A copy
+/// the panel holds already is only acknowledged (`settings_taken`), so Home Assistant forgets it.
+fn settings_back(copy: &Value) {
+    let id: String = copy["id"].as_str().unwrap_or_default().chars().take(64).collect();
+    let restart = with_state(|s| {
+        let mut next = s.settings.clone();
+        if !next.take_copy(&copy["values"]) {
+            s.device.lock().unwrap().settings_taken = id.clone();
+            return false;
+        }
+        next.save();
+        // only once they are saved: else the next start would take them again, and restart again
+        if Settings::load().copy() != next.copy() {
+            eprintln!("nspanel-app: the settings Home Assistant kept for this panel could not be saved; they stay as they are");
+            return false;
+        }
+        s.settings = next;
+        true
+    });
+    if restart {
+        eprintln!("nspanel-app: the settings Home Assistant kept for this panel are back: the app starts again with them");
+        sendspin::goodbye();
+        std::process::exit(0)
+    }
+}
+
 /// A timer the panel runs itself (no Home Assistant, or it refused the timer).
 fn start_local_timer(ui: &AppWindow, secs: u32, name: String) {
     with_state(|s| {
@@ -3586,6 +3613,7 @@ fn handle_event(ui: &AppWindow, event: Event) {
             update_clock(ui);
         }
         Event::TimerRefused { seconds, name } => start_local_timer(ui, seconds, name),
+        Event::SettingsBack(copy) => settings_back(&copy),
         Event::Command { key, .. } if key == "screenshot" => {
             // The live preview: each request keeps a short stream going (a picture about every 120 ms
             // for 3 s), so the page gets the newest picture at once instead of waiting a round trip.
@@ -3851,6 +3879,8 @@ fn report_device(s: &mut UiState) {
     d.alarms = serde_json::to_value(crate::alarms::reported(&s.settings.alarms)).unwrap_or_default();
     d.music_player = media_entity(s);
     d.wake_words = s.settings.wake_words.clone();
+    // (reported when it changed; Home Assistant keeps a copy of it at a Reboot to Android)
+    d.settings = s.settings.copy();
     d.ready = true;
     let after = (
         (d.theme.clone(), d.brightness, d.auto_brightness, d.screensaver_seconds, d.screensaver_style.clone()),

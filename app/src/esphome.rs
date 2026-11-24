@@ -93,6 +93,10 @@ pub struct DeviceState {
     /// The wake words the panel listens for (ids, the first first): the integration keeps Home Assistant's own wake
     /// word selects of the voice device in line with them.
     pub wake_words: Vec<String>,
+    /// The panel's own settings (`Settings::copy`): Home Assistant keeps a copy at a Reboot to Android.
+    pub settings: serde_json::Value,
+    /// The copy Home Assistant gave back is what the panel has (its id), "" before.
+    pub settings_taken: String,
 }
 
 /// Requests from Home Assistant, carried out on the UI thread.

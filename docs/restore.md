@@ -25,7 +25,7 @@ Which case is yours?
 - **C.** The panel does not start at all (black screen for minutes, after unplugging and plugging in again too).
 - **D.** PanelOS runs, the stock Android was removed (install guide, step 14), and you want the stock firmware back.
 
-Cases A and D work over SSH, which only a system you built has. An official release installed from Home Assistant has no SSH: without the stock Android, **Roll back** on the PanelOS page returns to the version before, and when that one is a system you built, case D works from there; with the stock Android kept, case C brings the stock firmware back.
+Cases A and D work over SSH, which only a system you built has. An official release installed from Home Assistant has no SSH: without the stock Android, **Roll back** on the PanelOS page returns to the version before, and when that one is a system you built, case D works from there; with the stock Android kept, **Reboot to Android** on the PanelOS page does what case A does.
 
 ## A. From PanelOS back to the stock firmware
 
@@ -34,6 +34,8 @@ ssh -n -i /root/.ssh/nspanel_dev -o StrictHostKeyChecking=accept-new -o UserKnow
 ```
 
 The answer starts with `default boot: normal`. The panel restarts and the stock firmware (with the Sonoff logo) comes up. It also restores its own recovery partition, so PanelOS is gone afterwards. Developer mode and ADB stay on.
+
+Without SSH, or simply from Home Assistant: **Reboot to Android** on the PanelOS page (Device, Stock firmware) does the same ([home_assistant.md](home_assistant.md#reboot-to-android)). Only a new install brings PanelOS back: steps 8 and 9 of the [install guide](install.md#8-install-panelos), over Wi-Fi with the panel closed. Home Assistant keeps the panel's settings for it and gives them back when the panel connects again.
 
 ## B. The stock firmware runs: remove the rest of PanelOS
 

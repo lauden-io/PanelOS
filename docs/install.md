@@ -514,7 +514,7 @@ From the computer (0.1.0 for a panel on 0.0.9 or older, a panel without Home Ass
 
 ## Going back to the stock firmware
 
-See [restore.md](restore.md), case A (case D once the stock Android is removed, step 14).
+See [restore.md](restore.md), case A (case D once the stock Android is removed, step 14). With the stock Android kept, **Reboot to Android** on the PanelOS page does it from Home Assistant ([home_assistant.md](home_assistant.md#reboot-to-android)); PanelOS is gone afterwards, and steps 8 and 9 install it again.
 
 ## If something goes wrong
 
@@ -522,7 +522,7 @@ See [restore.md](restore.md), case A (case D once the stock Android is removed, 
 - **The setup screen says Home Assistant did not answer:** check the address and the port (`:8123` or none) in Home Assistant under Settings → System → Network. The panel looks a host name up over DNS, so a `.local` name works only when your router's DNS knows it; the IP address always works.
 - **The panel says that its Wi-Fi has no connection or that Home Assistant is not answering:** the panel keeps trying by itself, no restart needed (**Try now** tries at once); check the Wi-Fi and that Home Assistant runs. **Change Wi-Fi** or **Change Home Assistant** on that screen picks another network or address.
 - **The screen stays black for minutes:** unplug the power for 10 seconds. If it still does not start, follow [restore.md](restore.md), case C.
-- **`tools/install_bundles.sh` says there is not enough room:** until step 14, both bundles (about 230 MB) share the small persistent partition (384 MiB) with the settings and the browser's cache. This shows what takes the room:
+- **`tools/install_bundles.sh` says there is not enough room:** until step 14, both bundles (about 230 MB) share the small persistent partition (384 MiB) with the settings and the browser's cache. The bundles that updates from Home Assistant kept for a version no system on the panel is any more (after **Reboot to Android** and a new install, the version that ran before) are removed by the command itself, and it says how much that freed. This shows what takes the room:
 
   ```
   ssh -n -i /root/.ssh/nspanel_dev -o UserKnownHostsFile=/root/.ssh/panelos_known_hosts root@$PANEL "du -sh /mnt/persist/*"

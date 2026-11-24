@@ -30,6 +30,11 @@
 //! Bundles that do not fit beside the running ones are fetched by the new version after its health check
 //! (`check_set`), followed by one restart at a quiet moment that puts them in use.
 //!
+//! Reboot to Android (Home Assistant's `android`, only with the stock Android kept and no update under way): the boot
+//! command is cleared and the panel restarts, so the stock Android starts from the boot partition. The stock firmware
+//! writes its own recovery partition at its start, so PanelOS is gone from the panel after it; installing it again
+//! brings it back. Never on a panel whose boot partition holds PanelOS.
+//!
 //! Development: `SIMULATE_ANDROID` makes a panel whose boot partition holds a PanelOS copy update as with the stock
 //! Android kept, so that path can be tried on it; the boot partition is never written then (`boot_guard`).
 
@@ -475,6 +480,8 @@ pub enum Command {
     Answer(Answer),
     Rollback,
     Cancel,
+    /// Reboot to Android (the stock Android kept only).
+    Android,
 }
 
 /// The `update` event of the integration: `{"update": {...}}` or the flat `{"type": "update", ...}`.
@@ -519,6 +526,7 @@ pub fn command_of(event: &Value) -> Option<Command> {
         }
         "rollback" => Some(Command::Rollback),
         "cancel" => Some(Command::Cancel),
+        "android" => Some(Command::Android),
         _ => None,
     }
 }
@@ -1223,6 +1231,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
             }
             Command::Answer(a) => self.answer(a),
             Command::Rollback => self.rollback(),
+            Command::Android => {
+                if let Err(e) = self.to_android() {
+                    eprintln!("nspanel-app: update: no reboot to Android: {e}");
+                }
+            }
             Command::Cancel => match self.status.state {
                 State::ReadyToRestart if self.status.android_kept => {
                     // written over the running version: there is nothing to go back to (the next start brings up the
@@ -1289,6 +1302,38 @@ impl<S: System, F: Fetch> Updater<S, F> {
             };
             self.fail_with("Roll back failed", &back, format!("Going back to {back} failed: the panel could not restart ({e}). {then}"));
         }
+    }
+
+    /// Reboot to Android: only when the boot partition holds another system's image (the stock Android; read here, so
+    /// the development simulation, whose boot partition holds PanelOS, never counts) and no update is under way. The
+    /// boot command is cleared and read back, then a plain restart; nothing else is written.
+    fn to_android(&mut self) -> Result<(), String> {
+        match self.header_of(Slot::Boot) {
+            Some(h) if !h.is_panelos() => {}
+            Some(_) => return Err("this panel does not keep the stock Android: its boot partition holds PanelOS".into()),
+            None => return Err("the boot partition holds no system that starts".into()),
+        }
+        if !matches!(self.status.state, State::Idle | State::Installed | State::Failed) || self.testing.is_some() {
+            return Err(format!("an update is under way ({})", self.status.state.name()));
+        }
+        let was_open = self.sys.bcb_open();
+        self.sys
+            .set_bcb_open(false)
+            .and_then(|_| match self.sys.bcb_open()? {
+                false => Ok(()),
+                true => Err("it did not clear".into()),
+            })
+            .map_err(|e| format!("the boot command could not be cleared: {e}"))?;
+        eprintln!("nspanel-app: update: reboot to Android (Home Assistant): the boot command is clear, the stock Android starts; its start writes its own recovery partition, so PanelOS is gone after it");
+        if let Err(e) = self.sys.restart(false) {
+            // no restart: the boot command goes back as it was, so the panel stays on PanelOS
+            let stays = matches!(was_open, Ok(true)) && self.sys.set_bcb_open(true).and_then(|_| self.sys.bcb_open()).is_ok_and(|open| open);
+            return Err(format!(
+                "the panel could not restart ({e}); {}",
+                if stays { "it stays on PanelOS" } else { "the stock Android starts at its next restart" }
+            ));
+        }
+        Ok(())
     }
 
     /// The panel's card was answered.

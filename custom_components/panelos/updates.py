@@ -24,6 +24,11 @@ update that waits restarts and the latest choice on its card); the commands go o
 time), ``within`` (the seconds left of a time window) or ``at`` (a restart time picked here, seconds since the epoch).
 Home Assistant's Restart now is ``when: "now"``: at once, no card.
 
+Reboot to Android (``{"update": {"action": "android"}}``, the PanelOS page, administrators) only for a panel that keeps
+the stock Android and is not busy with an update: a copy of the panel's own settings is kept first (``panel.py``,
+given back after a new install), then the panel clears its boot command and restarts into Android. The stock firmware
+removes PanelOS from the panel when it starts.
+
 Automatic updates per panel: off (an install started here restarts after the countdown card; its "later" leaves the
 restart to Restart now here), at a time picked (downloaded by itself, then the panel asks), in a time window
 (downloaded by itself, the countdown card at a quiet moment in the window; "later" waits for the next window). Each
@@ -880,6 +885,20 @@ class Updates:
             self._pdata(panel.entry.entry_id)["rollback"] = back
             self._save()
 
+    async def async_to_android(self, panel: Panel) -> None:
+        """Reboot to Android: only a panel that keeps the stock Android, connected and not busy with an update. The
+        panel's own settings are kept here first; the stock firmware removes PanelOS when it starts."""
+        rep = panel.update
+        if rep is None or not rep.get("android_kept"):
+            raise HomeAssistantError(f"{self._name(panel)} does not keep the stock Android, so there is no Android to start.")
+        if rep["state"] not in RESTING or self.progress(panel)[0] or self.crashing(panel):
+            raise HomeAssistantError(f"{self._name(panel)} is busy with an update. Try again when it is done.")
+        if not panel.connected:
+            raise HomeAssistantError(f"The PanelOS panel '{panel.panel_id}' is not connected")
+        await panel.async_keep_settings()
+        self._send(panel, "android")
+        self._log(panel, "Reboot to Android from Home Assistant. Its settings are kept here for a new install of PanelOS.")
+
     async def async_cancel(self, panel: Panel) -> None:
         rep = panel.update
         if rep is None or rep["state"] not in CANCELLABLE:
@@ -1423,7 +1442,7 @@ _TIME = vol.All(str, vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "panelos/page/update",
-        vol.Required("action"): vol.In(("check", "install", "restart", "rollback", "cancel", "restart_at", "prereleases", "forget")),
+        vol.Required("action"): vol.In(("check", "install", "restart", "rollback", "cancel", "restart_at", "prereleases", "forget", "android")),
         vol.Optional("entry_id"): str,
         vol.Optional("version"): vol.All(str, vol.Length(max=32)),
         vol.Optional("time"): vol.Any(None, _TIME),
@@ -1434,7 +1453,7 @@ _TIME = vol.All(str, vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
 @websocket_api.async_response
 async def ws_page_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """The update commands of the PanelOS page: check now, install, restart now, roll back, cancel, the restart time,
-    pre-releases on or off, a refused package forgotten."""
+    pre-releases on or off, a refused package forgotten, reboot to Android."""
     updates = _updates(hass)
     action = msg["action"]
     try:
@@ -1458,6 +1477,8 @@ async def ws_page_update(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 await updates.async_rollback(panel)
             elif action == "cancel":
                 await updates.async_cancel(panel)
+            elif action == "android":
+                await updates.async_to_android(panel)
             else:
                 await updates.async_set_restart_at(panel, msg.get("time"))
     except HomeAssistantError as err:

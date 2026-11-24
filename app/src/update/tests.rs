@@ -1821,3 +1821,65 @@ fn a_failed_build_of_the_same_version_names_no_version_to_go_back_to() {
         assert!(reason.contains(want) && reason.contains("the build of PanelOS 0.1.1 it ran before") && !reason.contains("went back to 0.1.1"), "{reason}");
     }
 }
+
+#[test]
+fn reboot_to_android_with_the_stock_android_kept() {
+    let d = temp("to-android");
+    let v0 = version("0.1.0", b"ui");
+    let mut u = panel(&d, &v0, &android_image(), FakeHa::default());
+    u.startup();
+    assert!(u.status.android_kept);
+    assert_eq!(command_of(&json!({"update": {"action": "android"}})), Some(Command::Android));
+    let (recovery, boot) = (u.sys.recovery.clone(), u.sys.boot.clone());
+    u.command(Command::Android);
+    assert!(!u.sys.bcb, "the boot command is clear: the boot partition, the stock Android, starts");
+    assert_eq!(u.sys.restarts, vec![false], "a plain restart, not the one-shot into recovery");
+    assert!(u.sys.recovery == recovery && u.sys.boot == boot && u.sys.boot_writes == 0, "nothing written");
+    assert!(note(&u).is_none() && !u.paths.notes.join("last.json").exists(), "no note");
+    assert_eq!(u.status.state, State::Idle);
+}
+
+#[test]
+fn reboot_to_android_refused_without_the_stock_android() {
+    let d = temp("to-android-ab");
+    let (v1, v0) = (version("0.1.1", b"ui"), version("0.1.0", b"ui"));
+    // A/B: the previous version in boot; an old PanelOS copy from before 0.1.0; nothing that starts
+    for (boot, why) in [(v0.image(), "holds PanelOS"), (old_image(), "holds PanelOS"), (vec![0u8; 4096], "no system")] {
+        let mut u = panel(&d, &v1, &boot, FakeHa::default());
+        u.startup();
+        assert!(!u.status.android_kept);
+        let err = u.to_android().unwrap_err();
+        assert!(err.contains(why), "{err}");
+        u.command(Command::Android);
+        assert!(u.sys.bcb, "the boot command stays: {why}");
+        assert!(u.sys.restarts.is_empty(), "no restart: {why}");
+    }
+}
+
+#[test]
+fn reboot_to_android_refused_while_an_update_is_under_way() {
+    let d = temp("to-android-busy");
+    let (v0, v1) = (version("0.1.0", b"ui"), version("0.1.1", b"ui 2"));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.startup();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    let err = u.to_android().unwrap_err();
+    assert!(err.contains("update is under way"), "{err}");
+    assert!(u.sys.bcb && u.sys.restarts.is_empty());
+    assert_eq!(note(&u).unwrap().phase, "ready", "the update's note stays");
+}
+
+#[test]
+fn reboot_to_android_that_cannot_restart_stays_on_panelos() {
+    let d = temp("to-android-norestart");
+    let v0 = version("0.1.0", b"ui");
+    let mut u = panel(&d, &v0, &android_image(), FakeHa::default());
+    u.startup();
+    u.sys.fail_restart = true;
+    let err = u.to_android().unwrap_err();
+    assert!(err.contains("stays on PanelOS"), "{err}");
+    assert!(u.sys.bcb, "the boot command is back: PanelOS stays the default");
+}

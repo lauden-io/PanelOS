@@ -205,3 +205,16 @@ fn simulated_the_bundles_stay_off_the_data_partition() {
     assert_eq!(panel::old_bundles(true), vec![PathBuf::from("/mnt/persist/panelos-ui.squashfs"), PathBuf::from("/mnt/persist/panelos-web.squashfs")]);
     assert_eq!(panel::old_bundles(false).len(), 3);
 }
+
+#[test]
+fn reboot_to_android_never_starts_the_simulated_android() {
+    // the boot partition holds the PanelOS copy, whatever the updater reports: no clearing, no restart
+    let (_d, mut u, _, _) = simulated_panel("sim-to-android", true);
+    assert_eq!(u.status.android_kept, crate::dev::ON);
+    let boot = u.sys.boot.clone();
+    let err = u.to_android().unwrap_err();
+    assert!(err.contains("holds PanelOS"), "{err}");
+    u.command(Command::Android);
+    assert!(u.sys.bcb && u.sys.restarts.is_empty());
+    untouched(&u, &boot, "reboot to Android");
+}
