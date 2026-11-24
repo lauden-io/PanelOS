@@ -29,6 +29,7 @@
 - Without a timers page in the page list, the temporary timers page a ring opened goes after Stop also when the panel left it without a swipe, and a change of the panel's settings during the ring no longer sends the panel to the first page while the temporary page is the last one (#92).
 - An alarm with music from Music Assistant no longer stops the app when it starts or stops ringing: the app stopped and started again, and the music never played.
 - An alarm's default sound rings only while none of its music plays: music Music Assistant plays through Sendspin counts too, and music that comes late stops the default sound.
+- An alarm's music rises from quiet over 30 s also when Music Assistant plays it through Sendspin, counted from its first audio; the quiet start ends with the ring.
 
 ### Keyboard
 - Holding a letter and letting go types one character: the accented form the finger is on, or the plain letter while it is still on the key. Before, the letter and an accented form were both typed. A second finger ends the hold without typing.

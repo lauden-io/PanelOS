@@ -2101,9 +2101,10 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
     if s.looping == want {
         return;
     }
-    // the music of the alarm before ends with it
+    // the music of the alarm before ends with it, and its quiet start (later music plays at the player's own volume)
     s.music_default = false;
     if s.music_asked.take().is_some() || s.looping.as_deref().is_some_and(|k| k.contains(":ma:")) {
+        media::end_ramp();
         media::halt(media::IDLE);
         let entity = ma_player_entity(s);
         if !entity.is_empty() {

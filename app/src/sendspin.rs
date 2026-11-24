@@ -10,7 +10,8 @@
 //!   panel, never starts, clears, ends or feeds the music and never sets its clock.
 //! - Audio comes as 48 kHz 16-bit PCM chunks stamped with the server's clock; the time filter maps them to the
 //!   panel's clock and the speaker thread (`voice::player_thread`) mixes them in when they are due, under every
-//!   other sound. While the voice assistant listens or thinks, the music is silent (as on the XVF speaker).
+//!   other sound. While the voice assistant listens or thinks, the music is silent (as on the XVF speaker). An
+//!   alarm's music rises from its quiet start (`media::ramp_gain`), as on the ESPHome media player.
 //! - A stall (the music had played for 5 s, then the buffer ran dry for a second) is noted: the Wi-Fi roam check
 //!   then runs during the music (`roam`), as the stream breaks up anyway.
 //! - A new server's clock starts the time filter afresh; a session that hears nothing for 30 s (the clock exchanges
@@ -428,9 +429,9 @@ pub fn mix_music(out: &mut [i16], heard_at: i64) {
         return;
     }
     // silent while the voice assistant listens or thinks (as the XVF speaker mutes its amplifier)
-    // the volume itself is the panel's hardware volume; here only mute
+    // the volume itself is the panel's hardware volume; here only mute and an alarm's quiet start
     let target = if MUTED.load(Ordering::Relaxed) || crate::voice::busy() && !crate::voice::speaking() { 0.0 } else { 1.0 };
-    mix_into(&mut m, out, heard_at, target);
+    mix_into(&mut m, out, heard_at, target, crate::media::ramp_gain);
 }
 
 /// How many frames of music to take for `n` frames heard, the cursor `err` µs early (negative: late): beyond 200 µs
@@ -484,8 +485,9 @@ fn fit(mut samples: Vec<i16>, n: usize) -> Vec<i16> {
     samples
 }
 
-/// The mixing itself, at the gain `target` (0 silent, 1 full).
-fn mix_into(m: &mut Music, out: &mut [i16], heard_at: i64, target: f32) {
+/// The mixing itself, at the gain `target` (0 silent, 1 full) times `ramp` (an alarm's quiet start; its argument: the
+/// block carries the stream's audio).
+fn mix_into(m: &mut Music, out: &mut [i16], heard_at: i64, target: f32, ramp: fn(bool) -> f32) {
     let n = out.len();
     if n == 0 {
         return;
@@ -513,6 +515,7 @@ fn mix_into(m: &mut Music, out: &mut [i16], heard_at: i64, target: f32) {
     // the music came: a chunk reaches into this block (the chunks before it are gone)
     let audio = m.chunks.front().is_some_and(|(ts, _)| (*ts as f64) < end);
     m.heard |= audio;
+    let target = target * ramp(audio);
     // the stall watch: the buffer does not reach the end of this block
     let dry = m.chunks.back().is_none_or(|(ts, s)| (*ts as f64) + s.len() as f64 * SAMPLE_US < end);
     let now = Instant::now();
@@ -1407,20 +1410,43 @@ mod tests {
         }
     }
 
+    fn no_ramp(_: bool) -> f32 {
+        1.0
+    }
+
+    /// An alarm's quiet start: a quarter before the music's audio, half with it.
+    fn quiet_start(audio: bool) -> f32 {
+        if audio { 0.5 } else { 0.25 }
+    }
+
     #[test]
-    fn the_music_comes_with_its_first_audio() {
-        // its first chunk is due 100 ms after this block: silence, not come yet
+    fn the_music_comes_with_its_first_audio_and_rises_from_an_alarms_quiet_start() {
+        // its first chunk is due 100 ms after this block: silence, not come yet, held at the quiet start
         let mut m = music(None, vec![1000i16; 4800]);
+        m.gain = 0.25;
         let mut out = [0i16; 480];
-        mix_into(&mut m, &mut out, 900_000, 1.0);
+        mix_into(&mut m, &mut out, 900_000, 1.0, quiet_start);
         assert!(!m.heard);
+        assert_eq!(m.gain, 0.25);
         assert!(out.iter().all(|&v| v == 0));
-        // the block where it begins
+        // the block where it begins: come, at the ramp's gain
+        let mut m = music(None, vec![1000i16; 4800]);
+        m.gain = 0.5;
+        let mut out = [0i16; 480];
+        mix_into(&mut m, &mut out, 1_000_000, 1.0, quiet_start);
+        assert!(m.heard);
+        assert!(out.iter().all(|&v| v == 500), "{:?}", &out[..8]);
+        // without a ramp the music plays at the panel's volume
         let mut m = music(None, vec![1000i16; 4800]);
         let mut out = [0i16; 480];
-        mix_into(&mut m, &mut out, 1_000_000, 1.0);
-        assert!(m.heard);
-        assert!(out.iter().all(|&v| v == 1000), "{:?}", &out[..8]);
+        mix_into(&mut m, &mut out, 1_000_000, 1.0, no_ramp);
+        assert!(out.iter().all(|&v| v == 1000));
+        // muted: silent, the ramp lifts nothing
+        let mut m = music(None, vec![1000i16; 4800]);
+        m.gain = 0.0;
+        let mut out = [0i16; 480];
+        mix_into(&mut m, &mut out, 1_000_000, 0.0, quiet_start);
+        assert!(out.iter().all(|&v| v == 0));
     }
 
     #[test]
@@ -1461,9 +1487,9 @@ mod tests {
             for chunk in [vec![], vec![1000i16], vec![1000i16; 480]] {
                 let mut m = music(early, chunk);
                 let mut out = [0i16; 1];
-                mix_into(&mut m, &mut out, 1_000_000, 1.0);
+                mix_into(&mut m, &mut out, 1_000_000, 1.0, no_ramp);
                 let mut empty: [i16; 0] = [];
-                mix_into(&mut m, &mut empty, 1_000_000, 1.0);
+                mix_into(&mut m, &mut empty, 1_000_000, 1.0, no_ramp);
             }
         }
     }
@@ -1474,7 +1500,7 @@ mod tests {
         let mut heard = 1_000_000i64;
         for n in [1usize, 2, 3, 480, 1, 0, 1, 481, 2, 1] {
             let mut out = vec![0i16; n];
-            mix_into(&mut m, &mut out, heard, 1.0);
+            mix_into(&mut m, &mut out, heard, 1.0, no_ramp);
             assert_eq!(out.len(), n);
             // the cursor jumps between early and late
             heard += (n as f64 * SAMPLE_US) as i64 + if n % 2 == 0 { 400 } else { -400 };

@@ -508,8 +508,10 @@ fn music_alarm() -> crate::alarms::Alarm {
 }
 
 /// The app linked to Home Assistant (its service calls come out of the receiver), the panel's player known to Music
-/// Assistant, the music alarm on the panel's list.
-fn music_alarm_app() -> (AppWindow, std::sync::mpsc::Receiver<crate::ha::Command>) {
+/// Assistant, the music alarm on the panel's list; with the test's turn at the alarm's quiet start (one for the app).
+fn music_alarm_app() -> (AppWindow, std::sync::mpsc::Receiver<crate::ha::Command>, std::sync::MutexGuard<'static, ()>) {
+    let turn = crate::media::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::media::end_ramp();
     let ui = pager(&["home"], 0);
     let (tx, rx) = std::sync::mpsc::channel();
     crate::with_state(|s| {
@@ -521,7 +523,7 @@ fn music_alarm_app() -> (AppWindow, std::sync::mpsc::Receiver<crate::ha::Command
         }));
         s.settings.alarms = vec![music_alarm()];
     });
-    (ui, rx)
+    (ui, rx, turn)
 }
 
 /// The service calls sent since the last look: ("domain.service", entity, data).
@@ -564,14 +566,21 @@ fn default_sound_rings() -> bool {
     crate::with_state(|s| s.music_default)
 }
 
+/// The alarm's quiet start: what its music's first audio would get now (15 % before it, 1 without a quiet start).
+fn quiet_start_now() -> f32 {
+    crate::media::ramp_gain(false)
+}
+
 #[test]
 fn an_alarm_with_music_asks_music_assistant_and_stop_ends_the_music() {
-    let (ui, rx) = music_alarm_app();
+    let (ui, rx, _turn) = music_alarm_app();
     ring_music_alarm(&ui);
     assert!(ui.get_timers_ringing() && ui.get_timers_ring_alarm());
     assert_eq!(ui.get_timers_ring_label().as_str(), "Wake up");
     assert_eq!(service_calls(&rx), [play_music()]);
     assert!(crate::with_state(|s| s.looping.as_deref() == Some("ring:ma:library://playlist/198|birds") && s.music_asked.is_some()));
+    // the music will start quietly
+    assert_eq!(quiet_start_now(), 0.15);
     // the next ticks while it rings ask nothing more
     crate::update_clock(&ui);
     assert!(service_calls(&rx).is_empty());
@@ -580,19 +589,22 @@ fn an_alarm_with_music_asks_music_assistant_and_stop_ends_the_music() {
     assert_eq!(service_calls(&rx), [stop_music()]);
     assert!(!ui.get_timers_ringing());
     assert!(crate::with_state(|s| s.looping.is_none() && s.music_asked.is_none() && s.ringing.is_none() && !s.music_default));
+    // music after the ring plays at the player's own volume
+    assert_eq!(quiet_start_now(), 1.0);
 }
 
 #[test]
 fn a_snoozed_alarm_with_music_ends_the_music_and_brings_it_back_when_it_rings_again() {
-    let (ui, rx) = music_alarm_app();
+    let (ui, rx, _turn) = music_alarm_app();
     ring_music_alarm(&ui);
     assert_eq!(service_calls(&rx), [play_music()]);
     crate::ring_more(&ui);
     run(500);
     assert_eq!(service_calls(&rx), [stop_music()]);
     assert!(!ui.get_timers_ringing());
+    assert_eq!(quiet_start_now(), 1.0);
     assert_eq!(crate::with_state(|s| s.snooze.as_ref().map(|sn| sn.tone.clone())).as_deref(), Some(MUSIC_TONE));
-    // its 9 minutes are over: the clock's tick rings it again, with its music
+    // its 9 minutes are over: the clock's tick rings it again, with its music, quiet again at first
     crate::with_state(|s| {
         if let Some(sn) = s.snooze.as_mut() {
             sn.at = std::time::Instant::now();
@@ -602,14 +614,16 @@ fn a_snoozed_alarm_with_music_ends_the_music_and_brings_it_back_when_it_rings_ag
     run(100);
     assert!(ui.get_timers_ringing() && ui.get_timers_ring_alarm());
     assert_eq!(service_calls(&rx), [play_music()]);
+    assert_eq!(quiet_start_now(), 0.15);
     // a stop by voice
     crate::stop_ringing(&ui, "voice");
     assert_eq!(service_calls(&rx), [stop_music()]);
+    assert_eq!(quiet_start_now(), 1.0);
 }
 
 #[test]
 fn an_alarm_with_music_ends_the_music_when_its_minute_is_up() {
-    let (ui, rx) = music_alarm_app();
+    let (ui, rx, _turn) = music_alarm_app();
     ring_music_alarm(&ui);
     assert_eq!(service_calls(&rx), [play_music()]);
     crate::with_state(|s| s.ringing = Some(ago(61)));
@@ -618,11 +632,12 @@ fn an_alarm_with_music_ends_the_music_when_its_minute_is_up() {
     assert_eq!(service_calls(&rx), [stop_music()]);
     assert!(!ui.get_timers_ringing());
     assert!(crate::with_state(|s| s.looping.is_none()));
+    assert_eq!(quiet_start_now(), 1.0);
 }
 
 #[test]
 fn an_alarm_whose_music_does_not_come_rings_its_default_sound_after_12_s() {
-    let (ui, rx) = music_alarm_app();
+    let (ui, rx, _turn) = music_alarm_app();
     sendspin_music(false);
     ring_music_alarm(&ui);
     assert_eq!(service_calls(&rx), [play_music()]);
@@ -649,7 +664,7 @@ fn an_alarm_whose_music_does_not_come_rings_its_default_sound_after_12_s() {
 
 #[test]
 fn an_alarm_whose_music_plays_through_sendspin_rings_no_default_sound_over_it() {
-    let (ui, rx) = music_alarm_app();
+    let (ui, rx, _turn) = music_alarm_app();
     ring_music_alarm(&ui);
     assert_eq!(service_calls(&rx), [play_music()]);
     sendspin_music(true);
@@ -667,6 +682,7 @@ fn an_alarm_whose_music_plays_through_sendspin_rings_no_default_sound_over_it() 
     assert!(!default_sound_rings());
     crate::ring_more(&ui);
     assert_eq!(service_calls(&rx), [stop_music()]);
+    assert_eq!(quiet_start_now(), 1.0);
 }
 
 // ---------------------------------------------------------------- the restart card (an update waits for its restart)
