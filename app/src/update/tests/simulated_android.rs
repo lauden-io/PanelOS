@@ -93,7 +93,7 @@ fn a_simulated_android_update_that_passes_leaves_the_boot_partition_alone() {
     assert_eq!(n.status.state, State::Testing);
     assert!(n.status.android_kept && n.status.slots.is_none());
     // the system image's app without bundles: Wi-Fi, Home Assistant and the screen pass the check
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.sys.bcb && !n.status.rollback_available);
     untouched(&n, &boot, "commit");
@@ -124,7 +124,7 @@ fn a_simulated_android_update_that_fails_starts_the_boot_partition_as_it_was() {
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
     // the Wi-Fi went down during the test start: no commit; S41testboot restarts the panel after its time
-    n.health(Health { wifi: false, ha: false, frame: true, bundles: false });
+    n.health(Health { wifi: false, ha: false, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Testing);
     // the app does not give up by itself: S41testboot clears the boot command when its time is over, then restarts
     assert!(n.sys.bcb);

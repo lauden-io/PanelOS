@@ -11,11 +11,13 @@
 # A panel must not stay dark with an app that keeps stopping. Every end
 # within 30 s with an error is noted in /mnt/persist/nspanel/app-crashes (boot
 # id, uptime, which app, exit status, seconds it ran; the app reports the
-# count of an update's start to Home Assistant). Three ends of the image app
-# within 30 s in a row: /tmp/nspanel-app-crashloop, so that an update's test start
-# goes back at once (S41testboot) instead of after its 180 s; when the GPU app
-# was switched off by its own crash loop it gets another try, and from the
-# second round on the tries are 30 s apart.
+# count of an update's start to Home Assistant). Three ends of either app within
+# 30 s in a row: /tmp/nspanel-app-crashloop, so that an update's test start goes
+# back at once (S41testboot) instead of after its 180 s, and the new version
+# never makes itself the default (the image app taking over after the GPU
+# app's loop does not count as a healthy start); when the image app keeps
+# stopping and the GPU app was switched off by its own crash loop, the GPU app
+# gets another try, and from the second round on the tries are 30 s apart.
 #
 # NSPANEL_TEST_ROOT: the tests' stand-in for / (tools/test_app_supervisor.sh).
 
@@ -86,9 +88,9 @@ start)
 			if [ "$fails" -ge "$LOOP" ]; then
 				fails=0
 				if [ "$kind" = gpu ]; then
-					touch "$GPU_OFF"
+					touch "$GPU_OFF" "$CRASHLOOP"
 					gpu_loop=1
-					echo "<3>nspanel-app: the GPU app ended within $QUICK s three times, using the image app until reboot" > "$KMSG"
+					echo "<3>nspanel-app: the GPU app ended within $QUICK s three times, using the image app until reboot (an update's test start goes back now)" > "$KMSG"
 				else
 					touch "$CRASHLOOP"
 					image_loops=$((image_loops + 1))

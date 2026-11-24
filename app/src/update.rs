@@ -386,6 +386,9 @@ pub struct HealthSeen {
     pub frame: bool,
     #[serde(default)]
     pub bundles: bool,
+    /// The app kept stopping (a crash loop of either app, `S90nspanel-app`) at some point.
+    #[serde(default)]
+    pub crash_loop: bool,
     /// The checks at the latest look: the commit needs all of them at the same moment.
     #[serde(default)]
     pub now: Option<Health>,
@@ -419,13 +422,19 @@ pub struct Health {
     pub ha: bool,
     pub frame: bool,
     pub bundles: bool,
+    /// The app kept stopping in this boot (`S90nspanel-app`'s crash loop mark: the GPU app's, after which the image's
+    /// app takes over, or the image app's): the new version never becomes the default then.
+    pub crash_loop: bool,
 }
 
 impl Health {
     fn ok(&self) -> bool {
-        self.wifi && self.ha && self.frame && self.bundles
+        self.wifi && self.ha && self.frame && self.bundles && !self.crash_loop
     }
 }
+
+/// `S90nspanel-app`'s mark of an app that kept stopping in this boot (`S41testboot` goes back at once on it).
+pub const CRASH_LOOP: &str = "/tmp/nspanel-app-crashloop";
 
 /// What the slots hold.
 #[derive(Clone, Debug, Default)]
@@ -999,6 +1008,9 @@ impl<S: System, F: Fetch> Updater<S, F> {
         if let Some(e) = &h.default_failed {
             return format!("PanelOS {} passed its checks but could not make itself the default system ({e}); {back}.", note.version);
         }
+        if h.crash_loop {
+            return format!("The app of PanelOS {} kept stopping at its start; {back}.", note.version);
+        }
         let mut missing = Vec::new();
         if !h.wifi {
             missing.push("connect to the Wi-Fi");
@@ -1066,6 +1078,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             ha: self.health_seen.ha || h.ha,
             frame: self.health_seen.frame || h.frame,
             bundles: self.health_seen.bundles || h.bundles,
+            crash_loop: self.health_seen.crash_loop || h.crash_loop,
             now: Some(h),
             default_failed: self.health_seen.default_failed.clone(),
         };
@@ -2551,6 +2564,7 @@ mod panel {
             ha: HA_LOGGED_IN.load(Ordering::SeqCst),
             frame: FIRST_FRAME.load(Ordering::SeqCst),
             bundles: bundle_ok("/opt/panelos-ui", "panelos-ui.squashfs") && bundle_ok("/opt/panelos-web", "panelos-web.squashfs"),
+            crash_loop: Path::new(CRASH_LOOP).exists(),
         }
     }
 

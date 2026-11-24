@@ -344,13 +344,13 @@ fn update_test_boot_and_commit() {
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
     assert_eq!(n.status.slot, Some(Slot::Recovery));
-    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Testing);
     let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
     assert!(seen.wifi && seen.frame && !seen.ha);
-    n.health(Health { wifi: false, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: false, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Testing, "every check at the same time");
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.sys.bcb, "the new version is the default now");
     assert!(note(&n).is_none() && !n.paths.notes.join("health.json").exists());
@@ -385,7 +385,7 @@ fn a_failed_test_boot_is_reported_by_the_previous_version() {
     assert_eq!(u.sys.restarts, vec![true]);
     // the new system came up, saw Wi-Fi, never Home Assistant; S41testboot restarted it; boot = 0.1.0
     let mut n = after_restart(u, &v1, "boot-2");
-    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true, crash_loop: false });
     n.sys.bcb = false;
     let back = after_restart(n, &v0, "boot-3");
     assert_eq!(back.status.slot, Some(Slot::Boot));
@@ -437,17 +437,40 @@ fn test_start(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
 }
 
 #[test]
+fn a_crash_loop_in_the_test_start_is_a_failed_health_check() {
+    // A/B: the GPU app kept stopping, the image's app took over and passes everything else: no commit, and the
+    // previous version (after S41testboot's restart) says why
+    let (_d, mut n, v0, _v1) = test_start("crash-loop");
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: true });
+    assert_eq!(n.status.state, State::Testing);
+    assert!(!n.sys.bcb, "made itself the default");
+    assert!(read_json::<HealthSeen>(&n.paths.notes.join("health.json")).unwrap().crash_loop);
+    // the mark stays for the boot: a later look with everything up still does not commit
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: true });
+    assert!(!n.sys.bcb);
+    let back = after_restart(n, &v0, "boot-3");
+    assert_eq!(back.status.state, State::Failed);
+    let err = back.status.error.clone().unwrap();
+    assert!(err.contains("kept stopping") && err.contains("went back to 0.1.0"), "{err}");
+    // the stock Android kept: no commit either (S41testboot clears the boot command, Android comes up)
+    let (_d, mut a, _) = android_kept_started("crash-loop-android");
+    a.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: true });
+    assert_eq!(a.status.state, State::Testing);
+    assert!(note(&a).is_some(), "the note stays: the guard goes back");
+}
+
+#[test]
 fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
     let (_d, mut n, v0, _) = test_start("lost");
     // Home Assistant connects while the Wi-Fi is up; 3 s later the Wi-Fi is gone (W6)
-    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
-    n.health(Health { wifi: false, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true, crash_loop: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
+    n.health(Health { wifi: false, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Testing, "never all at once: no commit");
     assert!(!n.sys.bcb);
     let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
     assert!(seen.wifi && seen.ha && seen.frame && seen.bundles);
-    assert_eq!(seen.now, Some(Health { wifi: false, ha: true, frame: true, bundles: true }));
+    assert_eq!(seen.now, Some(Health { wifi: false, ha: true, frame: true, bundles: true, crash_loop: false }));
     // S41testboot restarts it: boot = 0.1.0
     let back = after_restart(n, &v0, "boot-3");
     assert_eq!(back.status.state, State::Failed);
@@ -455,8 +478,8 @@ fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
     assert_eq!(err, "PanelOS 0.1.1 started but lost the Wi-Fi before all its checks passed; the panel went back to 0.1.0.");
     // two lost at the latest look
     let (_d, mut n, v0, _) = test_start("lost-two");
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
-    n.health(Health { wifi: false, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
+    n.health(Health { wifi: false, ha: false, frame: true, bundles: true, crash_loop: false });
     let err = after_restart(n, &v0, "boot-3").status.error.unwrap();
     assert!(err.contains("lost the Wi-Fi and its Home Assistant connection before all its checks passed"), "{err}");
     assert!(!err.contains("default system"), "{err}");
@@ -466,7 +489,7 @@ fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
 fn a_boot_command_that_cannot_be_set_is_the_reason_given() {
     let (_d, mut n, v0, _) = test_start("bcb-fails");
     n.sys.fail_bcb_open = true;
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Testing, "not the default: no commit");
     let seen: HealthSeen = read_json(&n.paths.notes.join("health.json")).unwrap();
     assert_eq!(seen.default_failed.as_deref(), Some("nspanel-bootmode open: misc not written"));
@@ -479,9 +502,9 @@ fn a_boot_command_that_cannot_be_set_is_the_reason_given() {
     // set at the next try: committed as usual
     let (_d, mut n, _, _) = test_start("bcb-later");
     n.sys.fail_bcb_open = true;
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     n.sys.fail_bcb_open = false;
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.sys.bcb && !n.paths.notes.join("health.json").exists());
 }
@@ -776,9 +799,9 @@ fn with_the_stock_android_kept() {
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
     assert_eq!(n.status.choice, None, "the update's own restart");
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Testing, "the bundles are part of the check when they came with the update");
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.sys.bcb);
     assert!(!n.status.rollback_available, "no roll back with the stock Android kept");
@@ -933,7 +956,7 @@ fn the_cpu_clock_is_held_while_the_updater_works() {
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
     assert!(n.status.state.holds_clock());
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(!n.status.state.holds_clock());
     assert!(!State::Failed.holds_clock() && !State::Idle.holds_clock());
@@ -982,7 +1005,7 @@ fn a_roll_back_whose_restart_fails() {
     u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     let mut n = after_restart(u, &v1, "boot-2");
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.status.rollback_available);
 
@@ -1160,7 +1183,7 @@ fn with_the_stock_android_kept_the_bundles_come_after_the_health_check() {
     v1.serve(&mut ha, 1);
     let mut n = after_restart_with(u, &v1, "boot-2", ha);
     assert_eq!(n.status.state, State::Testing);
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert!(n.sys.bcb);
     assert!(!n.status.rollback_available);
@@ -1204,7 +1227,7 @@ fn with_the_stock_android_kept_the_restart_for_the_bundles_survives_an_app_resta
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut n = after_restart_with(u, &v1, "boot-2", ha);
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     n.check_set();
     assert!(n.fetch.requests.borrow().iter().any(|(f, _)| f.ends_with("panelos-web.squashfs")));
     // the app ends before the quiet moment came (the same boot, the bundles not mounted): the restart still comes
@@ -1265,7 +1288,7 @@ fn the_apps_crashes_during_an_updates_start_are_reported() {
     assert_eq!(n.status.crashes, Some(2));
     assert_eq!(n.status.to_json()["crashes"], json!(2));
     // after the health check, while its bundles are fetched: still the update's start
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     n.note_crashes();
     assert_eq!(n.status.crashes, Some(2));
@@ -1309,7 +1332,7 @@ fn android_kept_started(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version) {
 pub(crate) fn android_kept_first_start(frame: bool) -> State {
     let (_d, mut n, _) = android_kept_started("android-first-start");
     assert_eq!(n.status.state, State::Testing);
-    n.health(Health { wifi: true, ha: true, frame, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame, bundles: false, crash_loop: false });
     n.status.state
 }
 
@@ -1321,7 +1344,7 @@ fn the_image_app_says_what_it_fetches() {
     let phase = |n: &Updater<Fake, FakeHa>| n.status.screen.as_ref().map(|s| (s.phase, s.update_start, s.version.clone()));
     // the test start: the bundles come after it
     assert_eq!(phase(&n), Some((FetchPhase::Starting, true, "0.1.1".to_string())));
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     assert_eq!(phase(&n).map(|p| p.0), Some(FetchPhase::Starting));
     // fetched (reported as a repair), then the restart that puts them in use
@@ -1346,7 +1369,7 @@ fn the_image_app_says_what_it_fetches() {
     // a fetch that fails waits, and says so
     let (_d, mut w, _) = android_kept_started("fetch-screen-waits");
     w.fetch = FakeHa::default();
-    w.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    w.health(Health { wifi: true, ha: true, frame: true, bundles: false, crash_loop: false });
     w.check_set();
     assert_eq!(w.status.state, State::Repairing);
     assert_eq!(phase(&w).map(|p| p.0), Some(FetchPhase::Waiting));
@@ -1576,7 +1599,7 @@ fn a_start_the_update_did_not_ask_for_goes_straight_on() {
     assert_eq!((c.id, c.what.as_str()), (2, "unasked"));
     assert_eq!(v.status.plan, None);
     assert_eq!(v.status.to_json()["choice"]["what"], "unasked");
-    v.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    v.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(v.status.state, State::Installed);
     assert!(v.sys.bcb && note(&v).is_none());
 
@@ -1608,7 +1631,7 @@ fn with_the_stock_android_kept_a_power_cut_while_ready_starts_the_new_version() 
     let mut n = after_restart(u, &v1, "boot-2");
     assert_eq!(n.status.state, State::Testing);
     assert_eq!(n.status.choice.as_ref().map(|c| c.what.as_str()), Some("unasked"));
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     // the boot command not set after the write: a restart is the one-shot test start, as before
     let d = temp("android-cut-nobcb");
@@ -1641,7 +1664,7 @@ fn installed(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut n = after_restart_with(u, &v1, "boot-2", ha);
-    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true, crash_loop: false });
     assert_eq!(n.status.state, State::Installed);
     (d, n, v0, v1)
 }
@@ -1784,7 +1807,7 @@ fn a_failed_build_of_the_same_version_names_no_version_to_go_back_to() {
     // its test start never logged in to Home Assistant: S41testboot restarted into boot (the build that ran before)
     let mut n = after_restart(u, &v1b, "boot-3");
     assert_eq!(n.status.state, State::Testing);
-    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true, crash_loop: false });
     n.sys.bcb = false;
     let back = after_restart(n, &v1, "boot-4");
     assert_eq!(back.status.state, State::Failed);

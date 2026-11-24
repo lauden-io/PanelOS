@@ -20,8 +20,8 @@
 # - A test boot by hand ("nspanel-bootmode android", then "reboot-to
 #   recovery"): restarts when there is no network within 90 s.
 # - The app of an update's start that keeps stopping (S90nspanel-app's
-#   /tmp/nspanel-app-crashloop): the guard goes back at once instead of
-#   waiting out its 180 s.
+#   /tmp/nspanel-app-crashloop, the GPU app's crash loop or the image
+#   app's): the guard goes back at once instead of waiting out its 180 s.
 #
 # NSPANEL_TEST_ROOT: the tests' stand-in for / (tools/test_app_supervisor.sh).
 

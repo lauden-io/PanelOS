@@ -166,7 +166,7 @@ These are in the development build; they make testing and debugging possible wit
 | `/tmp/nspanel-ring-dump` | every piece of speech heard over a ring also saved as a WAV (the last 20) | private speech in RAM |
 | `/tmp/nspanel-aec-cold`, `/tmp/nspanel-aec-warm` | echo canceller modes for measurements | root only |
 | `/tmp/nspanel-gpu-off` | the image's software-rendered app instead of the GPU app (`S90nspanel-app`) | root only |
-| `/tmp/nspanel-app-crashloop` | an update's test start goes back at once (`S41testboot`); `S90nspanel-app` creates it when the image's app keeps stopping, in the release build too | root only |
+| `/tmp/nspanel-app-crashloop` | an update's test start goes back at once (`S41testboot`) and fails its health check; `S90nspanel-app` creates it when either app keeps stopping, in the release build too | root only |
 | `NSPANEL_TEST_ROOT` | `S90nspanel-app` and `S41testboot` take their files under that folder instead of `/` (`tools/test_app_supervisor.sh`); in the release build too | none beyond root: on the panel only init's environment reaches the boot scripts |
 | `/tmp/nspanel-proximity-test` | proximity test view (`docs/bringup.md`) | root only |
 | `/tmp/nspanel-touch-test` | touch test view (`docs/bringup.md`) | root only |
