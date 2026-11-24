@@ -77,6 +77,9 @@ from .const import (
     SIGNAL_PAGE,
     SIGNAL_PANEL_USER,
     SIGNAL_SHOW,
+    EVERY_CALENDAR,
+    PAGE_KINDS,
+    update_notification_id,
 )
 from .calendars import calendar_colours
 from .resources import async_resource_list
@@ -395,11 +398,13 @@ def panel_config(entry: ConfigEntry) -> dict[str, Any]:
         "skip_resources": list(getattr(getattr(entry, "runtime_data", None), "skip", [])),
         "zoom": max(50, min(150, int(options.get(CONF_ZOOM, 100)))),
         "loading_screen": bool(options.get(CONF_LOADING_SCREEN, True)),
-        "pages": _door_speakers(entry, shown_pages(options.get(CONF_PAGES, DEFAULT_PAGES))),
+        "pages": _door_speakers(entry, shown_pages(options.get(CONF_PAGES, DEFAULT_PAGES), _calendars(entry))),
         # every person in Home Assistant: a People widget without its own choice shows them all
         "person_entities": _persons(entry),
         # each calendar's colour set in Home Assistant ("#rrggbb" by entity id); the others get the panel's own
         "calendar_colours": _calendar_colours(entry),
+        # Home Assistant's notification about this panel's failed update: the panel's own message about it stands back
+        "update_notification_id": update_notification_id(entry.entry_id),
         # the weather pages' widgets may be edited on the panel too (a long press, then holding the lock)
         "home_edit": bool(options.get(CONF_HOME_EDIT, False)),
         "screensaver": screensaver_config(options.get(CONF_SCREENSAVER)),
@@ -459,6 +464,14 @@ def _persons(entry: ConfigEntry) -> list[str]:
     if panel is None:
         return []
     return sorted(panel.hass.states.async_entity_ids("person"))
+
+
+def _calendars(entry: ConfigEntry) -> list[str]:
+    """Every calendar.* entity of Home Assistant, in entity id order ([] before the panel's entry is set up)."""
+    panel = getattr(entry, "runtime_data", None)
+    if panel is None:
+        return []
+    return sorted(panel.hass.states.async_entity_ids("calendar"))
 
 
 def _calendar_colours(entry: ConfigEntry) -> dict[str, str]:
@@ -633,13 +646,22 @@ def _keep_sounds(entry: ConfigEntry) -> list[str]:
     return house.keep_sounds(entry.entry_id) if house else []
 
 
-def shown_pages(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The pages the panel swipes through: the hidden ones are left out (the first, the start page, never is)."""
+def shown_pages(pages: list[dict[str, Any]], calendars: list[str] | None = None) -> list[dict[str, Any]]:
+    """The pages the panel swipes through: the hidden ones are left out (the first, the start page, never is). A
+    calendar page that takes every calendar gets the ones of Home Assistant (`calendars`) it does not have yet after its
+    own (shown unless ticked off)."""
     return [
-        {"kind": page["kind"], "variant": int(page.get("variant", 0)), "entities": list(page.get("entities", [])), "options": dict(page.get("options", {}))}
+        {"kind": page["kind"], "variant": int(page.get("variant", 0)), "entities": _page_entities(page, calendars or []), "options": dict(page.get("options", {}))}
         for i, page in enumerate(pages)
         if i == 0 or not page.get("hidden")
     ]
+
+
+def _page_entities(page: dict[str, Any], calendars: list[str]) -> list[str]:
+    ents = list(page.get("entities", []))
+    if page.get("kind") == "calendar" and (page.get("options") or {}).get(EVERY_CALENDAR):
+        ents = (ents + [c for c in calendars if c not in ents])[: PAGE_KINDS["calendar"][2]]
+    return ents
 
 
 def _time(value: Any, default: str) -> str:

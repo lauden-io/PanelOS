@@ -31,6 +31,8 @@ pub struct Note {
     buttons: Vec<String>,
     picture: String,
     until: bool,
+    /// The panel's own (an update that failed): no Home Assistant notification behind it, gone when dismissed here
+    local: bool,
 }
 
 thread_local! {
@@ -65,6 +67,114 @@ thread_local! {
     static WIN_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The pictures of PanelOS notifications (a camera's snapshot, a picture's address), by note id.
     static PICTURES: std::cell::RefCell<HashMap<String, slint::Image>> = std::cell::RefCell::new(HashMap::new());
+    /// The id of Home Assistant's notification about this panel's failed update (the integration's
+    /// `update_notification_id`): with the panel's own message about it (`OWN_UPDATE`) it is one notification.
+    static TWIN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// Home Assistant's notification was here while the panel's own message was (it going clears the pair).
+    static PAIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The panel's own message was dismissed (its time): Home Assistant's about the same failure that comes after it is
+    /// dismissed too.
+    static OWN_DISMISSED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The id of the panel's own message about an update that failed.
+pub const OWN_UPDATE: &str = "panelos-update";
+
+fn twin() -> String {
+    TWIN.with(|t| t.borrow().clone())
+}
+
+/// Whether Home Assistant's notification about the panel's failed update is here: the panel's own message then stands
+/// back (not on the list, not in the window).
+fn twin_here(n: &HashMap<String, Note>) -> bool {
+    let t = twin();
+    !t.is_empty() && n.contains_key(&t)
+}
+
+/// Whether Home Assistant's notification `id` is the one about the update failure the panel's own message announced
+/// already (it then comes without a window or a strip of its own).
+pub fn announced_by_own(id: &str) -> bool {
+    id == twin() && NOTES.with(|n| n.borrow().contains_key(OWN_UPDATE))
+}
+
+/// A notification's text as the panel shows it: a Markdown link reads as its text ("[Open PanelOS](/panelos/p/…)" →
+/// "Open PanelOS", an image's "![text](…)" → "text", an autolink "<https://…>" → its address). A link opens nothing on
+/// the panel. Anything else stays as it is (an escaped "\[" too).
+pub fn plain_text(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\\' && i + 1 < c.len() {
+            out.push(c[i]);
+            out.push(c[i + 1]);
+            i += 2;
+            continue;
+        }
+        let open = if c[i] == '!' && c.get(i + 1) == Some(&'[') { i + 1 } else { i };
+        if c[open] == '[' {
+            if let Some((label_end, close)) = link_at(&c, open) {
+                out.push_str(&plain_text(&c[open + 1..label_end].iter().collect::<String>()));
+                i = close + 1;
+                continue;
+            }
+        }
+        if c[i] == '<' {
+            if let Some(end) = c[i + 1..].iter().position(|&x| x == '>' || x.is_whitespace() || x == '<').map(|k| i + 1 + k).filter(|&e| c[e] == '>') {
+                let inner: String = c[i + 1..end].iter().collect();
+                let lower = inner.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+                    out.push_str(inner.strip_prefix("mailto:").unwrap_or(&inner));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A Markdown link at `open` (its "["): the place of the label's "]" and of the target's ")". The label's brackets and
+/// the target's parentheses nest; the target follows the label at once and stays on one line.
+fn link_at(c: &[char], open: usize) -> Option<(usize, usize)> {
+    let mut depth = 0;
+    let mut j = open;
+    let label_end = loop {
+        match c.get(j)? {
+            '\\' => j += 1,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break j;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    };
+    if c.get(label_end + 1) != Some(&'(') {
+        return None;
+    }
+    let mut depth = 0;
+    let mut j = label_end + 1;
+    loop {
+        match c.get(j)? {
+            '\\' => j += 1,
+            '\n' => return None,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((label_end, j));
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
 }
 
 /// A notification's content key (title and text): the same notification made again keeps its first time.
@@ -111,10 +221,13 @@ fn first_seen(notes: &HashMap<String, Note>) -> HashMap<String, i64> {
 /// A change of Home Assistant's notifications.
 pub fn update(kind: &str, notes: &Value) {
     let Some(map) = notes.as_object() else { return };
+    let twin = twin();
+    let mut dismiss_twin = false;
     NOTES.with(|n| {
         let mut n = n.borrow_mut();
+        let had_twin = twin_here(&n);
         if kind == "current" {
-            n.retain(|_, v| v.own);
+            n.retain(|_, v| v.own || v.local);
         }
         for (id, v) in map {
             if kind == "removed" {
@@ -127,7 +240,7 @@ pub fn update(kind: &str, notes: &Value) {
                 id.clone(),
                 Note {
                     title: text("title"),
-                    message: text("message"),
+                    message: plain_text(&text("message")),
                     created: parse_iso(&text("created_at")).unwrap_or(now()),
                     unread,
                     ..Default::default()
@@ -136,12 +249,40 @@ pub fn update(kind: &str, notes: &Value) {
         }
         // the time each one first came (not Home Assistant's new time after its restart)
         let first = first_seen(&n);
-        for (id, note) in n.iter_mut().filter(|(_, v)| !v.own) {
+        for (id, note) in n.iter_mut().filter(|(_, v)| !v.own && !v.local) {
             if let Some(t) = first.get(id) {
                 note.created = *t;
             }
         }
+        // the panel's own message about a failed update and Home Assistant's about the same failure are one notification
+        let here = twin_here(&n);
+        if let Some(own) = n.get(OWN_UPDATE).cloned() {
+            if here && !had_twin {
+                // Home Assistant's came: it takes the place and the read state of the panel's own
+                if let Some(t) = n.get_mut(&twin) {
+                    t.unread = own.unread;
+                }
+            }
+            if here {
+                PAIRED.with(|p| p.set(true));
+            } else if PAIRED.with(|p| p.get()) {
+                // Home Assistant's went (dismissed here or elsewhere): the pair is cleared
+                n.remove(OWN_UPDATE);
+            }
+        } else if here && !had_twin {
+            // the panel's own was dismissed: Home Assistant's about the same failure goes too
+            if let Some(at) = OWN_DISMISSED.with(|d| d.get()) {
+                if n.get(&twin).is_some_and(|t| t.created + 60 >= at) {
+                    dismiss_twin = true;
+                }
+            }
+        }
     });
+    if dismiss_twin {
+        OWN_DISMISSED.with(|d| d.set(None));
+        NOTES.with(|n| n.borrow_mut().remove(&twin));
+        crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": twin }));
+    }
 }
 
 /// PanelOS's own notifications for this panel (the integration's list, newest first); returns the new ones to pop up.
@@ -163,7 +304,7 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
                 key,
                 Note {
                     title: text("title"),
-                    message: text("message"),
+                    message: plain_text(&text("message")),
                     created: item["created"].as_i64().unwrap_or_else(now),
                     unread: !item["read"].as_bool().unwrap_or(false),
                     own: true,
@@ -172,6 +313,7 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
                     buttons: item["buttons"].as_array().map(|b| b.iter().filter_map(|x| x.as_str().map(str::to_string)).take(3).collect()).unwrap_or_default(),
                     picture,
                     until: item["until_answered"].as_bool().unwrap_or(false),
+                    local: false,
                 },
             );
         }
@@ -184,6 +326,32 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
         }
     }
     v["new"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|id| format!("po:{id}"))).collect()).unwrap_or_default()
+}
+
+/// The panel's own notification (an update that failed): in the list, the window and the strip like Home Assistant's,
+/// unread until opened; a new one with the same id takes its place. Returns the notification to show: with Home
+/// Assistant's about the failed update here (`update_notification_id`), that one, unread again (one notification).
+pub fn add_local(id: &str, title: &str, message: &str) -> String {
+    OWN_DISMISSED.with(|d| d.set(None));
+    NOTES.with(|n| {
+        let mut n = n.borrow_mut();
+        n.insert(id.to_string(), Note { title: title.into(), message: message.into(), created: now(), unread: true, local: true, ..Default::default() });
+        let pair = id == OWN_UPDATE && twin_here(&n);
+        PAIRED.with(|p| p.set(pair));
+        if !pair {
+            return id.to_string();
+        }
+        let t = twin();
+        if let Some(note) = n.get_mut(&t) {
+            note.unread = true;
+        }
+        t
+    })
+}
+
+/// Whether the notification `id` is on the panel.
+pub fn has_note(id: &str) -> bool {
+    NOTES.with(|n| n.borrow().contains_key(id))
 }
 
 /// A notification's title and text (the strip of the "strip" setting shows them).
@@ -249,6 +417,25 @@ fn answer(id: &str, what: &str, button: Option<usize>) {
     });
 }
 
+/// Dismiss: PanelOS's own is answered and goes, the panel's own goes, Home Assistant's is dismissed there.
+fn dismiss(id: &str, note: &Note) {
+    if note.own {
+        answer(id, "dismiss", None);
+        NOTES.with(|m| m.borrow_mut().remove(id));
+    } else if note.local {
+        NOTES.with(|m| m.borrow_mut().remove(id));
+        if id == OWN_UPDATE {
+            OWN_DISMISSED.with(|d| d.set(Some(note.created)));
+        }
+    } else {
+        crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
+        // the panel's own message about the same failure goes with it
+        if id == twin() {
+            NOTES.with(|m| m.borrow_mut().remove(OWN_UPDATE));
+        }
+    }
+}
+
 fn ago(t: i64) -> String {
     let d = (now() - t).max(0);
     match d {
@@ -260,7 +447,11 @@ fn ago(t: i64) -> String {
 }
 
 fn ordered() -> Vec<(String, Note)> {
-    let mut list: Vec<(String, Note)> = NOTES.with(|n| n.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let mut list: Vec<(String, Note)> = NOTES.with(|n| {
+        let n = n.borrow();
+        let back = twin_here(&n);
+        n.iter().filter(|(k, _)| !(back && k.as_str() == OWN_UPDATE)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    });
     list.sort_by(|a, b| b.1.unread.cmp(&a.1.unread).then(b.1.created.cmp(&a.1.created)));
     list
 }
@@ -353,7 +544,21 @@ pub fn pop(ui: &AppWindow, id: Option<&str>) {
 fn show_window(ui: &AppWindow) {
     let ids: Vec<String> = WIN.with(|w| {
         let mut w = w.borrow_mut();
-        NOTES.with(|n| w.retain(|id| n.borrow().contains_key(id)));
+        NOTES.with(|n| {
+            let n = n.borrow();
+            // the panel's own message stands back for Home Assistant's about the same failure (in its place)
+            if twin_here(&n) {
+                let t = twin();
+                if let Some(k) = w.iter().position(|id| id == OWN_UPDATE) {
+                    if w.contains(&t) {
+                        w.remove(k);
+                    } else {
+                        w[k] = t;
+                    }
+                }
+            }
+            w.retain(|id| n.contains_key(id));
+        });
         w.clone()
     });
     if ids.is_empty() {
@@ -437,12 +642,7 @@ pub fn pop_act(ui: &AppWindow, what: &str, value: &str) {
             }
         }
         "pop.dismiss" => {
-            if note.own {
-                answer(&id, "dismiss", None);
-                NOTES.with(|m| m.borrow_mut().remove(&id));
-            } else {
-                crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-            }
+            dismiss(&id, &note);
             WIN.with(|w| w.borrow_mut().retain(|k| *k != id));
             if ids.len() <= 1 {
                 close_window(ui);
@@ -474,7 +674,9 @@ fn close_window(ui: &AppWindow) {
 
 /// The notifications page (only when the panel has one).
 pub fn refresh(ui: &AppWindow, _s: &mut crate::UiState) {
-    let unread = NOTES.with(|n| n.borrow().values().filter(|n| n.unread).count()) as i32;
+    let twin = _s.panel_config.as_ref().and_then(|c| c.get("update_notification_id")).and_then(Value::as_str).unwrap_or("").to_string();
+    TWIN.with(|t| *t.borrow_mut() = twin);
+    let unread = ordered().iter().filter(|(_, n)| n.unread).count() as i32;
     if ui.get_info_unread() != unread {
         ui.set_info_unread(unread);
     }
@@ -594,7 +796,7 @@ fn pager_row(first: usize, statuses: usize, notes: usize) -> PagerRow {
 
 /// The active status screens' rows came or went (`alerts.rs`): the pager's first row stays within its list.
 pub fn rows_changed(ui: &AppWindow, statuses: usize) {
-    let notes = NOTES.with(|n| n.borrow().len());
+    let notes = ordered().len();
     let first = FIRST.with(|f| f.get()).min(pager_rows(statuses, notes).saturating_sub(6));
     FIRST.with(|f| f.set(first));
     if ui.get_info_pager_first() != first as i32 {
@@ -645,11 +847,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
             if let Some(i) = open {
                 let (id, note) = &list[i];
                 match n {
-                    0 if note.own => {
-                        answer(id, "dismiss", None);
-                        NOTES.with(|m| m.borrow_mut().remove(id));
-                    }
-                    0 => crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id })),
+                    0 => dismiss(id, note),
                     k if !note.buttons.is_empty() => answer(id, "button", Some(k - 1)),
                     _ => answer(id, "ok", None),
                 }
@@ -687,12 +885,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
         // the shade's rows (29.5): a swipe dismisses one, a tap opens it in its window
         "info.dismiss" => {
             if let Some((id, note)) = list.get(n) {
-                if note.own {
-                    answer(id, "dismiss", None);
-                    NOTES.with(|m| m.borrow_mut().remove(id));
-                } else {
-                    crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-                }
+                dismiss(id, note);
             }
         }
         "info.show" => {
@@ -703,12 +896,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
         "info.finish" => set_finish(ui, value),
         "info.clear" => {
             for (id, note) in list {
-                if note.own {
-                    answer(&id, "dismiss", None);
-                    NOTES.with(|m| m.borrow_mut().remove(&id));
-                } else {
-                    crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-                }
+                dismiss(&id, &note);
             }
         }
         _ => eprintln!("nspanel-app: act {what} {value} (not handled)"),
@@ -738,6 +926,32 @@ mod tests {
         assert_eq!(pager_row(5, 2, 3), PagerRow::None);
         assert_eq!(pager_row(0, 0, 0), PagerRow::None);
         assert_eq!(pager_row(0, 0, 1), PagerRow::Note(0));
+    }
+
+    #[test]
+    fn markdown_links_read_as_their_text() {
+        // Home Assistant's notifications are kept with their links read as text
+        update("current", &json!({ "n1": { "title": "Update failed", "message": "It runs PanelOS 0.1.0. [Open PanelOS](/panelos/p/x/device)", "created_at": "2026-11-24T00:15:00+00:00" } }));
+        assert_eq!(note_text("n1"), ("Update failed".to_string(), "It runs PanelOS 0.1.0. Open PanelOS".to_string()));
+        update("removed", &json!({ "n1": {} }));
+        assert_eq!(
+            plain_text("PanelOS 0.1.1 did not start. [Open PanelOS](/panelos/p/0123456789abcdef/device)"),
+            "PanelOS 0.1.1 did not start. Open PanelOS"
+        );
+        assert_eq!(plain_text("[one](https://a.example) and [two](/b \"Title\")."), "one and two.");
+        // parentheses inside the target, brackets inside the label, an image, an image inside a link
+        assert_eq!(plain_text("See [the page](https://en.example/wiki/A_(b)) now"), "See the page now");
+        assert_eq!(plain_text("[a [b] c](/x)"), "a [b] c");
+        assert_eq!(plain_text("![Snapshot](/api/camera_proxy/camera.door)"), "Snapshot");
+        assert_eq!(plain_text("[![logo](/l.png) Home](/h)"), "logo Home");
+        // autolinks: their address
+        assert_eq!(plain_text("Go to <https://example.com/x?y=1>."), "Go to https://example.com/x?y=1.");
+        assert_eq!(plain_text("Write to <mailto:me@example.com>"), "Write to me@example.com");
+        // no link: as it is
+        for t in ["[not a link]", "a [b] (c)", "\\[x](y)", "[x](y", "[x](y\nz)", "2 < 3 > 1", "<b>bold</b>", "tags <br> stay", "", "plain"] {
+            assert_eq!(plain_text(t), t);
+        }
+        assert_eq!(plain_text("Café [menü](/m) — déjà vu"), "Café menü — déjà vu");
     }
 
     #[test]

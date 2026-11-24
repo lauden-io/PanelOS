@@ -445,7 +445,8 @@ fn popup(ui: &AppWindow, id: &str, title: &str, message: &str) {
         return;
     }
     ui.set_strip_title(if title.is_empty() { "Home Assistant".into() } else { title.into() });
-    ui.set_strip_sub(message.into());
+    // (a Markdown link reads as its text, as on the list)
+    ui.set_strip_sub(info::plain_text(message).into());
     ui.set_strip_icon(icons::glyph("bell-outline").map(String::from).unwrap_or_default().into());
     ui.set_strip_has_picto(false);
     ui.set_strip_critical(false);
@@ -457,6 +458,16 @@ fn popup(ui: &AppWindow, id: &str, title: &str, message: &str) {
             s.player.play(voice::Sound::Chime);
         }
     });
+}
+
+/// The panel's own message about an update that failed: a notification on the list, shown as the "New notifications"
+/// setting shows a new one (the window, the strip, or only the list). With Home Assistant's notification about the
+/// failed update on the panel, that one is shown instead (one notification).
+fn update_notice(ui: &AppWindow, title: &str, message: &str) {
+    let id = info::add_local(info::OWN_UPDATE, title, message);
+    with_state(|s| info::refresh(ui, s));
+    let (title, message) = info::note_text(&id);
+    popup(ui, &id, &title, &message);
 }
 
 /// Home Assistant's notifications changed (`current`, `added`, `removed`); a new one may pop up.
@@ -472,7 +483,11 @@ fn notes_changed(ui: &AppWindow, kind: &str, notes: &Value) {
     info::update(kind, notes);
     with_state(|s| info::refresh(ui, s));
     if let Some((id, title, message)) = fresh {
-        popup(ui, &id, &title, &message);
+        // (one notification: Home Assistant's about the failed update the panel announced itself comes without a window
+        // or strip of its own; one dismissed with the panel's own message is gone already)
+        if info::has_note(&id) && !info::announced_by_own(&id) {
+            popup(ui, &id, &title, &message);
+        }
     }
 }
 
@@ -1339,12 +1354,12 @@ fn refresh_pages(ui: &AppWindow) {
         if !same_rows(&ui.get_weather_items(), &wx) {
             ui.set_weather_items(crate::pages::new_model("weather_items", wx));
         }
-        // each custom page's next event of its calendars (its entities); the first one's also on the clock faces
+        // each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's
+        // also on the clock faces
         let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
         for n in 0..homes.len().max(1) {
-            let calendars: Vec<String> =
-                homes.get(n).map(pages::entities_of).unwrap_or_default().into_iter().filter(|e| e.starts_with("calendar.")).collect();
-            let event = cal::next_event(&s.states, s.panel_config.as_ref(), &calendars, pages::now());
+            let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
+            let event = cal::next_event(&s.states, &calendars, &tints, pages::now());
             if n == 0 && ui.get_home_event() != event {
                 ui.set_home_event(event.clone());
             }
@@ -3942,7 +3957,7 @@ fn update_web(ui: &AppWindow, s: &mut UiState) {
 fn tick(ui: &AppWindow) {
     update_quiet(ui);
     if let Some((title, message)) = update::take_notice() {
-        popup(ui, "panelos-update", &title, &message);
+        update_notice(ui, &title, &message);
     }
     // an update that waits for its restart: the panel's card, and the restart's fade to black
     restart_card::tick(ui);

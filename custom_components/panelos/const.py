@@ -72,11 +72,14 @@ PAGE_KINDS = {
     "thermostat": (4, ("climate",), 8),
     "quick": (3, TILE_DOMAINS, 8),
     "camera": (1, ("camera",), 8),
-    "calendar": (4, ("calendar",), 8),
+    "calendar": (4, ("calendar",), 64),
     "todo": (5, ("todo",), 8),
     "info": (4, (), 0),
 }
 DEFAULT_PAGES = [{"kind": kind} for kind in ("home", "weather", "music", "timers")]
+# A calendar page's option: it takes every calendar of Home Assistant (one added later is shown, one ticked off is in
+# its hidden_calendars); its entities keep the calendars' order (the panel's own colours, the wall calendar's pens).
+EVERY_CALENDAR = "all_calendars"
 # Editing the weather pages' widgets on the panel itself (a long press, then holding the lock): off by default, the
 # layout is edited here; the panel sends its changes back as the page's widget list.
 CONF_HOME_EDIT = "home_edit"
@@ -249,3 +252,9 @@ SIGNAL_PAGE = "panelos_page"
 SIGNAL_UPDATES = "panelos_updates"
 # An update command for a panel (panel id, command): sent on its subscription as {"update": {...}}.
 SIGNAL_UPDATE_COMMAND = "panelos_update_command"
+
+
+def update_notification_id(entry_id: str) -> str:
+    """The id of Home Assistant's notification about a panel's failed update. The panel gets it in its settings: its
+    own message about the same failure stands back while this one is on the panel."""
+    return f"panelos_update_{entry_id}"

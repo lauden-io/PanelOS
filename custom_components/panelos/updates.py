@@ -61,7 +61,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from . import update_package as pkg
-from .const import AUTO_UPDATE_MODES, CONF_AUTO_UPDATE, DEFAULT_AUTO_UPDATE, DOMAIN, SIGNAL_PAGE, SIGNAL_UPDATE_COMMAND, SIGNAL_UPDATES
+from .const import AUTO_UPDATE_MODES, CONF_AUTO_UPDATE, DEFAULT_AUTO_UPDATE, DOMAIN, SIGNAL_PAGE, SIGNAL_UPDATE_COMMAND, SIGNAL_UPDATES, update_notification_id
 from .panel import Panel, panel_config, panel_user, reported_user
 from .update_keys import RELEASE_KEYS
 
@@ -911,10 +911,10 @@ class Updates:
     # -- the panel's reports --------------------------------------------------------------------
 
     def _notify(self, panel: Panel, title: str, message: str) -> None:
-        persistent_notification.async_create(self.hass, message, title=title, notification_id=f"panelos_update_{panel.entry.entry_id}")
+        persistent_notification.async_create(self.hass, message, title=title, notification_id=update_notification_id(panel.entry.entry_id))
 
     def _dismiss(self, panel: Panel) -> None:
-        persistent_notification.async_dismiss(self.hass, f"panelos_update_{panel.entry.entry_id}")
+        persistent_notification.async_dismiss(self.hass, update_notification_id(panel.entry.entry_id))
 
     def _page_link(self, panel: Panel) -> str:
         return f"/panelos/p/{panel.entry.entry_id}/device"

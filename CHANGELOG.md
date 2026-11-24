@@ -18,6 +18,7 @@
 
 ### Calendar
 - The calendars have their colours from Home Assistant: the Calendar colour in a calendar's settings, or the colour its integration gave it (Google Calendar does), colours its dots, event bars and next event in every view and look, and the next event on the PanelOS page. Calendars without one keep the panel's colours; the wall calendar still writes in its pens (#103).
+- The next event (the widget, the clocks' next event line, the clock faces and the screensaver) shows the calendars shown on the first calendar page, in their colours there, unless calendars are chosen for it in the custom page's settings (now also in the next event widget's settings). Before, it showed only calendars chosen there and stayed empty without them.
 
 ### Timers
 - A timer's ring at its full time (a new timer, until its first second has passed) stays in its place: rounded to its drawing steps, its arc could end just past its start and was then drawn around a circle one ring higher, over the tabs (seen with a second synthwave timer).
@@ -41,12 +42,15 @@
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
 - A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
+- A calendar page's settings have one list of calendars: the ones ticked are the ones the page shows, and the calendar chip on the panel switches the same ones on and off. Every calendar of Home Assistant is ticked unless ticked off, the ones added later too; a calendar page from before shows what it showed (the calendars it did not have come switched off). Before, one list chose the page's calendars and another the ones shown.
 - A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. Under Device the row that says why has the same dot. The All panels cards show it too, and with several panels the panel list and the panel switcher.
 - The PanelOS page's Display section has a Boot card: the panel's boot sound on or off and, while it is on, its volume; also as the Boot sound switch and the Boot sound volume number of the panel's device.
 
 ### Panel app
 - No black screen between the start logo and the start page.
 - A notification opened on the notifications page has Dismiss in every look: in the pager look under the pager, in the TV news look with the story's buttons as in the news window.
+- The panel's own message about an update that failed is a notification like the others: with New notifications set to Window it comes in the window (before, it only woke the screen and chimed), and it is on the notifications list with every setting. With Home Assistant's notification about the same failure on the panel it is one notification: Home Assistant's stands in its place, and dismissing either clears both on the panel.
+- A Markdown link in a notification reads as its text on the panel, in the window, on the strip, on the list and in the opened notification ("Open PanelOS" instead of "[Open PanelOS](/panelos/p/…)"); a link opens nothing on the panel.
 - A boot sound with its own volume (30 % by default; the panel's other volumes do not change it). The Display page's Boot section switches it off and sets its volume; the Display page's sections have headings.
 
 ### Build

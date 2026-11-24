@@ -305,6 +305,9 @@ async def test_failure_notified(hass, hass_ws_client, tmp_path):
     notes = (await page.call(type="persistent_notification/get"))["result"]
     ours = [n for n in notes if n["notification_id"].startswith("panelos_update_")]
     assert len(ours) == 1 and "No health check within 180 s" in ours[0]["message"]
+    # the panel knows it by its id (its own message about the same failure stands back for it)
+    configs = [e["event"]["config"] for e in panel.events if "config" in e.get("event", {})]
+    assert configs and configs[-1]["update_notification_id"] == ours[0]["notification_id"]
     state = hass.states.get(entity_id(hass))
     assert "failed: No health check within 180 s" in state.attributes["release_summary"]
     # the same failure reported again (a reconnect) is not notified twice

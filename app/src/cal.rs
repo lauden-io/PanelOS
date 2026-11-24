@@ -346,13 +346,28 @@ fn local_epoch(s: &str) -> Option<i64> {
     }
 }
 
+/// The calendars of a custom page's next event (`home`: the page, None without one) with their colours: the ones
+/// chosen for it in the integration, else the ones the first calendar page shows (its choice on the panel's chip
+/// too), each in its colour there.
+pub fn event_calendars(config: Option<&Value>, home: Option<&Value>) -> (Vec<String>, Vec<Color>) {
+    let own: Vec<String> = home.map(crate::pages::entities_of).unwrap_or_default().into_iter().filter(|e| e.starts_with("calendar.")).collect();
+    if !own.is_empty() {
+        let tints = own.iter().enumerate().map(|(i, id)| colour_of(config, id, i)).collect();
+        return (own, tints);
+    }
+    let Some((_, page)) = crate::pages::kind_pages(config, "calendar").into_iter().next() else { return (Vec::new(), Vec::new()) };
+    let entities = crate::pages::entities_of(page);
+    let on = shown(page, &entities, 0);
+    entities.iter().enumerate().filter(|(i, _)| on.get(*i).copied().unwrap_or(false)).map(|(i, id)| (id.clone(), colour_of(config, id, i))).unzip()
+}
+
 /// The next (or current) event of the given calendars for the home widgets, from the calendars' own states
-/// (Home Assistant puts each calendar's next event in its attributes), coloured like on the calendar page (`config`:
-/// the panel's settings, with the calendars' colours).
+/// (Home Assistant puts each calendar's next event in its attributes), each calendar in its colour (`tints`, as
+/// `event_calendars` gives them).
 pub fn next_event(
     states: &std::collections::HashMap<String, crate::ha::EntityState>,
-    config: Option<&Value>,
     calendars: &[String],
+    tints: &[Color],
     t: i64,
 ) -> crate::HomeEvent {
     let mut best: Option<(i64, i64, bool, String, usize)> = None;
@@ -384,7 +399,7 @@ pub fn next_event(
         local_format(start, "%-d %B")
     };
     let time = if all_day { "All day".to_string() } else { format!("{} – {}", hm(start), hm(end)) };
-    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: colour_of(config, &calendars[i], i) }
+    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: tints.get(i).copied().unwrap_or_else(|| tint(i)) }
 }
 
 fn rel(start: i64, end: i64, t: i64) -> String {
@@ -1559,6 +1574,57 @@ mod tests {
         // past the cap: cut at a space, "…"
         assert_eq!(readable("one two three four", 9), "one two…");
         assert_eq!(readable("", 9), "");
+    }
+
+    fn cal_state(message: &str, start: &str, end: &str) -> crate::ha::EntityState {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("message".into(), json!(message));
+        attrs.insert("start_time".into(), json!(start));
+        attrs.insert("end_time".into(), json!(end));
+        attrs.insert("all_day".into(), json!(false));
+        crate::ha::EntityState { state: "off".into(), attrs }
+    }
+
+    #[test]
+    fn the_next_event_comes_from_the_calendar_page_unless_chosen() {
+        let t = local_epoch("2026-11-24 20:00:00").unwrap();
+        let mut states = HashMap::new();
+        states.insert("calendar.work".to_string(), cal_state("Standup", "2026-11-25 09:00:00", "2026-11-25 09:15:00"));
+        states.insert("calendar.home".to_string(), cal_state("Dinner", "2026-11-26 18:00:00", "2026-11-26 19:00:00"));
+        states.insert("calendar.club".to_string(), cal_state("Match", "2026-11-24 21:00:00", "2026-11-24 22:00:00"));
+        // a custom page without calendars of its own, a calendar page that does not show the club: the ones it shows
+        let config = json!({ "calendar_colours": { "calendar.home": "#4caf50" }, "pages": [
+            { "kind": "home", "entities": [] },
+            { "kind": "calendar", "entities": ["calendar.club", "calendar.home", "calendar.work"], "options": { "hidden_calendars": ["calendar.club"] } },
+            { "kind": "calendar", "entities": ["calendar.club"] } ] });
+        let home = &config["pages"][0];
+        let (cals, tints) = event_calendars(Some(&config), Some(home));
+        assert_eq!(cals, ["calendar.home", "calendar.work"]);
+        // each in its colour on the calendar page: Home Assistant's, else the panel's own by its place there
+        assert_eq!(tints, [rgb(0x4caf50), tint(2)]);
+        let ev = next_event(&states, &cals, &tints, t);
+        assert_eq!((ev.title.as_str(), ev.rel.as_str(), ev.time.as_str()), ("Standup", "Tomorrow", format!("{} – {}", hm(local_epoch("2026-11-25 09:00:00").unwrap()), hm(local_epoch("2026-11-25 09:15:00").unwrap())).as_str()));
+        assert_eq!(ev.tint, tint(2));
+        // without a custom page (the clock faces' next event): the same
+        assert_eq!(event_calendars(Some(&config), None).0, cals);
+        // calendars chosen for the custom page win, each in its colour by its place among them
+        let own = json!({ "kind": "home", "entities": ["weather.home", "calendar.club"] });
+        let (cals, tints) = event_calendars(Some(&config), Some(&own));
+        assert_eq!(cals, ["calendar.club"]);
+        assert_eq!(tints, [tint(0)]);
+        let ev = next_event(&states, &cals, &tints, t);
+        assert_eq!((ev.title.as_str(), ev.rel.as_str()), ("Match", "in 1 h 0 min"));
+        // a calendar switched on with the calendar page's chip counts at once (before the integration has it)
+        HIDE_PENDING.with(|p| p.borrow_mut().insert(0, Vec::new()));
+        assert_eq!(event_calendars(Some(&config), Some(home)).0, ["calendar.club", "calendar.home", "calendar.work"]);
+        HIDE_PENDING.with(|p| p.borrow_mut().clear());
+        // an event that has ended is not the next one
+        assert_eq!(next_event(&states, &["calendar.club".to_string()], &[tint(0)], local_epoch("2026-11-24 22:00:00").unwrap()).title.as_str(), "");
+        // no calendar page and none chosen: no event
+        let bare = json!({ "pages": [{ "kind": "home" }] });
+        let (cals, tints) = event_calendars(Some(&bare), Some(&bare["pages"][0]));
+        assert!(cals.is_empty() && tints.is_empty());
+        assert_eq!(next_event(&states, &cals, &tints, t).title.as_str(), "");
     }
 
     #[test]

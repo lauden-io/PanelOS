@@ -204,6 +204,10 @@ const TIMER_PALETTE = ["#ff5a36", "#FF4A1C", "#ffb21e", "#ffd319", "#2fd27a", "#
 // Calendars: the panel's own colour by the calendar's place among a page's calendars, for the ones without a colour
 // in Home Assistant (app/src/cal.rs TINTS).
 const CAL_TINTS = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
+// The next event's calendars without a choice of their own (app/src/cal.rs event_calendars).
+// The most calendars a calendar page takes (PAGE_KINDS in const.py).
+const CAL_MOST = 64;
+const EVENT_CALS_INFO = "Without a choice here, the next event comes from the calendars shown on the first calendar page.";
 
 // Status screen kinds (the panel has its own texts and pictures for each).
 const STATUS_CATS = [
@@ -2448,7 +2452,7 @@ class PanelOSPage extends HTMLElement {
   // ↑ / ↓ move, Enter picks, Esc closes, a letter jumps to the next match.
   //   single: options [[value, label, disabled?]], value, onchange(value)
   //   multi:  items [{ on, label, onclick, swatch? }] (each row toggles itself; swatch: see _mi)
-  _dd({ label = "Choose", key = null, full = false, disabled = false, multi = false }, rows, current, onpick) {
+  _dd({ label = "Choose", key = null, full = false, disabled = false, multi = false, none = null }, rows, current, onpick) {
     const id = key || `dd:${label}:${rows.length}`;
     const open = this._ui.dd === id && !disabled;
     const chosen = multi ? rows.filter((r) => r.on) : rows.filter((r) => r.value === current);
@@ -2479,7 +2483,7 @@ class PanelOSPage extends HTMLElement {
     };
     const names = chosen.map((r) => r.label);
     const field = h("button", { class: `dd${open ? " open" : ""}${full ? " full" : ""}`, type: "button", disabled, "aria-haspopup": "listbox", "aria-expanded": open ? "true" : "false", "aria-label": label, onclick: toggle, onkeydown: keys },
-      h("span", { class: `v${names.length ? "" : " none"}` }, names.length ? (multi ? names.slice(0, 2) : names).join(", ") : (multi ? "None" : "Choose")),
+      h("span", { class: `v${names.length ? "" : " none"}` }, names.length ? (multi ? names.slice(0, 2) : names).join(", ") : (multi ? none || "None" : "Choose")),
       multi && names.length > 2 ? h("span", { class: "more" }, `+${names.length - 2}`) : null,
       icon(open ? "chevron-up" : "chevron-down"));
     const menu = open ? h("div", { class: "ddm", role: "listbox", "aria-multiselectable": multi ? "true" : null, onclick: (e) => e.stopPropagation(), onkeydown: keys },
@@ -2526,9 +2530,9 @@ class PanelOSPage extends HTMLElement {
     return this._dd({ label, full, disabled, key }, list.map(([v, l, dis]) => ({ value: v, label: l, disabled: Boolean(dis) })), value, onchange);
   }
 
-  // several choices: rows of { on, label, onclick } (see _mi)
-  _multi({ label = "Choose", key = null, full = true } = {}, items) {
-    return h("div", { class: "below" }, this._dd({ label, key, full, multi: true }, items.filter(Boolean), null, null));
+  // several choices: rows of { on, label, onclick } (see _mi); none: the closed field's text while nothing is ticked
+  _multi({ label = "Choose", key = null, full = true, none = null } = {}, items) {
+    return h("div", { class: "below" }, this._dd({ label, key, full, multi: true, none }, items.filter(Boolean), null, null));
   }
 
   // swatch (optional): a colour shown beside the row's name; null keeps its place empty (the names stay in line with
@@ -3609,7 +3613,8 @@ class PanelOSPage extends HTMLElement {
       if (page.kind === "thermostat") bits.push(ents.length ? this._ename(ents[0]) + (ents.length > 1 ? ` and ${ents.length - 1} more` : "") : "No thermostat yet");
       if (page.kind === "quick") bits.push(ents.length ? this._enames(ents) : "No tiles yet");
       if (page.kind === "camera") bits.push(ents.length ? this._enames(ents) : "No camera yet");
-      if (page.kind === "calendar") bits.push(names("calendar").length ? this._enames(names("calendar")) : "No calendar yet");
+      // (the calendars it shows)
+      if (page.kind === "calendar") bits.push(this._calEnts(page).length ? this._enames(this._calShown(page).map((c) => c.id)) : "No calendar yet");
       if (page.kind === "todo") bits.push(ents.length ? ents.map((e) => this._ename(e)).join(", ") : "No list yet");
       if (page.kind === "info" && (page.variant || 0) === 2) bits.push((PAGER_FINISH.find((f) => f.id === page.options?.finish) || PAGER_FINISH[0]).name);
     }
@@ -4245,31 +4250,46 @@ class PanelOSPage extends HTMLElement {
     return this._tts[engine].list;
   }
 
+  // One list: the calendars ticked are the ones the page shows (the panel's calendar chip switches the same ones). A
+  // page that takes every calendar (`all_calendars`: every page made since, and the older ones after the integration's
+  // start) shows the calendars of Home Assistant it does not list yet too; one ticked off is in `hidden_calendars` and
+  // stays among the page's calendars (`entities`, their order gives the panel's own colours), so the chip can switch it
+  // on again. A page without it adds a calendar not among its own when ticked.
   _editCalendar(p, page, i) {
     const o = page.options || {};
-    const ents = page.entities || [];
+    const ents = this._calEnts(page);
     const all = this._ents(["calendar"], { p });
     const wall = Array.isArray(o.wall_calendars) ? o.wall_calendars : ents;
-    const hidden = Array.isArray(o.hidden_calendars) ? o.hidden_calendars.filter((x) => ents.includes(x)) : [];
-    return [this._card("Calendars", { info: "The calendars the page shows." },
+    const on = this._calShown(page).map((c) => c.id);
+    // (read at the click: All and None tick several in a row)
+    const toggle = (id) => {
+      const pg = this._pages(p)[i];
+      // (kept in their order now: a calendar Home Assistant added keeps its colour)
+      const cur = this._calEnts(pg);
+      const opts = { ...(pg.options || {}) };
+      const hid = Array.isArray(opts.hidden_calendars) ? opts.hidden_calendars.filter((x) => cur.includes(x)) : [];
+      const shown = cur.filter((x) => !hid.includes(x));
+      if (shown.includes(id)) {
+        if (shown.length <= 1) { this._toast("At least one calendar stays on the panel"); return; }
+        opts.hidden_calendars = [...hid, id];
+        this._setPage(p, i, { entities: cur, options: opts });
+      } else if (cur.includes(id)) {
+        const next = hid.filter((x) => x !== id);
+        if (next.length) opts.hidden_calendars = next;
+        else delete opts.hidden_calendars;
+        this._setPage(p, i, { entities: cur, options: opts });
+      } else {
+        if (cur.length >= CAL_MOST) { this._toast(`At most ${CAL_MOST} calendars`); return; }
+        this._setPage(p, i, { entities: [...cur, id] });
+      }
+    };
+    return [this._card("Calendars", { info: "The calendars the page shows. The calendar chip on the panel switches the same ones on and off." },
       // each calendar in the colour the panel gives it (Home Assistant's, else the panel's own by its place)
-      all.length ? this._multi({ label: "Calendars", key: `cals:${p.entry_id}:${i}` }, all.map((e) => this._mi(ents.includes(e.id), e.name, () => {
-        const next = ents.includes(e.id) ? ents.filter((x) => x !== e.id) : [...ents, e.id];
-        if (next.length > 8) { this._toast("At most 8 calendars"); return; }
-        const opts = { ...o };
-        if (Array.isArray(opts.wall_calendars)) opts.wall_calendars = opts.wall_calendars.filter((x) => next.includes(x));
-        if (Array.isArray(opts.hidden_calendars)) opts.hidden_calendars = opts.hidden_calendars.filter((x) => next.includes(x));
-        this._setPage(p, i, { entities: next, options: opts });
-      }, this._calTint(p, e.id, ents.indexOf(e.id))))) : h("div", { class: "empty" }, "No calendars in Home Assistant."),
-      // shown on the panel: also chosen with the panel's chip; at least one stays on
-      ents.length > 1 ? this._row("Shown on the panel", null, { stack: true }) : null,
-      ents.length > 1 ? this._multi({ label: "Shown on the panel", key: `shown:${p.entry_id}:${i}` }, ents.map((id, k) => this._mi(!hidden.includes(id), this._ename(id), () => {
-        const next = hidden.includes(id) ? hidden.filter((x) => x !== id) : [...hidden, id];
-        if (next.length >= ents.length) { this._toast("At least one calendar stays on the panel"); return; }
-        this._setPageOption(p, i, "hidden_calendars", next.length ? next : undefined);
-      }, this._calTint(p, id, k)))) : null,
-      (page.variant || 0) === 3 && ents.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here. The wall calendar writes in its own five pens, not in the calendars' colours: light colours would be unreadable on its paper." }) : null,
-      (page.variant || 0) === 3 && ents.length ? this._multi({ label: "Written on the wall calendar", key: `wall:${p.entry_id}:${i}` }, ents.map((id) => this._mi(wall.includes(id), this._ename(id), () => {
+      all.length ? this._multi({ label: "Calendars", key: `cals:${p.entry_id}:${i}` }, all.map((e) => this._mi(on.includes(e.id), e.name, () => toggle(e.id),
+        this._calTint(p, e.id, ents.indexOf(e.id))))) : h("div", { class: "empty" }, "No calendars in Home Assistant."),
+      // the wall calendar's choice among the calendars shown (one switched off keeps its place in it)
+      (page.variant || 0) === 3 && on.length ? this._row("Written on the wall calendar", null, { stack: true, info: "Calendars with many daily entries (routines) would fill every day; leave them off here. The wall calendar writes in its own five pens, not in the calendars' colours: light colours would be unreadable on its paper." }) : null,
+      (page.variant || 0) === 3 && on.length ? this._multi({ label: "Written on the wall calendar", key: `wall:${p.entry_id}:${i}` }, on.map((id) => this._mi(wall.includes(id), this._ename(id), () => {
         const next = wall.includes(id) ? wall.filter((x) => x !== id) : [...wall, id];
         this._setPageOption(p, i, "wall_calendars", ents.filter((x) => next.includes(x)));
       }))) : null)];
@@ -4388,8 +4408,6 @@ class PanelOSPage extends HTMLElement {
     canvas.addEventListener("pointerdown", (e) => { if (e.target === canvas || e.target.closest(".art")) { if (this._ui.sel != null) { this._ui.sel = null; this._render(); } } });
     const sw = sel != null ? items[sel] : null;
     const hasKind = (kind) => items.some((w) => w.kind === kind);
-    const ents = page.entities || [];
-    const cals = this._ents(["calendar"], { p });
     return [
       this._card("Layout", {
         info: "Drag a widget to move it and its corner to resize it; tap it for its settings. Widgets snap to the 4 × 4 grid and may lie on top of each other (the later one on top): check those on the panel. The panel shows the new layout at once.",
@@ -4412,11 +4430,8 @@ class PanelOSPage extends HTMLElement {
         : "Where the widgets of this page get their data. Without a choice here they use the panel's weather and player." },
         this._pageEntityRow(p, i, "Weather from", "weather", "The panel's weather"),
         !weather && hasKind(7) ? this._pageEntityRow(p, i, "Player", "media_player", "The panel's player") : null,
-        !weather && hasKind(3) ? this._row("Calendars for the next event", null, { stack: true }) : null,
-        !weather && hasKind(3) ? (cals.length ? this._multi({ label: "Calendars", key: `hcals:${p.entry_id}:${i}` }, cals.map((e) => this._mi(ents.includes(e.id), e.name, () => {
-          const next = ents.includes(e.id) ? ents.filter((x) => x !== e.id) : [...ents, e.id];
-          this._setPage(p, i, { entities: next.slice(0, 16) });
-        }))) : h("div", { class: "empty" }, "No calendars in Home Assistant.")) : null),
+        !weather && hasKind(3) ? this._row("Calendars for the next event", null, { stack: true, info: EVENT_CALS_INFO }) : null,
+        !weather && hasKind(3) ? this._eventCalsMulti(p, i) : null),
     ];
   }
 
@@ -5349,7 +5364,12 @@ class PanelOSPage extends HTMLElement {
     }
     if (kind === "timers") page.options = { functions: ["timer", "alarm", "stopwatch"] };
     if (kind === "camera") page.entities = pick("camera", 4);
-    if (kind === "calendar") page.entities = pick("calendar", 3);
+    // every calendar, all shown, the ones Home Assistant adds later too (one switched off in its settings or with the
+    // panel's chip stays among them)
+    if (kind === "calendar") {
+      page.entities = pick("calendar", CAL_MOST);
+      page.options = { all_calendars: true };
+    }
     if (kind === "todo") page.entities = pick("todo", 1);
     if (kind === "thermostat") page.entities = pick("climate", 1, true);
     pages.push(page);
@@ -5515,12 +5535,62 @@ class PanelOSPage extends HTMLElement {
     const ents = page.entities || [];
     const pick = (domain, fallback) => ents.find((e) => e.startsWith(`${domain}.`)) || fallback || "";
     const usable = (id) => { const s = id && this._hass?.states?.[id]; return s && !["unavailable", "unknown"].includes(s.state) ? s : null; };
+    const cals = this._eventCals(p, page);
     return {
       wx: pick("weather", st.weather_entity),
       wxState: usable(pick("weather", st.weather_entity)),
-      calendars: ents.filter((e) => e.startsWith("calendar.")),
+      calendars: cals.ids,
+      tints: cals.tints,
       player: usable(pick("media_player", st.media_player_entity)),
     };
+  }
+
+  // The calendar page a custom page's next event takes its calendars from without a choice of its own: the first one
+  // the panel shows (null without one).
+  _calendarPage(p) {
+    return this._pages(p).find((pg, k) => pg.kind === "calendar" && (k === 0 || !pg.hidden)) || null;
+  }
+
+  // A calendar page's calendars in their order (the panel's own colours): its own and, for a page that takes every
+  // calendar, the ones of Home Assistant it does not list yet, by entity id (as the integration sends them to the
+  // panel: panel.py _page_entities).
+  _calEnts(page) {
+    const own = page?.entities || [];
+    if (!page?.options?.all_calendars) return own;
+    const more = Object.keys(this._hass?.states || {}).filter((id) => id.startsWith("calendar.") && !own.includes(id)).sort();
+    return [...own, ...more].slice(0, CAL_MOST);
+  }
+
+  // The calendars a calendar page shows on the panel (all of them when every one would be off, as app/src/cal.rs
+  // shown_of), each with its place among the page's calendars (its colour there).
+  _calShown(page) {
+    const ents = this._calEnts(page);
+    const hidden = Array.isArray(page?.options?.hidden_calendars) ? page.options.hidden_calendars : [];
+    const on = ents.filter((id) => !hidden.includes(id));
+    return (on.length ? on : ents).map((id) => ({ id, place: ents.indexOf(id) }));
+  }
+
+  // A custom page's next-event calendars with their colours (app/src/cal.rs event_calendars): the ones chosen for it,
+  // else the ones the calendar page shows, each in its colour there.
+  _eventCals(p, page) {
+    const own = (page?.entities || []).filter((e) => e.startsWith("calendar."));
+    if (own.length) return { ids: own, tints: own.map((id, k) => this._calTint(p, id, k)) };
+    const shown = this._calShown(this._calendarPage(p));
+    return { ids: shown.map((c) => c.id), tints: shown.map((c) => this._calTint(p, c.id, c.place)) };
+  }
+
+  // The choice of a custom page's next-event calendars; none ticked: the calendar page's.
+  _eventCalsMulti(p, i, key = `hcals:${p.entry_id}:${i}`) {
+    const cals = this._ents(["calendar"], { p });
+    if (!cals.length) return h("div", { class: "empty" }, "No calendars in Home Assistant.");
+    const ents = this._pages(p)[i]?.entities || [];
+    return this._multi({ label: "Calendars for the next event", key, none: this._calendarPage(p) ? "The calendar page's calendars" : null },
+      cals.map((e) => this._mi(ents.includes(e.id), e.name, () => {
+        // (read at the click: All and None tick several in a row)
+        const cur = this._pages(p)[i]?.entities || [];
+        const next = cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id];
+        this._setPage(p, i, { entities: next.slice(0, 16) });
+      })));
   }
 
   // A calendar's colour on the panel (app/src/cal.rs colour_of): the one set in Home Assistant, else the panel's own by
@@ -5530,10 +5600,9 @@ class PanelOSPage extends HTMLElement {
     return set[id] || (i >= 0 ? CAL_TINTS[i % CAL_TINTS.length] : null);
   }
 
-  // The next (or current) event of the calendars, from their own states (as app/src/cal.rs next_event), in the
-  // calendar's colour set in Home Assistant, else the panel's own.
-  _nextEvent(p, calendars) {
-    const tints = calendars.map((id, i) => this._calTint(p, id, i));
+  // The next (or current) event of the calendars, from their own states (as app/src/cal.rs next_event), each calendar
+  // in its colour (`tints`, as _eventCals gives them).
+  _nextEvent(p, calendars, tints) {
     const now = Date.now();
     let best = null;
     calendars.forEach((id, i) => {
@@ -5592,7 +5661,7 @@ class PanelOSPage extends HTMLElement {
       if (!s) return null;
       body = wxIcon(s.state, 46, 30, 40, c.ink) + T(98, 66, 40, c.ink, deg(s.attributes?.temperature), { weight: 600 }) + T(100, 90, 15, c.soft, fitText(wxName(s.state), W - 112, 15));
     } else if (kind === 3) {
-      const ev = this._nextEvent(p, d.calendars);
+      const ev = this._nextEvent(p, d.calendars, d.tints);
       if (!ev) return null;
       body = card + `<rect x="22" y="26" width="4" height="58" rx="2" fill="${ev.tint}"/>`
         + T(38, 46, 14, c.soft, fitText(`${ev.rel}  ·  ${ev.time}`, W - 60, 14)) + T(38, 80, 24, c.ink, fitText(ev.title, W - 60, 24), { weight: 600 });
@@ -5791,6 +5860,10 @@ class PanelOSPage extends HTMLElement {
         ? this._multi({ label: "People", key: `people:${p.entry_id}:${sh.page}:${sh.item}` }, all.map((e) => this._mi(!own.length || own.includes(e.id), e.name, () => toggle(e.id))))
         : h("div", { class: "empty" }, "No people in Home Assistant.")));
     }
+    // the next event's calendars: the page's (every next event and clock of the page shows the same), else the calendar
+    // page's
+    if (w.kind === 3 && page?.kind === "home") body.push(h("div", { class: "sec" }, h("h3", null, "Calendars", h("span", { class: "rinfo" }, this._infoBtn("w:cals", EVENT_CALS_INFO))),
+      this._eventCalsMulti(p, sh.page, `wcals:${p.entry_id}:${sh.page}:${sh.item}`)));
     if (w.kind === 8) body.push(h("div", { class: "group" }, this._row("Sensor", this._entityButton(w.entity || "", { title: "Sensor", domains: ["sensor"], p, back: sh,
       onPick: (id) => { if (id) { set({ entity: id }); if (this._ui.sheet === sh) this._renderLayer(); } } }), { cls: "first" })));
     if (w.kind === 0) body.push(h("div", { class: "sec" }, h("h3", null, "Style"),
