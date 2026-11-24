@@ -5114,13 +5114,15 @@ class PanelOSPage extends HTMLElement {
     const file = h("input", { type: "file", hidden: true, accept: ".tar,application/x-tar",
       onchange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; this._uploadPackage(f); } });
     return this._card("Software", {
+      // (with the stock Android kept, how an update goes on this panel is the Available row's own ⓘ)
       info: rep.android_kept
-        ? "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update and checks its signature. With the stock Android kept there is room for one PanelOS only: the update replaces the running system, the panel restarts into it, and it starts the stock Android if the new version does not start properly; there is no going back to the previous version. When the new version's files do not fit beside the old ones, it shows its plain screens after the restart until it has downloaded them, then restarts once more."
+        ? "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update and checks its signature."
         : "New PanelOS versions come from the project's releases on GitHub, or from a package you built. The panel downloads the update, checks its signature and writes it beside the running system; it then restarts into it, and goes back to the previous version by itself if the new one does not start properly.",
       acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
-    u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready }) : null,
+    u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready,
+      info: rep.android_kept ? "This panel keeps the stock Android, so it has room for one PanelOS only: an update replaces the running system and the panel restarts into it. If the new version does not start properly, the panel starts the stock Android; there is no going back to the previous version. When the new version's files do not fit beside the old ones, the panel downloads them after the restart and then restarts once more." : null }) : null,
     blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
     !u.supported && !blocked ? this._row("Updates", null, { sub: "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the command-line tools first; after that it updates from here." }) : null,
     status,
