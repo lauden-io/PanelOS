@@ -192,11 +192,11 @@ On a panel without the stock Android, `tools/repartition.sh` (install guide, ste
 | 11 | STSN | 1360384 | 512 | 256 KiB | moved, with its content |
 | 12 | userdata | 1361920 | to the last usable sector | ~6.6 GiB | system … userdata (`/mnt/data`) |
 
-Gone: kernel, system, metadata, vendor, oem, frp, smatek, stback (the tool copies them to the computer first). The size of `userdata` comes from the eMMC's own size.
+Gone: kernel, system, metadata, vendor, oem, frp, smatek, stback. Before the change the tool checks that the backup of install step 6 is complete (system, vendor and oem are kept there) and copies the others to the computer. The size of `userdata` comes from the eMMC's own size.
 
 How the boot chain finds its partitions (stock idbloader and U-Boot of firmware 3.0.0, read from their code):
 
-- The idbloader reads the primary GPT and looks up `uboot` and `trust` by name. With a damaged primary GPT it rewrites it from the backup GPT in the last sector; without any readable GPT it uses fixed sectors (0x2000, 0x4000).
+- The idbloader reads the primary GPT and looks up `uboot` and `trust` by name. With a damaged primary GPT it rewrites it from the backup GPT in the last sector; without any readable GPT it uses fixed sectors: 16384 for `uboot` and 24576 for `trust`, where both tables have them.
 - The stock U-Boot reads the GPT (the primary, else the backup) and finds `misc`, `boot`, `recovery`, `resource`, `security`, `keypart` and `STSN` by name. Its lookup goes through the entries 1, 2, … and stops at the first empty one, so the entries follow each other without a gap.
 - The kernel reads the backup GPT only behind a valid primary one, unless its command line has `gpt` (from 0.1.0).
 - The backup GPT of the stock table is not valid (its header holds text where the sector numbers belong); the new table comes with a valid one.

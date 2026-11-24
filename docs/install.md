@@ -70,7 +70,7 @@ Use Ubuntu 24.04 or a similar distribution and open a terminal.
 On a Mac the build runs in a Linux virtual machine with the free UTM app. The build needs an x86-64 (Intel) Linux system:
 
 - on an **Intel Mac** UTM runs it at full speed;
-- on a **Mac with Apple silicon** (M1 and later) UTM has to emulate an Intel processor, which works but is slow: the first build can take many hours. Native support for Apple silicon is planned.
+- on a **Mac with Apple silicon** (M1 and later) UTM has to emulate an Intel processor, which works but is slow: the first build can take many hours.
 
 This route has not been tested yet; the UTM screens may look slightly different.
 
@@ -201,7 +201,7 @@ First the system image:
 cd /root/PanelOS && tools/build_image.sh
 ```
 
-When it is done, the last line is `done: /tmp/nspanel_out/recovery-dev.img`. The build also creates an SSH key in `/root/.ssh/nspanel_dev`: it is your key to log in to your panels later, so keep it.
+When it is done, the last line starts with `done: /tmp/nspanel_out/recovery-dev.img`. The build also creates an SSH key in `/root/.ssh/nspanel_dev`: it is your key to log in to your panels later, so keep it.
 
 The build takes one file from the backup of step 6: the stock device tree from the `resource` partition. The panel's bootloader needs it to show the boot logo and to load PanelOS quickly.
 
@@ -460,11 +460,11 @@ Do steps 1–2, 5–6 and 8–13 for each further panel. Steps 3, 4 and 7 are no
 
 ## Updating later
 
-From 0.1.0 on, PanelOS updates itself from Home Assistant: the panel shows up under Settings → Updates and on the PanelOS page, and an install there downloads the new version in the background, writes it next to the running one and restarts into it at a quiet moment ([home_assistant.md](home_assistant.md)). The previous version stays in the boot partition: a new version that does not start or does not reach Home Assistant within three minutes is left again by itself, and "Roll back" goes back to it later. This needs the stock Android removed (step 14). With Android kept there is room for one PanelOS only: the update replaces the running version, a new version that does not start properly ends in the stock Android (from there PanelOS goes on again with steps 8 and 9), and there is no Roll back. When the new UI and web bundles do not fit beside the old ones, the new version downloads them after the restart (its screen says so, with the progress), then restarts once more by itself.
+From 0.1.0 on, PanelOS updates itself from Home Assistant: the panel shows up under Settings → Updates and on the PanelOS page, and an install there downloads the new version in the background, writes it next to the running one and restarts into it at a quiet moment ([home_assistant.md](home_assistant.md)). The previous version stays in the boot partition: a new version that does not start or does not reach Home Assistant within three minutes is left again by itself, and "Roll back" goes back to it later. This needs the stock Android removed (step 14). With Android kept there is room for one PanelOS only: the update replaces the running version, a new version that does not start properly ends in the stock Android (from there PanelOS goes on again with steps 8 and 9), and there is no Roll back. With Android kept, when the new UI and web bundles do not fit beside the old ones, the new version downloads them after the restart (its screen says so, with the progress), then restarts once more by itself.
 
 A panel on PanelOS 0.0.9 or older cannot update itself: it gets 0.1.0 once from the computer, with the steps below (update the PanelOS integration in Home Assistant first, [home_assistant.md](home_assistant.md#upgrading-from-009)).
 
-The official releases are signed with the project's key, and the panel installs only packages signed with a key in its own system. A system you built yourself trusts the key you give the build (`PANELOS_BUILDER_KEY=/path/to/builder.pem tools/build_image.sh`, the public half of a key made with `tools/panelos_package.py keygen`); install it once with the steps below, and from then on your own packages (`PACKAGE=1 tools/build_image.sh`, signed with `tools/panelos_package.py sign`) install from Home Assistant as a package you add there.
+The official releases are signed with the project's key, and the panel installs only packages signed with a key in its own system. A system you built yourself trusts the key you give the build (`PANELOS_BUILDER_KEY=/path/to/builder.pem tools/build_image.sh`, the public half of a key made with `tools/panelos_package.py keygen`); install it once with the steps below, and from then on your own packages install from Home Assistant as a package you add there. A package holds the web and UI bundles from their last builds, so build it last: the system image, the web bundle and the UI bundle as in step 7, then the system image once more with `PACKAGE=1` and the same key (`PANELOS_BUILDER_KEY=/path/to/builder.pem PACKAGE=1 tools/build_image.sh`; the package is in `/root/nspanel/out/package`), and sign it with `tools/panelos_package.py sign`.
 
 The packages of the official releases hold release builds: no SSH server and no SSH key, and only the project's keys are trusted. Once a panel has installed one, the steps of this guide that work over SSH no longer reach it (steps 14 and 15, the update from the computer below, [restore.md](restore.md) cases A and D), and it takes no package of your own. Roll back returns to the version before while that one is in the boot partition.
 
