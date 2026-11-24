@@ -5,7 +5,8 @@
     "assist_pipeline",
     "esphome",
     "intent",
-    "network"
+    "network",
+    "persistent_notification"
   ],
   "categories": [
     "diy_makers",
