@@ -2076,7 +2076,7 @@ fn ma_player_entity(s: &UiState) -> String {
     if ma.is_empty() { media_player_entity(s) } else { ma }
 }
 
-/// Interim rule, until alarms and timers have a volume of their own: on a muted panel (volume 0) a ringing alarm or
+/// Alarms, timers and critical alerts are heard on a muted panel: on a muted panel (volume 0) a ringing alarm or
 /// timer sounds at this level (an alarm's music rises from its quiet start to it), and a sounding critical alert at
 /// least at it on any panel (at the panel's volume when that is higher). The panel's volume stays as it is (and the
 /// level the speaker mark goes back to), and the speaker returns to it when the sound ends.
@@ -2163,7 +2163,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         }
     }
     s.looping = want;
-    // a ring on a muted panel and a critical alert sound anyway (the interim rule at `MUTED_RING_VOLUME`)
+    // a ring on a muted panel and a critical alert sound anyway (at `MUTED_RING_VOLUME`)
     if speaker_volume(s) != level {
         let why = match s.looping.as_deref() {
             Some(k) if k.starts_with("crit:") => "a critical alert",

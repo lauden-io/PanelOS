@@ -57,6 +57,14 @@ The button opens steps 1–3 in your Home Assistant.
 5. From the unpacked ZIP, copy the folder `custom_components/panelos` into that `custom_components` folder. The result is `config/custom_components/panelos`, with the `__init__.py` and `manifest.json` files directly inside.
 6. Restart Home Assistant: **Settings → System**, the power icon at the top right, **Restart Home Assistant**.
 
+## Upgrading from 0.0.9
+
+From 0.1.0 on, the panel's system updates from Home Assistant ([Updates](#updates)); a panel on 0.0.9 gets 0.1.0 itself once more from the computer.
+
+1. Update the integration (Marketplace, HACS or a copy of the new `custom_components/panelos` folder) and restart Home Assistant. The settings stay, and a calendar page from before shows the calendars it showed. A panel still on 0.0.9 works with it as before; its update entity shows the version it runs but installs nothing.
+2. Build the new image and the new UI bundle, write the image to the panel, restart it and put the UI bundle on it ([install guide](install.md#updating-later), "Updating later"); the web bundle stays as it is. The image decides which signing keys the panel trusts: the project's release key and its backup key always, your own key only when you give it to the build (`PANELOS_BUILDER_KEY`), for packages you build later.
+3. From then on new versions show on the panel's update entity (**Settings → Updates**) and on the PanelOS page's **Software** card; automatic updates are off until you switch them on. Without the stock Android the version before stays in the boot partition for **Roll back**; the install guide's larger partition table (step 15) is optional and only for panels without the stock Android. With the stock Android kept an update replaces the running version, and one that does not start ends in the stock Android.
+
 ## Upgrading from 0.0.8
 
 1. Build the new UI bundle and put it on the panel (`tools/build_ui_bundle.sh`, then `tools/install_bundles.sh <panel IP> ui`; see the [install guide](install.md#updating-later), "Updating later"); the image and the web bundle stay as they are.
@@ -249,7 +257,7 @@ Lower values give a finer history and automations that react to smaller changes,
 
 ## Updates
 
-From PanelOS 0.1.0 on, a panel's system is updated from Home Assistant: the image, the UI bundle and the web bundle in one package. Each panel has an update entity (**PanelOS**), so a new version shows under **Settings → Updates** like any other, and the PanelOS page has a **Software** card under Device (a dot by Device says when something waits there, see [The PanelOS page](#the-panelos-page)). A panel with an older system shows its version and the newest one, but installs nothing from here: it gets 0.1.0 once with the command-line tools ([install.md](install.md)).
+From PanelOS 0.1.0 on, a panel's system is updated from Home Assistant: the image, the UI bundle and the web bundle in one package. Each panel has an update entity (**PanelOS**), so a new version shows under **Settings → Updates** like any other, and the PanelOS page has a **Software** card under Device (a dot by Device says when something waits there, see [The PanelOS page](#the-panelos-page)). A panel with an older system shows its version and the newest one, but installs nothing from here: it gets 0.1.0 once with the command-line tools ([Upgrading from 0.0.9](#upgrading-from-009)).
 
 **Where versions come from**
 

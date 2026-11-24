@@ -173,7 +173,7 @@ UARTs enabled in the vendor DT: `serial@ff158000`, `serial@ff170000`, `serial@ff
 
 The first 16384 sectors hold the partition table and the Rockchip idbloader.
 
-### PanelOS partition table (0.1.0, draft)
+### PanelOS partition table (0.1.0)
 
 On a panel without the stock Android, `tools/repartition.sh` (install guide, step 15) turns the stock table into this one:
 

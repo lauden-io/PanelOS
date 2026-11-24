@@ -1,7 +1,7 @@
 name: Build update package
 
 # Builds a PanelOS update package from the release image's sources: key-free (no SSH key, no development aids),
-# not signed, kept as a workflow artifact. Signing stays on the maintainer's own computer: download the artifact,
+# not signed, kept as a workflow artifact. Signing stays on my own computer: download the artifact,
 # check it, then `tools/panelos_package.py sign <package> --key release.key.pem --upload v<version>`
 # (docs/security.md, "Updates"). This workflow holds no key and publishes nothing.
 #

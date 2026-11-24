@@ -2,5 +2,5 @@ The public keys every PanelOS image trusts for updates from Home Assistant (<nam
 SubjectPublicKeyInfo): the release key and its offline backup. tools/build_image.sh copies them into the image
 (/etc/panelos/keys), together with the builder's own key when one is given (PANELOS_BUILDER_KEY).
 
-Only public keys belong here. The private keys stay with their owner, passphrase-protected
+Only public keys belong here. The private keys never come here: they stay passphrase-protected on the computer that signs
 (tools/panelos_package.py keygen; docs/security.md, "Updates").

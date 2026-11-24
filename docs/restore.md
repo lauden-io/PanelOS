@@ -25,6 +25,8 @@ Which case is yours?
 - **C.** The panel does not start at all (black screen for minutes, after unplugging and plugging in again too).
 - **D.** PanelOS runs, the stock Android was removed (install guide, step 14), and you want the stock firmware back.
 
+Cases A and D work over SSH, which only a system you built has. An official release installed from Home Assistant has no SSH: without the stock Android, **Roll back** on the PanelOS page returns to the version before, and when that one is a system you built, case D works from there; with the stock Android kept, case C brings the stock firmware back.
+
 ## A. From PanelOS back to the stock firmware
 
 ```
@@ -140,7 +142,7 @@ Without the stock Android, if the PanelOS copy on the boot partition does not st
 rkdeveloptool wl 139264 $BACKUP/boot.img
 ```
 
-**With the PanelOS partition table** (install guide, step 15; draft for 0.1.0, not tried yet): the boot partition command above does not apply. If the panel does not start after the new table was written, write the old table back instead (download mode again, parts 2–4). The files are in `$BACKUP/repartition`, and the switch step printed both commands with this panel's numbers; on an eMMC of 15269888 sectors:
+**With the PanelOS partition table** (install guide, step 15): the boot partition command above does not apply. If the panel does not start after the new table was written, write the old table back instead (download mode again, parts 2–4). The files are in `$BACKUP/repartition`, and the switch step printed both commands with this panel's numbers; on an eMMC of 15269888 sectors:
 
 ```
 rkdeveloptool wl 1 $BACKUP/repartition/rescue-lba1-33.bin
@@ -164,7 +166,7 @@ cd /root/PanelOS && tools/remove_android.sh $PANEL restore $BACKUP
 
 It asks first, checks every partition after writing it, and stops before the restart if something does not match (PanelOS keeps running then; run the command again). The stock firmware should then start like after a factory reset: its own settings and the eWeLink pairing gone, developer mode and ADB to be turned on again (install guide, step 1). This way back has not been tried on a panel yet.
 
-With the PanelOS partition table (install guide, step 15) the stock firmware needs the stock table first, and `tools/remove_android.sh restore` refuses until then. That way back is not a tool yet (draft for 0.1.0, not tried): the stock table written back in the same order as the switch, a valid backup copy first (the stock one is not valid; `tools/gpt_layout.py stock-tail` makes one from `$BACKUP/repartition/gpt-head.bin`), then sectors 2–33 and sector 1 from `gpt-head.bin`; a restart; the partitions the new table gave up written back from `$BACKUP` and `$BACKUP/repartition` (kernel, system, vendor, oem, metadata, frp, smatek, keypart, STSN, stback); then the command above.
+With the PanelOS partition table (install guide, step 15) the stock firmware needs the stock table first, and `tools/remove_android.sh restore` refuses until then. That way back is not a tool yet, and it has not been tried: the stock table written back in the same order as the switch, a valid backup copy first (the stock one is not valid; `tools/gpt_layout.py stock-tail` makes one from `$BACKUP/repartition/gpt-head.bin`), then sectors 2–33 and sector 1 from `gpt-head.bin`; a restart; the partitions the new table gave up written back from `$BACKUP` and `$BACKUP/repartition` (kernel, system, vendor, oem, metadata, frp, smatek, keypart, STSN, stback); then the command above.
 
 ## Test the restore before you need it
 

@@ -11,7 +11,7 @@
 | Keep the stock U-Boot (no mainline U-Boot for now) | Replacing it is the only step that can brick the panel, and the USB rescue mode depends on it; it keeps the install simple for everyone. With the chain loader below it shows the boot logo and takes about 2.5 s |
 | The stock U-Boot gets the stock device tree, the kernel its own (chain loader in front of the kernel) | The stock U-Boot drives its own display and storage with the boot image's device tree: with the mainline one it showed no logo and took about 45 s, vendor nodes mixed into it made it hang. The stock device tree comes from each user's own backup, it is not redistributed |
 | Kernel packed with LZ4 in the boot image, unpacked by the chain loader with caches on; the initramfs packed with xz | Every image has to fit the `boot` partition (needed for A/B: 32 MiB in the stock partition table, 64 MiB in the PanelOS table of 0.1.0); the packed kernel loads at the same boot time as the unpacked one; `tools/build_image.sh` warns when an image does not fit, and `tools/remove_android.sh` refuses to copy it |
-| The PanelOS partition table (0.1.0, draft): `boot` 64 MiB, one data partition over the old Android area | Without the stock Android its partitions lie unused, and a full PanelOS image no longer fits the 32 MiB `boot` partition, while A/B needs the same image in both slots. Both boot stages find their partitions by name in the GPT, so the table can change while U-Boot and the idbloader stay untouched (see [Partition table](#partition-table-010-draft)) |
+| The PanelOS partition table (0.1.0): `boot` 64 MiB, one data partition over the old Android area | Without the stock Android its partitions lie unused, and the 32 MiB `boot` partition leaves little room for a growing PanelOS image (about 2 MB with 0.1.0), while A/B needs the same image in both slots. Both boot stages find their partitions by name in the GPT, so the table can change while U-Boot and the idbloader stay untouched (see [Partition table](#partition-table-010)) |
 | The panel keeps trying for good when Home Assistant or the network is away | After a power cut Home Assistant or the router may take minutes or hours; the panel must come back by itself, without a restart |
 | Hold the UI back until the clock and the first Home Assistant data are in | The first screen shows the right time and current states, not 1970 and empty tiles; the boot animation shows the wait |
 | Features inspired by an open-source Flutter panel app, no code reused | Feature ideas only |
@@ -36,9 +36,9 @@ The current base is the latest stable kernel (7.3.x). There is no 7.x longterm k
 - First install over Wi-Fi ADB from the stock firmware (no opening the case), every later update over the air.
 - Later, perhaps: a settings page on the panel for updates, and updates without Home Assistant (GitHub Releases directly, or a local file).
 
-## Partition table (0.1.0, draft)
+## Partition table (0.1.0)
 
-`tools/repartition.sh`, install guide step 15; the table is in [hardware.md](hardware.md#panelos-partition-table-010-draft).
+`tools/repartition.sh`, install guide step 15; the table is in [hardware.md](hardware.md#panelos-partition-table-010).
 
 - **Found by name.** The idbloader looks up `uboot` and `trust` in the GPT, the stock U-Boot `misc`, `boot`, `recovery` and the others; there are no fixed offsets except the idbloader's fallback when no GPT can be read at all. So partitions can move as long as the names stay.
 - **`boot` grows backwards over `kernel`.** `kernel` is exactly the 32 MiB in front of `boot`, and PanelOS does not use it (U-Boot reads it only in its fallback for Rockchip-format images, which starts the stock kernel). `uboot`, `trust`, `misc`, `resource`, `recovery`, `security` and `cache` keep their sectors: the default boot (the misc command, then recovery) and `/mnt/persist` are not touched.
@@ -47,7 +47,7 @@ The current base is the latest stable kernel (7.3.x). There is no 7.x longterm k
 - **Never without a valid table.** First everything the new table needs is put in place in space the old table does not use (the boot image, `keypart`, `STSN`, the data file system with a copy of `/mnt/data`), so the new table is complete the moment it is written. Then the backup GPT, the primary entries, the primary header last, each with fsync and read back before the next. A power cut leaves the old table, or the new one in its backup copy; the idbloader rewrites a damaged primary GPT from the backup. The kernel gets `gpt` on its command line: without it a damaged primary GPT leaves it with no partitions at all, even with a valid backup.
 - **The data file system made before the switch ends in front of the old `keypart`.** Until the switch the stock U-Boot still reads the old `keypart` and `STSN`, so they are not touched. After the restart the file system grows over the rest while mounted (`resize2fs`), first by the grow step, later at boot (S10persist) when it is smaller than its partition. Until the grow step the old table and the old `/mnt/data` stay as a way back.
 - **Rejected:** `boot` moved into the old `system` area (it would leave the old `boot` and `kernel` as a 64 MiB hole); the small Android partitions left in place (they would split the free space in two); deleting a single entry (U-Boot would not find anything behind the gap).
-- **Checked offline:** the new table passes sfdisk, sgdisk, the kernel's own partition scan and a checker that follows the stock U-Boot's rules (`tools/gpt_layout.py`, `tests/`). Whether the real idbloader and U-Boot take it shows only at the first start on a panel.
+- **Checked offline:** the new table passes sfdisk, sgdisk, the kernel's own partition scan and a checker that follows the stock U-Boot's rules (`tools/gpt_layout.py`, `tests/`). Tried on one panel: the stock idbloader and U-Boot of firmware 3.0.0 took it at the first start, and PanelOS started from both partitions.
 
 ## User interface
 

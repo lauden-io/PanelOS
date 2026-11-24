@@ -1,6 +1,6 @@
 # Installing PanelOS on the Sonoff NSPanel Pro 86
 
-This guide takes you from a stock NSPanel Pro to PanelOS step by step. You do not need to know Linux.
+This guide takes you from a stock NSPanel Pro to PanelOS step by step. You do not need to know Linux. Once installed, PanelOS gets its new versions from Home Assistant ([Updating later](#updating-later)).
 
 > **Read this first.** Installing replaces the panel's software. It can go wrong, and turning on developer mode (step 1) ends official Sonoff updates for good. You need a working backup (step 6) before anything is written. You do everything at your own risk.
 
@@ -337,7 +337,7 @@ PanelOS does not need the stock Android. While Android is on the panel, it is th
 
 The other Android partitions stay as they are, unused. The way back to the stock firmware is then the backup of step 6, written over Wi-Fi while PanelOS runs ([restore.md](restore.md), case D).
 
-Before you start: the backup of step 6 is on the computer (best with its restore test), and PanelOS has run for some days without trouble.
+Before you start: the backup of step 6 is on the computer (best with its restore test), and PanelOS has run for some days without trouble. This step and step 15 work over SSH, so they need a system you built (step 7): an official release installed from Home Assistant has no SSH (see [Updating later](#updating-later)).
 
 > **Tried on one panel so far** (steps 1–4): PanelOS started from the boot partition and came on the network, and after formatting `/mnt/data` was mounted at the next start by itself. Read the risks first.
 
@@ -388,16 +388,18 @@ While the stock Android is on the panel, a PanelOS that does not start at all ne
 
 ## 15. Larger boot and data partitions (optional, PanelOS 0.1.0)
 
-> **Draft for 0.1.0, not tried on a panel yet** (tried on a copy of the stock partition layout on the computer). Read the risks first.
+> **Tried on one panel so far** (parts 1–7): the stock bootloaders took the new table at the first start, and PanelOS started from the recovery and the boot partition. Read the risks first.
 
 After step 14 the old Android partitions lie unused, and the boot partition holds only 32 MiB: a larger PanelOS image starts only from the recovery partition. This step gives the panel a new partition table, over Wi-Fi, with the panel closed:
 
 - the **boot** partition grows to 64 MiB, the size of the recovery partition, so both can hold the same image;
 - the old Android area becomes one data partition: `/mnt/data` grows from about 3.5 GiB to about 6.6 GiB.
 
-The partitions the panel starts from (uboot, trust, misc, recovery) and the settings partition (`/mnt/persist`) stay where they are. The new table is in [hardware.md](hardware.md#panelos-partition-table-010-draft).
+The partitions the panel starts from (uboot, trust, misc, recovery) and the settings partition (`/mnt/persist`) stay where they are. The new table is in [hardware.md](hardware.md#panelos-partition-table-010).
 
-Before you start: all of step 14 is done, the panel runs PanelOS 0.1.0 or later and started from the recovery partition (a normal start, not the test start of step 14), and the backup of step 6 is on the computer with `BACKUP` set (step 6). Each command checks first what it needs and stops at anything it does not expect; the ones that write ask first. To see what a step would write without writing anything, put `DRY_RUN=1` in front of it (for example `DRY_RUN=1 tools/repartition.sh $PANEL switch $BACKUP`).
+The new table is optional: the panel updates from Home Assistant with either table. Only an update whose image is larger than 32 MiB needs the larger boot partition (the panel then refuses it and says so).
+
+Before you start: all of step 14 is done, the panel runs PanelOS 0.1.0 or later that you built (step 7) and started from the recovery partition (a normal start, not the test start of step 14), and the backup of step 6 is on the computer with `BACKUP` set (step 6). Each command checks first what it needs and stops at anything it does not expect; the ones that write ask first. To see what a step would write without writing anything, put `DRY_RUN=1` in front of it (for example `DRY_RUN=1 tools/repartition.sh $PANEL switch $BACKUP`).
 
 | Risk | When | What happens | Way out |
 |---|---|---|---|
@@ -460,9 +462,13 @@ Do steps 1–2, 5–6 and 8–13 for each further panel. Steps 3, 4 and 7 are no
 
 From 0.1.0 on, PanelOS updates itself from Home Assistant: the panel shows up under Settings → Updates and on the PanelOS page, and an install there downloads the new version in the background, writes it next to the running one and restarts into it at a quiet moment ([home_assistant.md](home_assistant.md)). The previous version stays in the boot partition: a new version that does not start or does not reach Home Assistant within three minutes is left again by itself, and "Roll back" goes back to it later. This needs the stock Android removed (step 14). With Android kept there is room for one PanelOS only: the update replaces the running version, a new version that does not start properly ends in the stock Android (from there PanelOS goes on again with steps 8 and 9), and there is no Roll back. When the new UI and web bundles do not fit beside the old ones, the new version downloads them after the restart (its screen says so, with the progress), then restarts once more by itself.
 
+A panel on PanelOS 0.0.9 or older cannot update itself: it gets 0.1.0 once from the computer, with the steps below (update the PanelOS integration in Home Assistant first, [home_assistant.md](home_assistant.md#upgrading-from-009)).
+
 The official releases are signed with the project's key, and the panel installs only packages signed with a key in its own system. A system you built yourself trusts the key you give the build (`PANELOS_BUILDER_KEY=/path/to/builder.pem tools/build_image.sh`, the public half of a key made with `tools/panelos_package.py keygen`); install it once with the steps below, and from then on your own packages (`PACKAGE=1 tools/build_image.sh`, signed with `tools/panelos_package.py sign`) install from Home Assistant as a package you add there.
 
-Without Home Assistant, or for a system with another key, an update is built and written from the computer, the same way as the install.
+The packages of the official releases hold release builds: no SSH server and no SSH key, and only the project's keys are trusted. Once a panel has installed one, the steps of this guide that work over SSH no longer reach it (steps 14 and 15, the update from the computer below, [restore.md](restore.md) cases A and D), and it takes no package of your own. Roll back returns to the version before while that one is in the boot partition.
+
+From the computer (0.1.0 for a panel on 0.0.9 or older, a panel without Home Assistant, or a system with another key), an update is built and written the same way as the install.
 
 1. In the Ubuntu window, become root (`sudo -i`) and build the new version once. One build serves all your panels:
 

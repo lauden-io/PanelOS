@@ -11,7 +11,7 @@ Version **0.1.0** (what is new: [CHANGELOG.md](CHANGELOG.md)). Licence: AGPL-3.0
 
 | Device | SoC | State |
 |---|---|---|
-| Sonoff NSPanel Pro (86 model) | Rockchip PX30 | working: native interface, voice satellite, Music Assistant player, dashboard mode, Home Assistant integration and page, boot logo and animation |
+| Sonoff NSPanel Pro (86 model) | Rockchip PX30 | working: native interface, voice satellite, Music Assistant player, dashboard mode, Home Assistant integration and page, signed updates from Home Assistant, boot logo, animation and sound |
 
 ## The interface
 
@@ -47,6 +47,7 @@ PanelOS draws its own interface on the panel's GPU: no browser, no web page, eve
 - **Dashboard mode** (secondary): a Home Assistant dashboard in a web view, custom cards included; within the limits of the panel's hardware, so a light, simple dashboard made for it works best ([docs/home_assistant.md](docs/home_assistant.md#dashboard-mode)).
 - **First-start setup on the panel**: Home Assistant found on the network (mDNS) or its address (IP address or host name) typed on the keyboard; pairing with a QR code.
 - **Home Assistant device and page**: the PanelOS integration (`custom_components/panelos`) adds the panel as a device with its display, settings and sensors, and a PanelOS page in the sidebar where every panel's pages, looks, alerts, status screens, display and voice are set beside a live picture of its screen; it also shows views or messages on it; the voice satellite is an ESPHome device (announced over mDNS like any ESPHome device), connected via the panel.
+- **Updates from Home Assistant** (from 0.1.0): a new version shows under Settings → Updates like any other and installs in the background, signed and checked; the panel is out only for the restart. Without the stock Android the version before stays as the fallback: a new version that does not come up properly is left again by itself, and Roll back returns to the one before ([docs/home_assistant.md](docs/home_assistant.md#updates)).
 - **Fast boot**: from power on to your first page much faster than the stock firmware (about 53 s); the UI comes with the right time and current Home Assistant data. After a power cut it waits for Home Assistant and the network as long as it takes and comes back by itself.
 
 Details: [docs/app.md](docs/app.md).
@@ -55,9 +56,7 @@ Details: [docs/app.md](docs/app.md).
 
 - More devices: other NSPanel models (NSPanel Pro 120, NSPanel Pro Gen2), the Shelly Wall Display (MediaTek MT6580; mainline Linux support still to be checked) and Wall Display XL (Rockchip RK3566), and the ESP32-based NSPanel as a separate, smaller target (its screen is driven by its own controller over a serial link).
 - A 3D-printable adapter plate for mounting the US NSPanel on a European 60 mm wall box (screw spacing 83.5 mm vs 60 mm).
-- Ready-made images and bundles on GitHub Releases, so a user does not have to build. A release image must not carry a personal SSH key: the user's own key is added at install.
 - Native builds on Macs with Apple silicon and other arm64 computers: Buildroot's Bootlin toolchain only runs on x86-64 hosts, so an arm64 host needs Buildroot's own toolchain (built from source). Until then the build runs in an emulated x86-64 virtual machine (see [docs/install.md](docs/install.md#mac)).
-- Signed over-the-air updates from Home Assistant's Settings → Updates, written in the background into the second system slot (A/B: the recovery partition and, once the stock Android is removed, the boot partition). The panel stays usable while it updates and is out only for the restart; a failed update restarts into the previous version by itself and says so. With the stock Android kept there is room for one PanelOS only: an update replaces it, and a failed one ends in Android.
 - A wiki once more devices are supported.
 
 ## Why (NSPanel Pro)
@@ -71,7 +70,7 @@ Details: [docs/app.md](docs/app.md).
 
 Step-by-step guide, no Linux knowledge needed: **[docs/install.md](docs/install.md)**.
 
-In short: turn on developer mode and ADB in the eWeLink app, back up the panel, build the image (it takes the stock bootloader's device tree from the backup) and the two bundles (the interface and the dashboard browser) on a Linux or WSL computer, write PanelOS to its recovery partition over Wi-Fi ADB, make it the default boot, put the bundles on it over SSH, type the address of Home Assistant on the panel's setup screen (or pick it when found), and log in with the QR code on the screen.
+In short: turn on developer mode and ADB in the eWeLink app, back up the panel, build the image (it takes the stock bootloader's device tree from the backup) and the two bundles (the interface and the dashboard browser) on a Linux or WSL computer, write PanelOS to its recovery partition over Wi-Fi ADB, make it the default boot, put the bundles on it over SSH, type the address of Home Assistant on the panel's setup screen (or pick it when found), and log in with the QR code on the screen. New versions then come from Home Assistant.
 
 ### The Home Assistant integration
 
@@ -103,13 +102,14 @@ paste `https://github.com/lauden-io/PanelOS`, download **PanelOS**, then restart
 - `app/` the panel app (Rust + Slint), see [docs/app.md](docs/app.md)
 - `custom_components/panelos/` Home Assistant integration (the panel's device, its PanelOS page, shared alerts and status screens, screen actions), installable with the Home Assistant Marketplace or HACS, see [docs/home_assistant.md](docs/home_assistant.md)
 - `docs/` installation ([docs/install.md](docs/install.md)), hardware notes ([docs/hardware.md](docs/hardware.md)), backup and restore ([docs/restore.md](docs/restore.md)), bring-up notes ([docs/bringup.md](docs/bringup.md)), security and development aids ([docs/security.md](docs/security.md)), design decisions and plans ([docs/decisions.md](docs/decisions.md)), feature list ([docs/features.md](docs/features.md))
-- `kernel/` board device tree (`dts/`), mainline kernel patches (`patches/`), config fragment (`configs/`)
+- `kernel/` board device tree (`dts/`), mainline kernel patches (`patches/`), config fragments (`configs/`: the panel's, and the release build's)
 - `buildroot/` Buildroot external tree (`BR2_EXTERNAL`): the root filesystem and web bundle defconfigs, init scripts, boot splash, the web view (`package/panelos-web`, WPE WebKit patches), small tools
 - `assets/` the boot logo and the sources of the boot pictures
 - `branding/` the PanelOS logo, brand kit and guidelines
-- `tests/` integration tests (`python3 -m unittest discover -s tests`)
+- `tests/` tests of the integration's and the tools' Python code (`python3 -m unittest discover -s tests`); `tests_ha/` tests of the integration inside Home Assistant (pytest-homeassistant-custom-component)
 - `testinit/` minimal PID 1 used for the first bring-up test boots
-- `tools/` build scripts (image, UI bundle, web bundle, app), putting the bundles on a panel, backup and restore, flashing over ADB or SSH, removing the stock Android, chain loader (`tools/chainload/`), resource image pack/unpack, DTB dump, pstore log, boot splash renderer (`tools/splash/`), the night stars' splitter for the photo backgrounds (`tools/split_night_stars.py`), wake word benchmark
+- `tools/` build scripts (image, UI bundle, web bundle, app, update package), signing update packages (`tools/panelos_package.py`) and the public signing keys (`tools/keys/`), putting the bundles on a panel, backup and restore, flashing over ADB or SSH, removing the stock Android, the PanelOS partition table (`tools/repartition.sh`), chain loader (`tools/chainload/`), resource image pack/unpack, DTB dump, pstore log, boot splash renderer (`tools/splash/`), the night stars' splitter for the photo backgrounds (`tools/split_night_stars.py`), wake word benchmark
+- `.github/workflows/` the integration's checks (HACS, hassfest), the integration's zip for each release and the build of a release's update package
 - `backup/` local firmware backups, git-ignored, **never published**
 
 ## How it is made
