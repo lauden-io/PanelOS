@@ -746,7 +746,10 @@ button { cursor: pointer; }
 .state.on b { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
 /* the same dot in Signal: a panel needs attention (_attention: by Device, by the panel in the lists, on the switcher) */
 .state.wait b { background: var(--signal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
-.state.wait.in { margin-left: 8px; vertical-align: middle; }
+/* beside a text: the dot's middle on the middle of the text's capitals (its bottom is its baseline), as the Online dot
+   beside its text; where the cap unit is unknown, the middle of the lower case */
+.state.wait.in { margin-left: 8px; vertical-align: middle; vertical-align: calc(0.5cap - 4px); }
+.joined { white-space: nowrap; }
 .links button .state.wait { margin-left: auto; }
 .bnav button { position: relative; }
 .bnav button .state.wait { position: absolute; top: 7px; left: calc(50% + 13px); }
@@ -986,7 +989,9 @@ input[type=range]:disabled { opacity: .4; cursor: default; }
 .pcard { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 14px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--shadow); min-width: 0; cursor: pointer; text-align: left; }
 .pcard:hover { border-color: var(--signal-line); }
 .pcard .stage { height: 190px; display: grid; place-items: center; background: var(--raised); border-radius: 12px; }
-.pcard .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pcard .name { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+/* as high as the name's first line (17 px at line height 1.45): Online sits on that line, also beside a long name */
+.pcard .name > .state { min-height: calc(17px * 1.45); }
 .pcard .name b { font-size: 17px; font-family: "PanelOS Heading", sans-serif; font-weight: 500; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pcard .meta { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .pcard.add { border-style: dashed; box-shadow: none; display: grid; place-items: center; min-height: 300px; color: var(--muted); background: none; }
@@ -5078,7 +5083,13 @@ class PanelOSPage extends HTMLElement {
 
   // The same dot on the row that says why (its text is the reason, so the dot itself is not read out)
   _whyDot() {
-    return h("span", { class: "state wait in", "aria-hidden": "true" }, h("b"));
+    return this._joined(h("span", { class: "state wait in", "aria-hidden": "true" }, h("b")));
+  }
+
+  // A dot beside a text, kept on the line of the text's last word: a word joiner before it, both in a span that does
+  // not wrap (a word joiner alone before the dot does not keep it there in Chrome)
+  _joined(dot) {
+    return h("span", { class: "joined" }, "\u2060", dot);
   }
 
   // The panel's entry not loaded: on the Overview and on Device (the dot by Device stands for it too)
@@ -5086,12 +5097,13 @@ class PanelOSPage extends HTMLElement {
     return p.loaded ? null : this._card(null, {}, this._row("This panel's entry is not loaded", null, { sub: "Check it in Settings → Devices & services.", lead: h("span", { class: "lead" }, icon("alert-outline")), cls: "first", keep: true, dot: true }));
   }
 
-  // The dot that says so (inline: beside a name in running text)
+  // The dot that says so (inline: beside a name in running text, on the line of its last word)
   _attnDot(p, { inline = false } = {}) {
     const why = this._attention(p);
     if (!why.length) return null;
     const text = `${why.join(". ")}.`;
-    return h("span", { class: `state wait${inline ? " in" : ""}`, role: "img", "aria-label": text, title: text }, h("b"));
+    const dot = h("span", { class: `state wait${inline ? " in" : ""}`, role: "img", "aria-label": text, title: text }, h("b"));
+    return inline ? this._joined(dot) : dot;
   }
 
   _updateCard(p) {
