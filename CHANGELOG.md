@@ -32,6 +32,7 @@
 - An alarm's music rises from quiet over 30 s also when Music Assistant plays it through Sendspin, counted from its first audio; the quiet start ends with the ring.
 - While an alarm rings, its music is heard even when the panel's player is muted in Music Assistant or Home Assistant; the mute holds again when the ring ends.
 - On a muted panel (volume 0) a ringing alarm or timer still sounds, at 70 % for now, an alarm's music rising from quiet to that; the panel is muted again when the ring ends.
+- A sounding critical alert is at least at 70 %, also on a muted panel (louder when the panel's volume is higher); the panel's volume comes back when the alert clears or is held silent.
 
 ### Keyboard
 - Holding a letter and letting go types one character: the accented form the finger is on, or the plain letter while it is still on the key. Before, the letter and an accented form were both typed. A second finger ends the hold without typing.

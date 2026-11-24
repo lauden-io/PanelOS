@@ -351,7 +351,6 @@ fn test_state() -> crate::UiState {
         music_asked: None,
         music_default: false,
         music_seen: None,
-        ring_sounding: false,
         mic_muted: Default::default(),
         wake_words: Default::default(),
         player: std::sync::Arc::new(crate::voice::Player::new()),
@@ -731,6 +730,48 @@ fn a_ring_on_a_muted_panel_sounds_at_70_percent_and_the_panel_is_muted_again_aft
     assert_eq!(level(), (40, 40, 35));
     crate::stop_ringing(&ui, "tap");
     assert_eq!(level(), (40, 40, 35));
+}
+
+#[test]
+fn a_critical_alert_sounds_at_least_at_70_percent_and_the_speaker_returns_after_it() {
+    let (ui, _rx, _turn) = music_alarm_app();
+    let level = || crate::with_state(|s| (crate::speaker_volume(s), s.settings.volume, s.vol_before_mute));
+    let alert = |id: &str| crate::alerts::show(&ui, &serde_json::json!({ "type": "critical", "id": id, "title": "Water leak" }));
+    crate::with_state(|s| {
+        s.settings.volume = 0;
+        s.vol_before_mute = 35;
+    });
+    // a muted panel: 70 % while it sounds, muted again when it is held silent
+    alert("leak");
+    crate::update_clock(&ui);
+    assert!(crate::with_state(|s| s.looping.as_deref().is_some_and(|k| k.starts_with("crit:"))));
+    assert_eq!(level(), (70, 0, 35));
+    crate::alerts::act(&ui, "info.crit-silence");
+    crate::update_clock(&ui);
+    assert_eq!(level(), (0, 0, 35));
+    // and when it clears
+    alert("smoke");
+    crate::update_clock(&ui);
+    assert_eq!(level(), (70, 0, 35));
+    crate::alerts::show(&ui, &serde_json::json!({ "type": "critical_clear", "id": "smoke" }));
+    crate::update_clock(&ui);
+    assert_eq!(level(), (0, 0, 35));
+    // a panel below 70 %: 70 % while it sounds, its own level after it
+    crate::with_state(|s| s.settings.volume = 30);
+    alert("gas");
+    crate::update_clock(&ui);
+    assert_eq!(level(), (70, 30, 35));
+    crate::alerts::show(&ui, &serde_json::json!({ "type": "critical_clear", "id": "gas" }));
+    crate::update_clock(&ui);
+    assert_eq!(level(), (30, 30, 35));
+    // a louder panel keeps its own level
+    crate::with_state(|s| s.settings.volume = 85);
+    alert("fire");
+    crate::update_clock(&ui);
+    assert_eq!(level(), (85, 85, 35));
+    crate::alerts::show(&ui, &serde_json::json!({ "type": "critical_clear", "id": "fire" }));
+    crate::update_clock(&ui);
+    assert_eq!(level(), (85, 85, 35));
 }
 
 // ---------------------------------------------------------------- the restart card (an update waits for its restart)

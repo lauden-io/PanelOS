@@ -308,8 +308,6 @@ pub struct UiState {
     island_urgent: Vec<String>,
     /// The volume before the panel was muted (the speaker mark's tap goes back to it; 0 = unknown).
     vol_before_mute: u8,
-    /// A ringing alarm's or timer's sound plays (on a muted panel the speaker is at `MUTED_RING_VOLUME` meanwhile).
-    ring_sounding: bool,
     /// Development: weather values forced from the dev input.
     dev_wx: Option<Value>,
 }
@@ -2079,16 +2077,22 @@ fn ma_player_entity(s: &UiState) -> String {
 }
 
 /// Interim rule, until alarms and timers have a volume of their own: on a muted panel (volume 0) a ringing alarm or
-/// timer sounds at this level (an alarm's music rises from its quiet start to it); the panel's volume stays 0 (and
-/// the level the speaker mark goes back to as it was), and the speaker is muted again when the ring ends.
+/// timer sounds at this level (an alarm's music rises from its quiet start to it), and a sounding critical alert at
+/// least at it on any panel (at the panel's volume when that is higher). The panel's volume stays as it is (and the
+/// level the speaker mark goes back to), and the speaker returns to it when the sound ends.
 const MUTED_RING_VOLUME: u8 = 70;
 
-/// The speaker's level: the panel's volume, or `MUTED_RING_VOLUME` while a ring sounds on a muted panel.
+/// The speaker's level: the panel's volume, or louder while a ring or a critical alert sounds (`MUTED_RING_VOLUME`).
 fn speaker_volume(s: &UiState) -> u8 {
-    if s.settings.volume == 0 && s.ring_sounding { MUTED_RING_VOLUME } else { s.settings.volume }
+    let volume = s.settings.volume;
+    match s.looping.as_deref() {
+        Some(k) if k.starts_with("crit:") => volume.max(MUTED_RING_VOLUME),
+        Some(k) if k.starts_with("ring:") && volume == 0 => MUTED_RING_VOLUME,
+        _ => volume,
+    }
 }
 
-/// The speaker to its level (after a change of the panel's volume, at a ring's start and end on a muted panel).
+/// The speaker to its level (after a change of the panel's volume, when a ring or a critical alert starts or ends).
 fn apply_volume(s: &UiState) {
     hw::set_volume(speaker_volume(s));
 }
@@ -2127,6 +2131,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
     if s.looping == want {
         return;
     }
+    let level = speaker_volume(s);
     // the music of the alarm before ends with it, and its quiet start (later music plays at the player's own volume
     // and mute)
     s.music_default = false;
@@ -2158,14 +2163,15 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         }
     }
     s.looping = want;
-    // a ring on a muted panel sounds anyway (the interim rule at `MUTED_RING_VOLUME`)
-    let sounding = s.looping.as_deref().is_some_and(|k| k.starts_with("ring:"));
-    if sounding != s.ring_sounding {
-        s.ring_sounding = sounding;
-        if s.settings.volume == 0 {
-            eprintln!("nspanel-app: the panel is muted: the speaker at {} % for the ring", speaker_volume(s));
-            apply_volume(s);
-        }
+    // a ring on a muted panel and a critical alert sound anyway (the interim rule at `MUTED_RING_VOLUME`)
+    if speaker_volume(s) != level {
+        let why = match s.looping.as_deref() {
+            Some(k) if k.starts_with("crit:") => "a critical alert",
+            Some(_) if s.settings.volume == 0 => "a ring on a muted panel",
+            _ => "the panel's volume",
+        };
+        eprintln!("nspanel-app: the speaker at {} % ({why})", speaker_volume(s));
+        apply_volume(s);
     }
 }
 
@@ -5077,7 +5083,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             island_seen: Vec::new(),
             island_urgent: Vec::new(),
             vol_before_mute: 0,
-            ring_sounding: false,
             dev_wx: None,
         })
     });
