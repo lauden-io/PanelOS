@@ -69,6 +69,86 @@ thread_local! {
     static PICTURES: std::cell::RefCell<HashMap<String, slint::Image>> = std::cell::RefCell::new(HashMap::new());
 }
 
+/// A notification's text as the panel shows it: a Markdown link reads as its text ("[Open PanelOS](/panelos/p/…)" →
+/// "Open PanelOS", an image's "![text](…)" → "text", an autolink "<https://…>" → its address). A link opens nothing on
+/// the panel. Anything else stays as it is (an escaped "\[" too).
+pub fn plain_text(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\\' && i + 1 < c.len() {
+            out.push(c[i]);
+            out.push(c[i + 1]);
+            i += 2;
+            continue;
+        }
+        let open = if c[i] == '!' && c.get(i + 1) == Some(&'[') { i + 1 } else { i };
+        if c[open] == '[' {
+            if let Some((label_end, close)) = link_at(&c, open) {
+                out.push_str(&plain_text(&c[open + 1..label_end].iter().collect::<String>()));
+                i = close + 1;
+                continue;
+            }
+        }
+        if c[i] == '<' {
+            if let Some(end) = c[i + 1..].iter().position(|&x| x == '>' || x.is_whitespace() || x == '<').map(|k| i + 1 + k).filter(|&e| c[e] == '>') {
+                let inner: String = c[i + 1..end].iter().collect();
+                let lower = inner.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+                    out.push_str(inner.strip_prefix("mailto:").unwrap_or(&inner));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A Markdown link at `open` (its "["): the place of the label's "]" and of the target's ")". The label's brackets and
+/// the target's parentheses nest; the target follows the label at once and stays on one line.
+fn link_at(c: &[char], open: usize) -> Option<(usize, usize)> {
+    let mut depth = 0;
+    let mut j = open;
+    let label_end = loop {
+        match c.get(j)? {
+            '\\' => j += 1,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break j;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    };
+    if c.get(label_end + 1) != Some(&'(') {
+        return None;
+    }
+    let mut depth = 0;
+    let mut j = label_end + 1;
+    loop {
+        match c.get(j)? {
+            '\\' => j += 1,
+            '\n' => return None,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((label_end, j));
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+}
+
 /// A notification's content key (title and text): the same notification made again keeps its first time.
 fn seen_key(title: &str, message: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -129,7 +209,7 @@ pub fn update(kind: &str, notes: &Value) {
                 id.clone(),
                 Note {
                     title: text("title"),
-                    message: text("message"),
+                    message: plain_text(&text("message")),
                     created: parse_iso(&text("created_at")).unwrap_or(now()),
                     unread,
                     ..Default::default()
@@ -165,7 +245,7 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
                 key,
                 Note {
                     title: text("title"),
-                    message: text("message"),
+                    message: plain_text(&text("message")),
                     created: item["created"].as_i64().unwrap_or_else(now),
                     unread: !item["read"].as_bool().unwrap_or(false),
                     own: true,
@@ -745,6 +825,32 @@ mod tests {
         assert_eq!(pager_row(5, 2, 3), PagerRow::None);
         assert_eq!(pager_row(0, 0, 0), PagerRow::None);
         assert_eq!(pager_row(0, 0, 1), PagerRow::Note(0));
+    }
+
+    #[test]
+    fn markdown_links_read_as_their_text() {
+        // Home Assistant's notifications are kept with their links read as text
+        update("current", &json!({ "n1": { "title": "Update failed", "message": "It runs PanelOS 0.1.0. [Open PanelOS](/panelos/p/x/device)", "created_at": "2026-11-24T00:15:00+00:00" } }));
+        assert_eq!(note_text("n1"), ("Update failed".to_string(), "It runs PanelOS 0.1.0. Open PanelOS".to_string()));
+        update("removed", &json!({ "n1": {} }));
+        assert_eq!(
+            plain_text("PanelOS 0.1.1 did not start. [Open PanelOS](/panelos/p/0123456789abcdef/device)"),
+            "PanelOS 0.1.1 did not start. Open PanelOS"
+        );
+        assert_eq!(plain_text("[one](https://a.example) and [two](/b \"Title\")."), "one and two.");
+        // parentheses inside the target, brackets inside the label, an image, an image inside a link
+        assert_eq!(plain_text("See [the page](https://en.example/wiki/A_(b)) now"), "See the page now");
+        assert_eq!(plain_text("[a [b] c](/x)"), "a [b] c");
+        assert_eq!(plain_text("![Snapshot](/api/camera_proxy/camera.door)"), "Snapshot");
+        assert_eq!(plain_text("[![logo](/l.png) Home](/h)"), "logo Home");
+        // autolinks: their address
+        assert_eq!(plain_text("Go to <https://example.com/x?y=1>."), "Go to https://example.com/x?y=1.");
+        assert_eq!(plain_text("Write to <mailto:me@example.com>"), "Write to me@example.com");
+        // no link: as it is
+        for t in ["[not a link]", "a [b] (c)", "\\[x](y)", "[x](y", "[x](y\nz)", "2 < 3 > 1", "<b>bold</b>", "tags <br> stay", "", "plain"] {
+            assert_eq!(plain_text(t), t);
+        }
+        assert_eq!(plain_text("Café [menü](/m) — déjà vu"), "Café menü — déjà vu");
     }
 
     #[test]

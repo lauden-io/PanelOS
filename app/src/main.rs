@@ -445,7 +445,8 @@ fn popup(ui: &AppWindow, id: &str, title: &str, message: &str) {
         return;
     }
     ui.set_strip_title(if title.is_empty() { "Home Assistant".into() } else { title.into() });
-    ui.set_strip_sub(message.into());
+    // (a Markdown link reads as its text, as on the list)
+    ui.set_strip_sub(info::plain_text(message).into());
     ui.set_strip_icon(icons::glyph("bell-outline").map(String::from).unwrap_or_default().into());
     ui.set_strip_has_picto(false);
     ui.set_strip_critical(false);

@@ -788,3 +788,34 @@ fn the_panels_own_update_message_shows_like_every_notification() {
     assert!(!ui.get_pop_on());
     assert_eq!(on_list(&ui), None);
 }
+
+/// A Home Assistant notification's Markdown link reads as its text wherever the panel shows the message: the window,
+/// the strip, the list and the opened notification.
+#[test]
+fn notification_links_read_as_their_text() {
+    let (ui, _window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", 0)])));
+    let want = "The update to PanelOS 0.1.0-t5 did not finish: PanelOS 0.1.0-t5 did not start on this panel. It runs PanelOS 0.1.0-t4. Open PanelOS";
+    let config = |kind: &str| serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info" }], "popups": { "kind": kind, "sound": false } });
+    // the window
+    crate::with_state(|s| s.panel_config = Some(config("card")));
+    crate::notes_changed(&ui, "added", &ha_failed_note());
+    run(500);
+    assert!(ui.get_pop_on());
+    assert_eq!(ui.get_pop_note().message.as_str(), want);
+    crate::info::pop(&ui, None);
+    // the list and the opened notification
+    let notes = ui.get_info_notes();
+    assert_eq!(notes.row_data(0).map(|n| n.message.to_string()).as_deref(), Some(want));
+    crate::info::act(&ui, "info.read", "0");
+    assert_eq!(ui.get_info_card_note().message.as_str(), want);
+    crate::info::act(&ui, "info.close", "");
+    // the strip
+    crate::with_state(|s| s.panel_config = Some(config("strip")));
+    crate::notes_changed(&ui, "removed", &ha_failed_note());
+    crate::notes_changed(&ui, "added", &ha_failed_note());
+    run(200);
+    assert!(ui.get_strip_on());
+    assert_eq!(ui.get_strip_sub().as_str(), want);
+}
