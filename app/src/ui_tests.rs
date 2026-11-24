@@ -32,7 +32,7 @@ impl Platform for TestPlatform {
 fn start() -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform { window: window.clone() })).expect("one platform per test thread");
-    let ui = AppWindow::new().expect("app window");
+    let ui = crate::new_window().expect("app window");
     ui.window().set_size(slint::PhysicalSize::new(480, 480));
     ui.set_intro_visible(false);
     ui.set_paired(true);
@@ -896,4 +896,107 @@ fn the_update_failure_is_one_notification() {
     run(300);
     assert!(!ui.get_pop_on());
     assert!(titles(&ui).is_empty(), "{:?}", titles(&ui));
+}
+
+// ---------------------------------------------------------------- without the UI bundle
+
+/// The test that runs in a child of this test program whose UI folder is empty (see below).
+const NO_BUNDLE_TEST: &str = "ui_tests::without_the_ui_bundle_the_app_starts_and_draws_its_system_screens";
+/// Set in that child.
+const NO_BUNDLE_ENV: &str = "PANELOS_TEST_NO_UI_BUNDLE";
+
+/// Lit pixels of a frame.
+fn lit(buffer: &[Rgb8Pixel]) -> usize {
+    buffer.iter().filter(|p| p.r > 40 || p.g > 40 || p.b > 40).count()
+}
+
+/// Runs `test` of this program again in a child that sees an empty folder at `dir` (an empty tmpfs over it in a
+/// mount namespace of its own; without root, in a user namespace of its own first). Its output when it passed.
+fn in_child_without(dir: &str, test: &str) -> String {
+    use std::os::unix::process::CommandExt;
+    let dir_c = std::ffi::CString::new(dir).unwrap();
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let uid_map = format!("0 {uid} 1").into_bytes();
+    let gid_map = format!("0 {gid} 1").into_bytes();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test, "--test-threads=1", "--nocapture"]).env(NO_BUNDLE_ENV, "1");
+    // SAFETY: between fork and exec only system calls, on buffers made before the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            fn put(path: &[u8], data: &[u8]) -> std::io::Result<()> {
+                // SAFETY: plain open/write/close on a NUL-terminated path and a buffer of its length.
+                let fd = unsafe { libc::open(path.as_ptr().cast(), libc::O_WRONLY) };
+                if fd < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+                unsafe { libc::close(fd) };
+                if n != data.len() as isize {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            if libc::unshare(libc::CLONE_NEWNS) != 0 {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                put(b"/proc/self/setgroups\0", b"deny")?;
+                put(b"/proc/self/uid_map\0", &uid_map)?;
+                put(b"/proc/self/gid_map\0", &gid_map)?;
+            }
+            let none = std::ptr::null();
+            if libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0
+                || libc::mount(c"tmpfs".as_ptr(), dir_c.as_ptr(), c"tmpfs".as_ptr(), 0, std::ptr::null()) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("the test program again, in a mount namespace of its own (root or user namespaces)");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{test} without {dir}:\n{text}");
+    assert!(text.contains("1 passed"), "{test} did not run:\n{text}");
+    text
+}
+
+/// The image's own app runs without the UI bundle (the stock Android kept: an update's first start, before it has
+/// fetched its bundles): no font, picture or sound of the bundle is there. The UI must still start and draw its
+/// screens (with the system font), not stop at the first file it misses.
+#[test]
+fn without_the_ui_bundle_the_app_starts_and_draws_its_system_screens() {
+    let dir = env!("PANELOS_UI_PICTURES");
+    if std::env::var_os(NO_BUNDLE_ENV).is_none() {
+        let out = in_child_without(dir, NO_BUNDLE_TEST);
+        assert!(out.contains("nspanel-app: fonts: 10 of 10 not in"), "{out}");
+        return;
+    }
+    // here the UI folder is empty
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{dir} is not empty in the child");
+    let (ui, window) = start();
+    // the start-up picture: the finished logo from the app's own layers
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    run(50);
+    let logo = frame(&window);
+    keep(&logo, "nobundle-logo");
+    assert!(lit(&logo) > 2000, "the logo: {} pixels lit", lit(&logo));
+    ui.set_intro_visible(false);
+    // the system screens, one by one
+    let screens: [(&str, &dyn Fn(&AppWindow, bool)); 4] = [
+        ("pairing", &|ui, on| ui.set_paired(!on)),
+        ("setup", &|ui, on| ui.set_setup(on)),
+        ("connecting", &|ui, on| ui.set_connecting(on)),
+        ("offline", &|ui, on| ui.set_offline_cause(if on { 2 } else { 0 })),
+    ];
+    for (name, show) in screens {
+        show(&ui, true);
+        run(1200);
+        let buffer = frame(&window);
+        keep(&buffer, &format!("nobundle-{name}"));
+        assert!(lit(&buffer) > 1500, "{name}: {} pixels lit", lit(&buffer));
+        show(&ui, false);
+        run(50);
+    }
 }

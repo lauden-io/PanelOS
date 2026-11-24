@@ -158,26 +158,33 @@ fn image(l: &Layer) -> slint::Image {
     slint::Image::from_rgba8_premultiplied(pic)
 }
 
+/// The finished logo's layers into the start-up picture (they are part of the app, not of the UI bundle).
+pub fn set_layers(ui: &AppWindow) -> bool {
+    let parts = layers(LAYERS);
+    let [mark, dot, name] = &parts[..] else {
+        eprintln!("nspanel-app: start-up picture layers missing ({} found)", parts.len());
+        return false;
+    };
+    ui.set_start_mark(image(mark));
+    ui.set_start_dot(image(dot));
+    ui.set_start_name(image(name));
+    ui.set_start_mark_x(mark.x as f32);
+    ui.set_start_mark_y(mark.y as f32);
+    ui.set_start_dot_x(dot.x as f32);
+    ui.set_start_dot_y(dot.y as f32);
+    ui.set_start_name_x(name.x as f32);
+    ui.set_start_name_y(name.y as f32);
+    true
+}
+
 /// Right before the first frame: the splash ends on its finished picture, and
 /// the start-up picture is set from what the screen shows then.
 pub fn start_picture(ui: &AppWindow, display: &Display, splash: Option<&Splash>) -> StartPicture {
     let started = Instant::now();
     let still_at = splash.and_then(Splash::finish);
     let waited = started.elapsed();
+    set_layers(ui);
     let parts = layers(LAYERS);
-    if let [mark, dot, name] = &parts[..] {
-        ui.set_start_mark(image(mark));
-        ui.set_start_dot(image(dot));
-        ui.set_start_name(image(name));
-        ui.set_start_mark_x(mark.x as f32);
-        ui.set_start_mark_y(mark.y as f32);
-        ui.set_start_dot_x(dot.x as f32);
-        ui.set_start_dot_y(dot.y as f32);
-        ui.set_start_name_x(name.x as f32);
-        ui.set_start_name_y(name.y as f32);
-    } else {
-        eprintln!("nspanel-app: start-up picture layers missing ({} found)", parts.len());
-    }
     let read_from = Instant::now();
     let screen = match display.picture_on_screen() {
         Ok(screen) => screen,

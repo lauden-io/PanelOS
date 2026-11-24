@@ -48,6 +48,7 @@
 
 ### Panel app
 - No black screen between the start logo and the start page.
+- The app in the system image starts without the UI bundle again (an update's first start with the stock Android kept, before it has its bundles): a font file missing from the bundle stopped it at once, again and again. A missing font is now left out and its texts take the system font.
 - A notification opened on the notifications page has Dismiss in every look: in the pager look under the pager, in the TV news look with the story's buttons as in the news window.
 - The panel's own message about an update that failed is a notification like the others: with New notifications set to Window it comes in the window (before, it only woke the screen and chimed), and it is on the notifications list with every setting. With Home Assistant's notification about the same failure on the panel it is one notification: Home Assistant's stands in its place, and dismissing either clears both on the panel.
 - A Markdown link in a notification reads as its text on the panel, in the window, on the strip, on the list and in the opened notification ("Open PanelOS" instead of "[Open PanelOS](/panelos/p/…)"); a link opens nothing on the panel.

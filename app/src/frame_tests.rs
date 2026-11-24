@@ -56,7 +56,7 @@ impl Screen {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         // (each test runs on its own thread, which has no platform yet)
         let _ = slint::platform::set_platform(Box::new(TestScreen { window: window.clone() }));
-        let ui = AppWindow::new().unwrap();
+        let ui = crate::new_window().unwrap();
         window.set_size(slint::PhysicalSize::new(480, 480));
         ui.show().unwrap();
         ui.set_intro_visible(false);

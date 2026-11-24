@@ -27,6 +27,7 @@ mod devlog;
 mod display;
 mod draw;
 mod esphome;
+mod fonts;
 #[cfg(test)]
 mod frame_tests;
 mod glass;
@@ -99,6 +100,12 @@ use settings::Settings;
 use visit::{Hold, Visit};
 
 slint::include_modules!();
+
+/// The app's window, with the UI bundle's fonts given to Slint first (the ones missing are left out, `fonts.rs`).
+pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
+    fonts::register();
+    AppWindow::new()
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Pull to refresh: a pull counts after this many px down, and reloads the
@@ -4695,7 +4702,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     slint::platform::set_platform(Box::new(platform::PanelPlatform::new(Rc::clone(&window), display, touch)))
         .map_err(|e| format!("set_platform: {e:?}"))?;
 
-    let ui = AppWindow::new()?;
+    let ui = new_window()?;
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     // "Change Home Assistant" on the pairing and offline screens: the setup screen with the address in use
     {
@@ -5853,7 +5860,7 @@ mod dashboard_tests {
     fn over_the_dashboard_no_page_row_and_a_menu_left_on_the_pages_holds_nothing_back() {
         // (each test runs on its own thread, which has no platform yet)
         let _ = slint::platform::set_platform(Box::new(NoScreen));
-        let ui = AppWindow::new().unwrap();
+        let ui = crate::new_window().unwrap();
         let shown = Rc::new(Cell::new(0));
         let count = Rc::clone(&shown);
         ui.on_dashboard_shown(move || count.set(count.get() + 1));

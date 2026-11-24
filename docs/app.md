@@ -285,6 +285,7 @@ Without `app.json` the app shows the setup screen: Home Assistant instances foun
 | `app/src/alerts.rs` | Status screens and critical alerts from the integration, their strip, their rows on the notifications page |
 | `app/src/draw.rs` | The pictures the app draws itself (Skia on the CPU, in a thread) |
 | `app/src/texts.rs`, `text.pak` | The interface's word lists |
+| `app/src/fonts.rs` | The UI bundle's fonts, given to Slint before the window is built (a missing one is left out) |
 | `app/src/gpu.rs` | GPU output: Skia on OpenGL ES in a GBM surface, page flips, screen pictures from the buffer on screen |
 | `app/src/glass.rs`, `glass_gl.rs` | Rain on the glass: the drops' simulation; their GPU pass after Skia's frame |
 | `app/src/platform.rs` | Slint platform: one `poll(2)` loop for page flips, touch, cross-thread wake-ups (eventfd) and timers; development input |
@@ -337,7 +338,7 @@ tools/install_bundles.sh <panel IP> [ui] [web]   # puts the bundles on a panel o
   | the UI bundle only | the image's app (the GPU app needs the web bundle's Mesa), with the bundle's pictures and fonts |
   | no UI bundle | the image's app with the system font and without the pages' pictures |
 
-  The image's app is built with the software renderer and the same `PANELOS_UI_DIR`, so it takes its pictures and fonts from the UI bundle too; the image itself carries none of them, only DejaVu Sans. When the bundle's app ends within 30 s three times in a row, the image's app runs until the next reboot (`S90nspanel-app`, `/tmp/nspanel-gpu-off`).
+  The image's app is built with the software renderer and the same `PANELOS_UI_DIR`, so it takes its pictures and fonts from the UI bundle too; the image itself carries none of them, only DejaVu Sans. A file missing from the bundle is left out: a picture stays empty, a font's texts take DejaVu Sans. The fonts are therefore not imported in `app.slint` (its generated code stops at a missing one) but given to Slint by `app/src/fonts.rs`, before the window is built; a test starts the UI with an empty UI folder. When the bundle's app ends within 30 s three times in a row, the image's app runs until the next reboot (`S90nspanel-app`, `/tmp/nspanel-gpu-off`).
 - Development: a folder `/mnt/data/panelos-ui-dev` with the UI bundle's layout (`bin/nspanel-app`, `share/ui/`) is mounted instead of either bundle file when it exists. `tools/install_bundles.sh ui` still puts the file in place and says that the folder comes first; the file is used once the folder is moved away.
 - Development aids:
   - `NSPANEL_CONFIG`, `NSPANEL_SETTINGS` and `NSPANEL_AUTH` name other files for `app.json`, `settings.json` (the files kept beside it follow it) and `ha_auth.json`: a second instance with a test Home Assistant leaves the panel's own files alone.
