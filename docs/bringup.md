@@ -161,6 +161,13 @@ Full LED power gives about 1.65 times the signal with the same noise.
 - Packed kernel (default, `KERNEL_PACK=lz4` in `tools/build_image.sh`): the kernel slot holds the loader, the device tree and the Image as one LZ4 frame (`lz4 -12 -BD`: 17.8 MB → 7.8 MB) behind a small header. The loader unpacks it to the start of the first DRAM bank (`0x200000`, 2 MiB aligned, below the loader) and jumps there. With the MMU and caches off (as the boot protocol hands over) unpacking took 7.4 s; the loader therefore turns on an identity map with caches for the unpacking (1 GiB blocks, DRAM write-back, the rest device memory, EL2), then turns the data cache off, cleans and invalidates what it touched (kernel, loader, packed data) and turns the MMU off again: 0.95 s. Reboot command to kernel start was 4.35–4.6 s, the same as with the uncompressed 41 MB image (U-Boot loads the 10 MB smaller image that much faster). The loader's own time is in `/proc/device-tree/chosen/panelos,loader-us`. The decoder is checked on a PC against the real kernel (bit-identical).
 - Between the bootloader logo (`assets/bootlogo.bmp`) and the boot animation there is a short black moment: the mainline display driver resets the display early in the kernel's start, and `/init` starts only after the initramfs is unpacked. A seamless hand-over would need kernel changes to the VOP, DSI and panel drivers.
 
+## Bring-up helpers
+
+Two small tools from `buildroot/board/nspanel/src/`, in development images only (the release build leaves them out):
+
+- `gpio-pulse <chip> <line> <low_ms> <wait_after_ms>` drives one GPIO line low for a while, then high (GPIO character device), for example to reset a controller by hand.
+- `touch-paint [/dev/input/eventN] [seconds]` tests the display and the touch together: it clears the framebuffer (`/dev/fb0`), marks the four corners and paints a dot wherever the screen is touched, one colour per finger (300 s by default).
+
 ## Build pitfalls
 
 - `tools/build_image.sh` strips Windows line ends only from text files (`grep -I`). Stripping every file once removed the 0D byte of each 0D 0A pair in `splash.bin`, and the animation stopped after its first frame. Compare binaries in the target with the source (md5).

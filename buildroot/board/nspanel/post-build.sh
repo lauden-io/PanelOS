@@ -16,7 +16,8 @@ if [ "${PANELOS_RELEASE:-0}" = 1 ]; then
 	# syslog lines copied into the kernel log (and so into pstore and onto the serial console)
 	rm -f "$TARGET/etc/init.d/S98logforward"
 	# bring-up tools nothing in the system runs (i2cset and amixer stay: the app and S30audio use them)
-	rm -f "$TARGET/usr/bin/evtest" "$TARGET/usr/bin/aplay" "$TARGET/usr/bin/speaker-test"
+	rm -f "$TARGET/usr/bin/evtest" "$TARGET/usr/bin/aplay" "$TARGET/usr/bin/speaker-test" \
+		"$TARGET/usr/sbin/gpio-pulse" "$TARGET/usr/sbin/touch-paint"
 	echo release > "$TARGET/etc/panelos-build"
 	echo "post-build: release image, no SSH key, no SSH server"
 elif [ -n "${NSPANEL_SSH_PUBKEY_FILE:-}" ] && [ -f "$NSPANEL_SSH_PUBKEY_FILE" ]; then
