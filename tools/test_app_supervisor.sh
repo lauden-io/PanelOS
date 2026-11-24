@@ -83,9 +83,9 @@ gpu_app() {
 update_start() {
 	echo '{"version":"0.1.1","from":"0.1.0","phase":"ready"}' > "$R/mnt/persist/nspanel/update/trying.json"
 	echo "0.1.1" > "$R/etc/panelos-version"
-	echo "console=ttyS2 panelos.id=fdb296f97bbfa87b" > "$R/proc/cmdline"
+	echo "console=ttyS2 panelos.id=3c5e7a91d04b2f68" > "$R/proc/cmdline"
 	echo "PARTNAME=recovery" > "$R/sys/class/block/mmcblk0p6/uevent"
-	{ head -c 64 /dev/zero; printf 'console=ttyS2 panelos.id=fdb296f97bbfa87b'; head -c 2048 /dev/zero; } > "$R/dev/mmcblk0p6"
+	{ head -c 64 /dev/zero; printf 'console=ttyS2 panelos.id=3c5e7a91d04b2f68'; head -c 2048 /dev/zero; } > "$R/dev/mmcblk0p6"
 }
 
 # Runs init script $1 with "start" in its own process group (killed at the end); from a copy without carriage
