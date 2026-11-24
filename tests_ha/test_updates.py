@@ -581,3 +581,43 @@ async def test_android_kept_no_rollback_no_cancel_once_written(hass, hass_ws_cli
     answer = await page.call(type="panelos/page/update", action="cancel", entry_id=entry.entry_id)
     assert not answer["success"] and "cannot be cancelled" in answer["error"]["message"]
     assert panel.no_show()
+
+
+async def test_the_system_that_runs_already_and_another_build_of_it(hass, hass_ws_client, tmp_path):
+    """A stage of the system the panel runs installs nothing: one plain history line per stage, the result says so, no
+    "health check" line. Another build of the same version that failed: no "it runs PanelOS x" after "the update to x"."""
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    runs = {"installed": "0.1.1", "slots": {"recovery": "0.1.1", "boot": "0.1.0"}}
+    await panel.report(**report(**runs, state="installed", target="0.1.1"))
+    await panel.report(**report(**runs, state="downloading", target="0.1.1", progress=0))
+    same = {"version": "0.1.1", "time": 1_800_000_000}
+    await panel.report(**report(**runs, state="installed", target="0.1.1", same_image=same))
+    await hass.async_block_till_done()
+    line = "PanelOS 0.1.1 already runs on the panel: nothing to install."
+    assert history(hass).count(line) == 1, history(hass)
+    # (the one before is the install of 0.1.1 itself)
+    assert history(hass).count("Installed. The health check passed.") == 1, history(hass)
+    result = hass.data["panelos"]["updates"].page_panel(entry.runtime_data)["result"]
+    assert result["ok"] and result["same"] and result["version"] == "0.1.1"
+    # reported again (a reconnect): not noted twice; another such stage later: noted again
+    await panel.report(**report(**runs, state="installed", target="0.1.1", same_image=same, free_bytes=1))
+    await hass.async_block_till_done()
+    assert history(hass).count(line) == 1
+    await panel.report(**report(**runs, state="installed", target="0.1.1", same_image={"version": "0.1.1", "time": 1_800_000_600}))
+    await hass.async_block_till_done()
+    assert history(hass).count(line) == 2
+    # another build of 0.1.1 failed: the panel's reason says what it runs
+    await panel.report(**report(**runs, state="failed", target="0.1.1", error="PanelOS 0.1.1 did not start on this panel; the panel went back to the build of PanelOS 0.1.1 it ran before."))
+    await hass.async_block_till_done()
+    page = Sim(await hass_ws_client(hass))
+    notes = [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
+    assert len(notes) == 1 and "the build of PanelOS 0.1.1 it ran before" in notes[0]["message"]
+    assert "It runs PanelOS" not in notes[0]["message"], notes[0]["message"]
+    assert not [t for t in history(hass) if "Still running" in t]
+    # an update to another version: it still says what the panel runs
+    await panel.report(**report(**runs, state="failed", target="0.1.2", error="PanelOS 0.1.2 did not start on this panel; the panel went back to 0.1.1."))
+    await hass.async_block_till_done()
+    notes = [n for n in (await page.call(type="persistent_notification/get"))["result"] if n["notification_id"].startswith("panelos_update_")]
+    assert "It runs PanelOS 0.1.1." in notes[0]["message"]

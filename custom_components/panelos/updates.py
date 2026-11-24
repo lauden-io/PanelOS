@@ -926,10 +926,22 @@ class Updates:
         entry_id = panel.entry.entry_id
         pdata = self._pdata(entry_id)
         state, was = new.get("state"), (old or {}).get("state")
-        if old is None or was != state or old.get("target") != new.get("target"):
+        # the last stage found the version's system running already (its version and when): nothing was installed
+        same = new.get("same_image") if isinstance(new.get("same_image"), dict) else None
+        if old is None or was != state or old.get("target") != new.get("target") or (old or {}).get("same_image") != new.get("same_image"):
             # the panel took the stage command (or refused it): its report shows the update from now on
             self._requested.pop(entry_id, None)
-        if state == "failed":
+        if state == "installed" and same:
+            if pdata.get("same_image") != same:
+                pdata["same_image"] = same
+                version = same.get("version") or new.get("installed")
+                pdata["result"] = {"version": version, "ok": True, "error": None, "at": dt_util.utcnow().isoformat(), "same": True}
+                for key in ("manual", "restart_at", "sent"):
+                    pdata.pop(key, None)
+                self._save()
+                self._dismiss(panel)
+                self._log(panel, f"PanelOS {version} already runs on the panel: nothing to install.", version)
+        elif state == "failed":
             error = new.get("error") or "The update did not finish."
             last = pdata.get("result") or {}
             if (last.get("version"), last.get("ok"), last.get("error")) != (new.get("target"), False, error):
@@ -939,9 +951,12 @@ class Updates:
                 pdata.pop("manual", None)
                 pdata.pop("restart_at", None)
                 self._save()
-                still = f" Still running PanelOS {new['installed']}." if new.get("installed") else ""
+                # (another build of the same version failed: "it runs PanelOS x" after "the update to PanelOS x" reads as
+                # nonsense; the panel's reason says what it runs)
+                other = new.get("installed") and new.get("installed") != new.get("target")
+                still = f" Still running PanelOS {new['installed']}." if other else ""
                 self._log(panel, f"Failed: {error.rstrip('.')}.{still}", new.get("target"))
-                runs = f" It runs PanelOS {new['installed']}." if new.get("installed") else ""
+                runs = f" It runs PanelOS {new['installed']}." if other else ""
                 self._notify(
                     panel,
                     f"PanelOS update failed on {self._name(panel)}",
