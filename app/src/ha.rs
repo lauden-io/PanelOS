@@ -95,6 +95,9 @@ pub enum Event {
     Command { key: String, value: Value },
     /// The timers running on the panel in Home Assistant (sent when the panel subscribes).
     Timers(Vec<Value>),
+    /// The copy of the panel's own settings Home Assistant kept at a Reboot to Android, given back after a new
+    /// install (`{"id", "values"}`).
+    SettingsBack(Value),
     /// Home Assistant could not start a timer for the panel (an older integration, no timer device): the
     /// panel runs it itself.
     TimerRefused { seconds: u32, name: String },
@@ -495,20 +498,23 @@ fn session(
                         if msg["success"] == false {
                             let why = msg["error"]["message"].as_str().unwrap_or("").to_string();
                             eprintln!("nspanel-app: device report not accepted: {why}");
-                            let (no_alarms, no_music_player, no_wake_words, no_update) =
-                                (report.no_alarms, report.no_music_player, report.no_wake_words, report.no_update);
+                            let (no_alarms, no_music_player, no_wake_words, no_update, no_settings) =
+                                (report.no_alarms, report.no_music_player, report.no_wake_words, report.no_update, report.no_settings);
                             if why.contains("alarms") && !no_alarms {
                                 // An integration from before the alarms: everything again, without them.
-                                report = Report { linked: true, no_alarms: true, no_music_player, no_wake_words, no_update, ..Default::default() };
+                                report = Report { linked: true, no_alarms: true, no_music_player, no_wake_words, no_update, no_settings, ..Default::default() };
                             } else if why.contains("music_player") && !no_music_player {
                                 // An integration from before the music player: everything again, without it.
-                                report = Report { linked: true, no_alarms, no_music_player: true, no_wake_words, no_update, ..Default::default() };
+                                report = Report { linked: true, no_alarms, no_music_player: true, no_wake_words, no_update, no_settings, ..Default::default() };
                             } else if why.contains("wake_words") && !no_wake_words {
                                 // An integration from before the wake words: everything again, without them.
-                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words: true, no_update, ..Default::default() };
+                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words: true, no_update, no_settings, ..Default::default() };
                             } else if why.contains("update") && !no_update {
                                 // An integration from before the updates: everything again, without them.
-                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words, no_update: true, ..Default::default() };
+                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words, no_update: true, no_settings, ..Default::default() };
+                            } else if why.contains("settings") && !no_settings {
+                                // An integration from before the settings copy: everything again, without it.
+                                report = Report { linked: true, no_alarms, no_music_player, no_wake_words, no_update, no_settings: true, ..Default::default() };
                             } else {
                                 // An older integration without panelos/report.
                                 report.linked = false;
@@ -541,6 +547,9 @@ fn session(
                         }
                         if let Some(list) = ev.get("timers").and_then(Value::as_array) {
                             emit(Event::Timers(list.clone()));
+                        }
+                        if let Some(copy) = ev.get("settings").filter(|c| c.is_object()) {
+                            emit(Event::SettingsBack(copy.clone()));
                         }
                         if let Some(key) = ev["command"]["key"].as_str() {
                             emit(Event::Command { key: key.to_string(), value: ev["command"]["value"].clone() });
@@ -713,6 +722,11 @@ struct Report {
     update: Option<Value>,
     /// The integration does not take the update state (older than the updates from Home Assistant).
     no_update: bool,
+    /// The panel's own settings last sent, and the copy given back that the panel holds (its id).
+    settings: Option<Value>,
+    settings_taken: Option<String>,
+    /// The integration does not take the settings (older than its copy of them).
+    no_settings: bool,
     pending: HashSet<u64>,
     checked: Option<Instant>,
 }
@@ -741,6 +755,10 @@ impl Report {
         let wake_words =
             (!self.no_wake_words && self.wake_words.as_ref() != Some(&snapshot.wake_words)).then(|| snapshot.wake_words.clone());
         let update = if self.no_update { None } else { crate::update::report().filter(|u| self.update.as_ref() != Some(u)) };
+        let settings = (!self.no_settings && snapshot.settings.is_object() && self.settings.as_ref() != Some(&snapshot.settings))
+            .then(|| snapshot.settings.clone());
+        let settings_taken = (!self.no_settings && !snapshot.settings_taken.is_empty() && self.settings_taken.as_deref() != Some(snapshot.settings_taken.as_str()))
+            .then(|| snapshot.settings_taken.clone());
         if states.is_empty()
             && options.is_empty()
             && dashboard.is_none()
@@ -748,6 +766,8 @@ impl Report {
             && alarms.is_none()
             && wake_words.is_none()
             && update.is_none()
+            && settings.is_none()
+            && settings_taken.is_none()
             && self.device_sent
         {
             return None;
@@ -779,6 +799,14 @@ impl Report {
         if let Some(u) = update {
             msg["update"] = u.clone();
             self.update = Some(u);
+        }
+        if let Some(s) = settings {
+            msg["settings"] = s.clone();
+            self.settings = Some(s);
+        }
+        if let Some(t) = settings_taken {
+            msg["settings_taken"] = t.clone().into();
+            self.settings_taken = Some(t);
         }
         if !states.is_empty() {
             msg["states"] = states.into();
