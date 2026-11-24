@@ -394,4 +394,64 @@ fn still_pages_do_not_hold_the_start_up_picture() {
     }
     eprintln!("4 still pages: opened after {waited} ms of steps, {frames} frames");
     assert!(waited <= 600, "the start-up picture waited {waited} ms over still pages");
+    assert!(!ui.get_start_waiting(), "a waiting light over a short wait");
+}
+
+/// Brightness of the rows of the start-up picture's name (the sum of the 5-6-5 channels).
+fn name_light(screen: &Screen) -> u64 {
+    let y = screen.ui.get_start_name_y() as usize;
+    let h = screen.ui.get_start_name().size().height as usize;
+    screen.pixels[y * 480..(y + h) * 480].iter().map(|p| ((p.0 >> 11) & 31) as u64 + ((p.0 >> 5) & 63) as u64 / 2 + (p.0 & 31) as u64).sum()
+}
+
+/// A warm-up longer than 1 s under the still start-up picture: the waiting light runs on the name (it dims), and it
+/// fades out (200 ms) before the picture opens; a short one shows none.
+#[test]
+fn a_long_warm_up_runs_the_waiting_light_and_lets_it_fade_before_the_opening() {
+    use crate::handover::{Intro, IntroStep};
+    use std::time::Instant;
+    let mut screen = Screen::new();
+    screen.home(8);
+    let ui = screen.ui.clone_strong();
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    screen.window.request_redraw();
+    screen.run(Duration::from_millis(50));
+    let full = name_light(&screen);
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let (mut frames, mut first) = (0u64, None);
+    let (mut on_at, mut off_at, mut dimmest) = (None, None, full);
+    loop {
+        let at = now();
+        let step = intro.step(&ui, t0 + at, frames, false, true);
+        let since = at - *first.get_or_insert(at);
+        if ui.get_start_waiting() && on_at.is_none() {
+            on_at = Some(since);
+        }
+        if !ui.get_start_waiting() && on_at.is_some() && off_at.is_none() {
+            off_at = Some(since);
+        }
+        if step == IntroStep::Opens {
+            let off = off_at.expect("the light never went off");
+            assert!(since >= off + Duration::from_millis(200), "opened {} ms after the light went off", (since - off).as_millis());
+            break;
+        }
+        // each page's first frame takes 500 ms: the warm-up lasts well over 1 s
+        let drawn = screen.run(Duration::from_millis(20)) as u64;
+        if drawn > 0 && ui.get_warm_page() >= 0 {
+            NOW.with(|n| n.set(n.get() + Duration::from_millis(500)));
+        }
+        frames += drawn;
+        if on_at.is_some_and(|on| since >= on + Duration::from_millis(500)) && off_at.is_none() {
+            dimmest = dimmest.min(name_light(&screen));
+        }
+        assert!(since < Duration::from_secs(10), "it never opened");
+    }
+    let on = on_at.expect("no waiting light during a long warm-up");
+    assert!(on >= Duration::from_secs(1) && on < Duration::from_millis(1600), "the light came {} ms after the first step", on.as_millis());
+    // dimmed: the name at 60 % outside the band
+    assert!(dimmest * 10 < full * 9, "the name did not dim under the light: {dimmest} of {full}");
+    eprintln!("long warm-up: light on at {} ms, off at {} ms; name brightness {dimmest} of {full} while it ran", on.as_millis(), off_at.unwrap().as_millis());
 }

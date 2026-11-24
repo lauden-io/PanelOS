@@ -1078,14 +1078,19 @@ fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3
     ui.set_intro(true);
     let t0 = Instant::now();
     let mut intro = Intro::new(t0);
-    let mut opened = None;
-    for i in 0..200u64 {
+    let (mut opened, mut light) = (None, None);
+    for i in 0..300u64 {
         if intro.step(&ui, t0 + Duration::from_millis(20 * i), i, false, false) == IntroStep::Opens {
             opened = Some(i * 20);
             break;
         }
+        if ui.get_start_waiting() && light.is_none() {
+            light = Some(i * 20);
+        }
     }
-    assert_eq!(opened, Some(3000), "without word from the updater it opens after 3 s");
+    // held for the updater past 1 s: the waiting light ran, and it faded (200 ms) before the opening
+    assert_eq!(light, Some(1000));
+    assert_eq!(opened, Some(3200), "without word from the updater it opens after 3 s (and the light's fade)");
     // with the updater's word at once (as soon as the pages are drawn and 300 ms have passed)
     ui.set_intro(true);
     let mut intro = Intro::new(t0);

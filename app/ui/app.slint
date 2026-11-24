@@ -686,6 +686,8 @@ export component AppWindow inherits Window {
     in property <length> start-picture-y;
     in-out property <bool> intro: true;
     in-out property <bool> intro-visible: true;
+    // the app waits longer under the start-up picture: the waiting light on the name
+    in-out property <bool> start-waiting;
     // The system image's app fetching its files (src/fetch_screen.rs): the start-up logo with lines under it, over
     // everything
     in-out property <bool> fetch-on;
@@ -2032,6 +2034,7 @@ export component AppWindow inherits Window {
     // Hand-over from the boot splash
     if root.intro-visible: StartHandover {
         covering: root.intro;
+        waiting: root.start-waiting;
         style: root.start-style;
         // a waiting screen under it: its mark's place (ConnectingScreen, OfflineScreen, WebLoading)
         glide-to: root.connecting || root.offline-cause > 0 ? 156px

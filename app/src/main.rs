@@ -4852,7 +4852,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let weak = ui.as_weak();
         let mut speed = fetch_screen::Speed::default();
-        fetch.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+        // (the numbers on it change at most once a second)
+        fetch.start(slint::TimerMode::Repeated, Duration::from_millis(1000), move || {
             if let Some(ui) = weak.upgrade() {
                 fetch_screen::refresh(&ui, &mut speed, update::fetch_screen());
             }
