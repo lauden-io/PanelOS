@@ -308,6 +308,8 @@ pub struct UiState {
     island_urgent: Vec<String>,
     /// The volume before the panel was muted (the speaker mark's tap goes back to it; 0 = unknown).
     vol_before_mute: u8,
+    /// A ringing alarm's or timer's sound plays (on a muted panel the speaker is at `MUTED_RING_VOLUME` meanwhile).
+    ring_sounding: bool,
     /// Development: weather values forced from the dev input.
     dev_wx: Option<Value>,
 }
@@ -2076,6 +2078,21 @@ fn ma_player_entity(s: &UiState) -> String {
     if ma.is_empty() { media_player_entity(s) } else { ma }
 }
 
+/// Interim rule, until alarms and timers have a volume of their own: on a muted panel (volume 0) a ringing alarm or
+/// timer sounds at this level (an alarm's music rises from its quiet start to it); the panel's volume stays 0 (and
+/// the level the speaker mark goes back to as it was), and the speaker is muted again when the ring ends.
+const MUTED_RING_VOLUME: u8 = 70;
+
+/// The speaker's level: the panel's volume, or `MUTED_RING_VOLUME` while a ring sounds on a muted panel.
+fn speaker_volume(s: &UiState) -> u8 {
+    if s.settings.volume == 0 && s.ring_sounding { MUTED_RING_VOLUME } else { s.settings.volume }
+}
+
+/// The speaker to its level (after a change of the panel's volume, at a ring's start and end on a muted panel).
+fn apply_volume(s: &UiState) {
+    hw::set_volume(speaker_volume(s));
+}
+
 /// After an alarm's music stopped, its default sound waits this long (a new stream between two tracks rings nothing).
 const MUSIC_GRACE: Duration = Duration::from_secs(5);
 
@@ -2141,6 +2158,15 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         }
     }
     s.looping = want;
+    // a ring on a muted panel sounds anyway (the interim rule at `MUTED_RING_VOLUME`)
+    let sounding = s.looping.as_deref().is_some_and(|k| k.starts_with("ring:"));
+    if sounding != s.ring_sounding {
+        s.ring_sounding = sounding;
+        if s.settings.volume == 0 {
+            eprintln!("nspanel-app: the panel is muted: the speaker at {} % for the ring", speaker_volume(s));
+            apply_volume(s);
+        }
+    }
 }
 
 fn ring_timer(ui: &AppWindow, s: &mut UiState, name: String, tint: slint::Color) {
@@ -4402,7 +4428,7 @@ fn on_setting(ui: &AppWindow, key: &str, value: &str) {
                     s.vol_before_mute = s.settings.volume;
                 }
                 s.settings.volume = new;
-                hw::set_volume(s.settings.volume);
+                apply_volume(s);
                 ui.set_speaker_muted(s.settings.volume == 0);
                 // Short sound at the new level (also for changes from Home Assistant).
                 s.player.play(voice::Sound::Chime);
@@ -4919,7 +4945,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         s.vol_before_mute = s.settings.volume;
                     }
                     s.settings.volume = percent;
-                    hw::set_volume(percent);
+                    apply_volume(s);
                     s.settings.save();
                     let _ = s.device_notify.send(());
                 });
@@ -5051,6 +5077,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             island_seen: Vec::new(),
             island_urgent: Vec::new(),
             vol_before_mute: 0,
+            ring_sounding: false,
             dev_wx: None,
         })
     });

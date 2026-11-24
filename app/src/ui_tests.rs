@@ -351,6 +351,7 @@ fn test_state() -> crate::UiState {
         music_asked: None,
         music_default: false,
         music_seen: None,
+        ring_sounding: false,
         mic_muted: Default::default(),
         wake_words: Default::default(),
         player: std::sync::Arc::new(crate::voice::Player::new()),
@@ -692,6 +693,44 @@ fn an_alarm_whose_music_plays_through_sendspin_rings_no_default_sound_over_it() 
     crate::ring_more(&ui);
     assert_eq!(service_calls(&rx), [stop_music()]);
     assert_eq!(quiet_start_now(), None);
+}
+
+#[test]
+fn a_ring_on_a_muted_panel_sounds_at_70_percent_and_the_panel_is_muted_again_after_it() {
+    let (ui, rx, _turn) = music_alarm_app();
+    let level = || crate::with_state(|s| (crate::speaker_volume(s), s.settings.volume, s.vol_before_mute));
+    crate::with_state(|s| {
+        s.settings.volume = 0;
+        s.vol_before_mute = 35;
+    });
+    // the alarm with music: the speaker at 70 %, its music from its quiet start up to that; the panel stays muted
+    ring_music_alarm(&ui);
+    assert_eq!(service_calls(&rx), [play_music()]);
+    assert_eq!(level(), (70, 0, 35));
+    assert_eq!(quiet_start_now(), Some(0.15));
+    crate::stop_ringing(&ui, "tap");
+    assert_eq!(level(), (0, 0, 35));
+    // a timer, until its minute is up
+    crate::with_state(|s| crate::ring_timer(&ui, s, "Tea".into(), slint::Color::from_rgb_u8(255, 200, 0)));
+    crate::update_clock(&ui);
+    assert_eq!(level(), (70, 0, 35));
+    crate::with_state(|s| s.ringing = Some(ago(61)));
+    crate::update_clock(&ui);
+    assert_eq!(level(), (0, 0, 35));
+    // snoozed, and by voice
+    ring_music_alarm(&ui);
+    assert_eq!(level(), (70, 0, 35));
+    crate::ring_more(&ui);
+    assert_eq!(level(), (0, 0, 35));
+    ring_music_alarm(&ui);
+    crate::stop_ringing(&ui, "voice");
+    assert_eq!(level(), (0, 0, 35));
+    // a panel that is not muted rings at its own volume
+    crate::with_state(|s| s.settings.volume = 40);
+    ring_music_alarm(&ui);
+    assert_eq!(level(), (40, 40, 35));
+    crate::stop_ringing(&ui, "tap");
+    assert_eq!(level(), (40, 40, 35));
 }
 
 // ---------------------------------------------------------------- the restart card (an update waits for its restart)
