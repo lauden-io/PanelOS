@@ -42,6 +42,7 @@
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
 - A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
+- A calendar page's settings have one list of calendars: the ones ticked are the ones the page shows, and the calendar chip on the panel switches the same ones on and off. A new calendar page has every calendar ticked (up to 32). Before, one list chose the page's calendars and another the ones shown.
 - A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. Under Device the row that says why has the same dot. The All panels cards show it too, and with several panels the panel list and the panel switcher.
 - The PanelOS page's Display section has a Boot card: the panel's boot sound on or off and, while it is on, its volume; also as the Boot sound switch and the Boot sound volume number of the panel's device.
 

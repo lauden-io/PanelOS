@@ -72,7 +72,7 @@ PAGE_KINDS = {
     "thermostat": (4, ("climate",), 8),
     "quick": (3, TILE_DOMAINS, 8),
     "camera": (1, ("camera",), 8),
-    "calendar": (4, ("calendar",), 8),
+    "calendar": (4, ("calendar",), 32),
     "todo": (5, ("todo",), 8),
     "info": (4, (), 0),
 }
