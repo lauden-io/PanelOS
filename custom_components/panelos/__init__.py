@@ -52,7 +52,7 @@ from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntr
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
@@ -92,7 +92,7 @@ from .notes import Notes
 from .view import view_request
 from .players import async_register_players_view
 from .sounds import async_register_views
-from .page import async_hide_page, async_setup_page, async_show_page, checked_page, split_quick_pages
+from .page import async_hide_page, async_setup_page, async_show_page, calendar_pages_take_every_calendar, checked_page, split_quick_pages
 from .panel import (
     Panel,
     alive,
@@ -601,6 +601,9 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
     async_track_state_added_domain(hass, "person", people_changed)
     async_track_state_removed_domain(hass, "person", people_changed)
+    # A calendar added to or removed from Home Assistant: the calendar pages show every calendar not ticked off
+    async_track_state_added_domain(hass, "calendar", people_changed)
+    async_track_state_removed_domain(hass, "calendar", people_changed)
     # The calendars' colours set in Home Assistant: the panels get their settings again when one changes.
     async_setup_calendar_colours(hass)
     house = House(hass)
@@ -679,11 +682,23 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     return True
 
 
+def _calendar_ids(hass: HomeAssistant) -> list[str]:
+    """Every calendar of Home Assistant: the entity registry's (not disabled; their integrations may not have started
+    yet) and the ones with a state, in entity id order."""
+    known = {e.entity_id for e in er.async_get(hass).entities.values() if e.domain == "calendar" and not e.disabled}
+    return sorted(known | set(hass.states.async_entity_ids("calendar")))
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: PanelOSConfigEntry) -> bool:
     """Set up one panel: its device and entities, and its settings."""
     # a quick controls page takes eight tiles: more go on pages of their own
     if (pages := split_quick_pages([dict(p) for p in {**entry.data, **entry.options}.get(CONF_PAGES, DEFAULT_PAGES)])) is not None:
         _LOGGER.info("Quick controls pages with more than eight tiles split into pages of eight")
+        hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_PAGES: pages})
+    # a calendar page from before takes every calendar: the ones it did not have are added switched off (nothing more
+    # shows), the ones added to Home Assistant from now on are shown
+    pages = [dict(p) for p in {**entry.data, **entry.options}.get(CONF_PAGES, DEFAULT_PAGES)]
+    if (pages := calendar_pages_take_every_calendar(pages, _calendar_ids(hass))) is not None:
         hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_PAGES: pages})
     panel = Panel(hass, entry)
     await panel.async_load_pending()

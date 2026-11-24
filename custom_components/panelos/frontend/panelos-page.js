@@ -206,7 +206,7 @@ const TIMER_PALETTE = ["#ff5a36", "#FF4A1C", "#ffb21e", "#ffd319", "#2fd27a", "#
 const CAL_TINTS = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4fa0"];
 // The next event's calendars without a choice of their own (app/src/cal.rs event_calendars).
 // The most calendars a calendar page takes (PAGE_KINDS in const.py).
-const CAL_MOST = 32;
+const CAL_MOST = 64;
 const EVENT_CALS_INFO = "Without a choice here, the next event comes from the calendars shown on the first calendar page.";
 
 // Status screen kinds (the panel has its own texts and pictures for each).
@@ -3614,7 +3614,7 @@ class PanelOSPage extends HTMLElement {
       if (page.kind === "quick") bits.push(ents.length ? this._enames(ents) : "No tiles yet");
       if (page.kind === "camera") bits.push(ents.length ? this._enames(ents) : "No camera yet");
       // (the calendars it shows)
-      if (page.kind === "calendar") bits.push(names("calendar").length ? this._enames(this._calShown(page).map((c) => c.id)) : "No calendar yet");
+      if (page.kind === "calendar") bits.push(this._calEnts(page).length ? this._enames(this._calShown(page).map((c) => c.id)) : "No calendar yet");
       if (page.kind === "todo") bits.push(ents.length ? ents.map((e) => this._ename(e)).join(", ") : "No list yet");
       if (page.kind === "info" && (page.variant || 0) === 2) bits.push((PAGER_FINISH.find((f) => f.id === page.options?.finish) || PAGER_FINISH[0]).name);
     }
@@ -4251,30 +4251,33 @@ class PanelOSPage extends HTMLElement {
   }
 
   // One list: the calendars ticked are the ones the page shows (the panel's calendar chip switches the same ones). A
-  // calendar switched off stays among the page's calendars (`entities`, their order gives the panel's own colours) in
-  // `hidden_calendars`, so the chip can switch it on again; one not among them is added when ticked.
+  // page that takes every calendar (`all_calendars`: every page made since, and the older ones after the integration's
+  // start) shows the calendars of Home Assistant it does not list yet too; one ticked off is in `hidden_calendars` and
+  // stays among the page's calendars (`entities`, their order gives the panel's own colours), so the chip can switch it
+  // on again. A page without it adds a calendar not among its own when ticked.
   _editCalendar(p, page, i) {
     const o = page.options || {};
-    const ents = page.entities || [];
+    const ents = this._calEnts(page);
     const all = this._ents(["calendar"], { p });
     const wall = Array.isArray(o.wall_calendars) ? o.wall_calendars : ents;
     const on = this._calShown(page).map((c) => c.id);
     // (read at the click: All and None tick several in a row)
     const toggle = (id) => {
       const pg = this._pages(p)[i];
-      const cur = pg.entities || [];
+      // (kept in their order now: a calendar Home Assistant added keeps its colour)
+      const cur = this._calEnts(pg);
       const opts = { ...(pg.options || {}) };
       const hid = Array.isArray(opts.hidden_calendars) ? opts.hidden_calendars.filter((x) => cur.includes(x)) : [];
       const shown = cur.filter((x) => !hid.includes(x));
       if (shown.includes(id)) {
         if (shown.length <= 1) { this._toast("At least one calendar stays on the panel"); return; }
         opts.hidden_calendars = [...hid, id];
-        this._setPage(p, i, { options: opts });
+        this._setPage(p, i, { entities: cur, options: opts });
       } else if (cur.includes(id)) {
         const next = hid.filter((x) => x !== id);
         if (next.length) opts.hidden_calendars = next;
         else delete opts.hidden_calendars;
-        this._setPage(p, i, { options: opts });
+        this._setPage(p, i, { entities: cur, options: opts });
       } else {
         if (cur.length >= CAL_MOST) { this._toast(`At most ${CAL_MOST} calendars`); return; }
         this._setPage(p, i, { entities: [...cur, id] });
@@ -5361,8 +5364,12 @@ class PanelOSPage extends HTMLElement {
     }
     if (kind === "timers") page.options = { functions: ["timer", "alarm", "stopwatch"] };
     if (kind === "camera") page.entities = pick("camera", 4);
-    // every calendar, all shown (one switched off in its settings or with the panel's chip stays among them)
-    if (kind === "calendar") page.entities = pick("calendar", CAL_MOST);
+    // every calendar, all shown, the ones Home Assistant adds later too (one switched off in its settings or with the
+    // panel's chip stays among them)
+    if (kind === "calendar") {
+      page.entities = pick("calendar", CAL_MOST);
+      page.options = { all_calendars: true };
+    }
     if (kind === "todo") page.entities = pick("todo", 1);
     if (kind === "thermostat") page.entities = pick("climate", 1, true);
     pages.push(page);
@@ -5544,10 +5551,20 @@ class PanelOSPage extends HTMLElement {
     return this._pages(p).find((pg, k) => pg.kind === "calendar" && (k === 0 || !pg.hidden)) || null;
   }
 
+  // A calendar page's calendars in their order (the panel's own colours): its own and, for a page that takes every
+  // calendar, the ones of Home Assistant it does not list yet, by entity id (as the integration sends them to the
+  // panel: panel.py _page_entities).
+  _calEnts(page) {
+    const own = page?.entities || [];
+    if (!page?.options?.all_calendars) return own;
+    const more = Object.keys(this._hass?.states || {}).filter((id) => id.startsWith("calendar.") && !own.includes(id)).sort();
+    return [...own, ...more].slice(0, CAL_MOST);
+  }
+
   // The calendars a calendar page shows on the panel (all of them when every one would be off, as app/src/cal.rs
   // shown_of), each with its place among the page's calendars (its colour there).
   _calShown(page) {
-    const ents = page?.entities || [];
+    const ents = this._calEnts(page);
     const hidden = Array.isArray(page?.options?.hidden_calendars) ? page.options.hidden_calendars : [];
     const on = ents.filter((id) => !hidden.includes(id));
     return (on.length ? on : ents).map((id) => ({ id, place: ents.indexOf(id) }));

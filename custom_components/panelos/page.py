@@ -87,6 +87,7 @@ from .const import (
     MAX_PAGES,
     OLD_OPTIONS,
     PAGE_KINDS,
+    EVERY_CALENDAR,
     POPUP_KINDS,
     REPORTING,
     SAFETY_CLASSES,
@@ -280,6 +281,28 @@ def split_quick_pages(pages: list[dict[str, Any]], max_pages: int = MAX_PAGES) -
                 part["hidden"] = bool(page.get("hidden"))
             out.append(part)
     return out
+
+
+def calendar_pages_take_every_calendar(pages: list[dict[str, Any]], calendars: list[str]) -> list[dict[str, Any]] | None:
+    """The calendar pages from before every calendar belonged to a calendar page, made to take every calendar without
+    showing more: the calendars of Home Assistant (`calendars`) not among a page's are added to it switched off, and
+    the ones added to Home Assistant from now on are shown. None when no page needed it."""
+    most = PAGE_KINDS["calendar"][2]
+    out, changed = [], False
+    for page in pages:
+        options = page.get("options") or {}
+        if page.get("kind") != "calendar" or options.get(EVERY_CALENDAR):
+            out.append(page)
+            continue
+        ents = list(page.get("entities") or [])
+        more = [c for c in calendars if c not in ents][: max(0, most - len(ents))]
+        hidden = [c for c in options.get("hidden_calendars") or [] if c in ents] + more
+        options = {**options, EVERY_CALENDAR: True}
+        if hidden:
+            options["hidden_calendars"] = hidden[:_OPTION_LIST_MAX]
+        out.append({**page, "entities": ents + more, "options": options})
+        changed = True
+    return out if changed else None
 
 
 def _pages(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
