@@ -232,8 +232,12 @@ pub struct UiState {
     ring_tone: String,
     /// The sound looping now (`ring:…` or `crit:…`), to start and stop it once.
     looping: Option<String>,
-    /// An alarm's music from Music Assistant: when it was asked for (its default rings if no audio comes).
+    /// An alarm's music from Music Assistant: when it was asked for (its default rings while no music plays).
     music_asked: Option<Instant>,
+    /// The alarm's default sound rings in place of its music.
+    music_default: bool,
+    /// When the alarm's music was last seen playing.
+    music_seen: Option<Instant>,
     /// Same as `ringing.is_some()`, for the voice thread.
     ringing_flag: Arc<std::sync::atomic::AtomicBool>,
     mic_muted: Arc<std::sync::atomic::AtomicBool>,
@@ -2060,6 +2064,11 @@ fn media_player_entity(s: &UiState) -> String {
     s.panel_config.as_ref().and_then(|c| c.get("media_player")).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// An alarm's music plays on the panel, whichever way Music Assistant sends it: the media player's stream or Sendspin.
+fn alarm_music_plays() -> bool {
+    media::flowing() || sendspin::flowing()
+}
+
 /// The panel's player as Music Assistant knows it (the integration adds it there for music alarms);
 /// the panel's own player when Music Assistant has none yet.
 fn ma_player_entity(s: &UiState) -> String {
@@ -2067,30 +2076,72 @@ fn ma_player_entity(s: &UiState) -> String {
     if ma.is_empty() { media_player_entity(s) } else { ma }
 }
 
+/// Interim rule, until alarms and timers have a volume of their own: on a muted panel (volume 0) a ringing alarm or
+/// timer sounds at this level (an alarm's music rises from its quiet start to it), and a sounding critical alert at
+/// least at it on any panel (at the panel's volume when that is higher). The panel's volume stays as it is (and the
+/// level the speaker mark goes back to), and the speaker returns to it when the sound ends.
+const MUTED_RING_VOLUME: u8 = 70;
+
+/// The speaker's level: the panel's volume, or louder while a ring or a critical alert sounds (`MUTED_RING_VOLUME`).
+fn speaker_volume(s: &UiState) -> u8 {
+    let volume = s.settings.volume;
+    match s.looping.as_deref() {
+        Some(k) if k.starts_with("crit:") => volume.max(MUTED_RING_VOLUME),
+        Some(k) if k.starts_with("ring:") && volume == 0 => MUTED_RING_VOLUME,
+        _ => volume,
+    }
+}
+
+/// The speaker to its level (after a change of the panel's volume, when a ring or a critical alert starts or ends).
+fn apply_volume(s: &UiState) {
+    hw::set_volume(speaker_volume(s));
+}
+
+/// After an alarm's music stopped, its default sound waits this long (a new stream between two tracks rings nothing).
+const MUSIC_GRACE: Duration = Duration::from_secs(5);
+
 /// Starts or stops the looping sound: a sounding critical alert first, else a ringing timer or alarm.
 /// An alarm with music asks Music Assistant to play it on the panel (quiet at first, louder over
-/// 30 s); if no audio comes within 12 s, the alarm's default sound rings instead.
+/// 30 s); while no music plays 12 s after the ask, the alarm's default sound rings instead. Inside `with_state`.
 fn loop_sound(s: &mut UiState, want: Option<String>) {
-    // the music of an alarm that rang: its default sound when it did not start
-    if let Some(asked) = s.music_asked {
-        if s.looping == want && asked.elapsed() > Duration::from_secs(12) && !media::flowing() {
-            s.music_asked = None;
-            eprintln!("nspanel-app: alarm music did not start, its default sound rings");
+    // the music of the alarm ringing: its default sound rings while no music plays (none came within 12 s, or it
+    // stopped 5 s ago), never over it
+    if let Some(asked) = s.music_asked.filter(|_| s.looping == want) {
+        let music = alarm_music_plays();
+        if music {
+            s.music_seen = Some(Instant::now());
+        }
+        let gone = s.music_seen.is_none_or(|t| t.elapsed() >= MUSIC_GRACE);
+        if !music && !s.music_default && gone && asked.elapsed() > Duration::from_secs(12) {
+            s.music_default = true;
+            eprintln!("nspanel-app: alarm music does not play, its default sound rings");
             let default = want.as_deref().and_then(|k| k.rsplit_once('|')).map(|(_, d)| d.to_string()).unwrap_or_else(|| "birds".into());
             let samples = sounds::resolve("auto", &default).unwrap_or_else(|| Arc::new(voice::beep()));
             s.player.play(voice::Sound::Loop(samples));
-            return;
+        } else if music && s.music_default {
+            s.music_default = false;
+            eprintln!("nspanel-app: alarm music plays, its default sound stops");
+            // the media player's stream stopped it as it started; Sendspin's music is mixed under every sound
+            if !media::flowing() {
+                s.player.stop();
+            }
         }
+        return;
     }
     if s.looping == want {
         return;
     }
-    // the music of the alarm before ends with it
+    let level = speaker_volume(s);
+    // the music of the alarm before ends with it, and its quiet start (later music plays at the player's own volume
+    // and mute)
+    s.music_default = false;
+    s.music_seen = None;
     if s.music_asked.take().is_some() || s.looping.as_deref().is_some_and(|k| k.contains(":ma:")) {
+        media::end_ramp();
         media::halt(media::IDLE);
         let entity = ma_player_entity(s);
         if !entity.is_empty() {
-            call("media_player", "media_stop", &entity, json!({}));
+            call_in(s, "media_player", "media_stop", &entity, json!({}));
         }
     }
     s.player.stop();
@@ -2102,7 +2153,7 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
             Some(item) if !entity.is_empty() => {
                 eprintln!("nspanel-app: alarm music {} on {entity}", dev::private(&item));
                 media::prepare_ramp(0.15, 30.0);
-                call("music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
+                call_in(s, "music_assistant", "play_media", &entity, json!({ "media_id": item, "enqueue": "replace" }));
                 s.music_asked = Some(Instant::now());
             }
             _ => {
@@ -2112,6 +2163,16 @@ fn loop_sound(s: &mut UiState, want: Option<String>) {
         }
     }
     s.looping = want;
+    // a ring on a muted panel and a critical alert sound anyway (the interim rule at `MUTED_RING_VOLUME`)
+    if speaker_volume(s) != level {
+        let why = match s.looping.as_deref() {
+            Some(k) if k.starts_with("crit:") => "a critical alert",
+            Some(_) if s.settings.volume == 0 => "a ring on a muted panel",
+            _ => "the panel's volume",
+        };
+        eprintln!("nspanel-app: the speaker at {} % ({why})", speaker_volume(s));
+        apply_volume(s);
+    }
 }
 
 fn ring_timer(ui: &AppWindow, s: &mut UiState, name: String, tint: slint::Color) {
@@ -3088,8 +3149,14 @@ fn camera_target(ui: &AppWindow, v: &Value) -> Target<'static> {
     }
 }
 
+/// Not to be called inside `with_state` (there: `send_on` with the state's own link).
 fn send(cmd: Command) {
     let tx = with_state(|s| s.commands.clone());
+    send_on(tx.as_ref(), cmd);
+}
+
+/// A command on the link to Home Assistant `tx` (none: no Home Assistant).
+fn send_on(tx: Option<&Sender<Command>>, cmd: Command) {
     match tx {
         Some(tx) => {
             let _ = tx.send(cmd);
@@ -3289,8 +3356,14 @@ pub fn send_raw(msg: Value) {
     send(Command::Raw(msg));
 }
 
+/// Not to be called inside `with_state` (there: `call_in`).
 fn call(domain: &str, service: &str, entity_id: &str, data: Value) {
     send(Command::CallService { domain: domain.into(), service: service.into(), entity_id: entity_id.into(), data });
+}
+
+/// A service call from inside `with_state`, on the state's own link (`call` would borrow the state a second time).
+fn call_in(s: &UiState, domain: &str, service: &str, entity_id: &str, data: Value) {
+    send_on(s.commands.as_ref(), Command::CallService { domain: domain.into(), service: service.into(), entity_id: entity_id.into(), data });
 }
 
 fn start_pairing(ui: &AppWindow) {
@@ -4361,7 +4434,7 @@ fn on_setting(ui: &AppWindow, key: &str, value: &str) {
                     s.vol_before_mute = s.settings.volume;
                 }
                 s.settings.volume = new;
-                hw::set_volume(s.settings.volume);
+                apply_volume(s);
                 ui.set_speaker_muted(s.settings.volume == 0);
                 // Short sound at the new level (also for changes from Home Assistant).
                 s.player.play(voice::Sound::Chime);
@@ -4878,7 +4951,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         s.vol_before_mute = s.settings.volume;
                     }
                     s.settings.volume = percent;
-                    hw::set_volume(percent);
+                    apply_volume(s);
                     s.settings.save();
                     let _ = s.device_notify.send(());
                 });
@@ -4965,6 +5038,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ring_tone: String::new(),
             looping: None,
             music_asked: None,
+            music_default: false,
+            music_seen: None,
             mic_muted: mic_muted.clone(),
             wake_words: wake_words.clone(),
             player: player.clone(),

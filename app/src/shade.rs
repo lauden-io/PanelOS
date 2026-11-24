@@ -318,7 +318,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
                     s.vol_before_mute = s.settings.volume;
                 }
                 s.settings.volume = percent;
-                hw::set_volume(percent);
+                crate::apply_volume(s);
                 s.player.play(crate::voice::Sound::Chime);
                 s.settings.save();
                 let _ = s.device_notify.send(());
