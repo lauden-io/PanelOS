@@ -1035,7 +1035,7 @@ fn fetch_screen_without_the_bundle(ui: &AppWindow, window: &MinimalSoftwareWindo
     let mut intro = Intro::new(t0);
     let mut kept = None;
     for i in 0..200u64 {
-        let step = intro.step(ui, t0 + Duration::from_millis(20 * i), ui.get_fetch_on(), false);
+        let step = intro.step(ui, t0 + Duration::from_millis(20 * i), i, ui.get_fetch_on(), false);
         assert_ne!(step, IntroStep::Opens, "the start-up picture opened onto the plain pages");
         if step == IntroStep::Kept {
             kept = Some(i);
@@ -1065,7 +1065,7 @@ fn fetch_screen_without_the_bundle(ui: &AppWindow, window: &MinimalSoftwareWindo
     crate::fetch_screen::refresh(ui, &mut speed, None);
     assert!(!ui.get_fetch_on());
     let t1 = t0 + Duration::from_secs(5);
-    assert_eq!(intro.step(ui, t1, false, true), IntroStep::Opens);
+    assert_eq!(intro.step(ui, t1, 1000, false, true), IntroStep::Opens);
     assert!(!ui.get_intro());
 }
 
@@ -1080,7 +1080,7 @@ fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3
     let mut intro = Intro::new(t0);
     let mut opened = None;
     for i in 0..200u64 {
-        if intro.step(&ui, t0 + Duration::from_millis(20 * i), false, false) == IntroStep::Opens {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), i, false, false) == IntroStep::Opens {
             opened = Some(i * 20);
             break;
         }
@@ -1091,7 +1091,7 @@ fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3
     let mut intro = Intro::new(t0);
     let mut opened = None;
     for i in 0..200u64 {
-        if intro.step(&ui, t0 + Duration::from_millis(20 * i), false, true) == IntroStep::Opens {
+        if intro.step(&ui, t0 + Duration::from_millis(20 * i), i, false, true) == IntroStep::Opens {
             opened = Some(i * 20);
             break;
         }

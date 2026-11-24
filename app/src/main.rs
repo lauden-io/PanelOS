@@ -4784,7 +4784,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else { return };
         // (the fetch screen comes with its timer's next turn; the picture must not open before it)
         let fetching = ui.get_fetch_on() || update::fetch_screen().is_some();
-        let step = steps.borrow_mut().step(&ui, Instant::now(), fetching, update::started());
+        let frames = platform::FRAMES.load(Ordering::Relaxed);
+        let step = steps.borrow_mut().step(&ui, Instant::now(), frames, fetching, update::started());
         if step == handover::IntroStep::Kept {
             if let Some(splash) = splash_go.take() {
                 splash.release();
@@ -4793,7 +4794,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let intro_end = slint::Timer::default();
     let weak = ui.as_weak();
-    // The picture goes once it has opened (StartHandover: at most 900 ms), and the splash with it.
+    // The picture goes once it has opened (StartHandover: 1400 ms), and the splash with it.
     intro_end.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_intro() || !ui.get_intro_visible() {
@@ -4808,7 +4809,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t
             }
         });
-        if from.elapsed() < Duration::from_millis(1000) {
+        if from.elapsed() < Duration::from_millis(1500) {
             return;
         }
         ui.set_intro_visible(false);

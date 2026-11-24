@@ -160,16 +160,25 @@ fn image(l: &Layer) -> slint::Image {
 
 /// Longest time the start-up picture waits for the updater to say whether the panel shows what it fetches.
 const UPDATER_WAIT: Duration = Duration::from_secs(3);
+/// Frames drawn after the last page's before the picture opens (the opening then runs on a renderer past its first
+/// draws of everything).
+const SETTLE_FRAMES: u64 = 3;
+/// Longest time the pages are drawn under the picture (from its first step; the wait for the splash not counted): a
+/// page that takes longer does not keep the panel on the logo.
+const WARM_MOST: Duration = Duration::from_secs(5);
 
 /// The start-up picture after the first frame (the app's intro timer, every 20 ms): every page is drawn once under it
-/// (one a step, at most 1.5 s, the wait for the splash's picture not counted), then it opens onto them, not before
-/// 300 ms after the first frame and 600 ms after the splash's picture stood. While the panel shows what it fetches
-/// (`fetch_screen.rs`, an update's first start without its bundles) the picture stays under that screen, and the
-/// app's frames count as on the screen from then on (the update's health check waits for that).
+/// (the next page only once a frame showed the one before: the first frames on the GPU are slow, so a clock would
+/// leave pages undrawn), a few frames more, then it opens onto them, not before 300 ms after the first frame and
+/// 600 ms after the splash's picture stood. While the panel shows what it fetches (`fetch_screen.rs`, an update's
+/// first start without its bundles) the picture stays under that screen, and the app's frames count as on the screen
+/// from then on (the update's health check waits for that).
 pub struct Intro {
     warm_from: Instant,
     first: Option<Instant>,
     warm_next: i32,
+    /// The frame count when the last page was put under the picture.
+    warm_frame: Option<u64>,
     hold_until: Option<Instant>,
     kept: bool,
 }
@@ -187,7 +196,7 @@ pub enum IntroStep {
 
 impl Intro {
     pub fn new(now: Instant) -> Intro {
-        Intro { warm_from: now, first: None, warm_next: 0, hold_until: None, kept: false }
+        Intro { warm_from: now, first: None, warm_next: 0, warm_frame: None, hold_until: None, kept: false }
     }
 
     /// The first frame's start-up picture: the time spent waiting for the splash, and when its picture stood.
@@ -196,23 +205,36 @@ impl Intro {
         self.hold_until = start.still_at.map(|t| t + Duration::from_millis(600));
     }
 
-    /// One step at `now`; `fetching`: the fetch screen is up; `updater_ready`: the updater has read its notes.
-    pub fn step(&mut self, ui: &AppWindow, now: Instant, fetching: bool, updater_ready: bool) -> IntroStep {
-        use slint::Model;
+    /// One step at `now`, with `frames` UI frames drawn so far; `fetching`: the fetch screen is up; `updater_ready`:
+    /// the updater has read its notes.
+    pub fn step(&mut self, ui: &AppWindow, now: Instant, frames: u64, fetching: bool, updater_ready: bool) -> IntroStep {
+        use slint::{ComponentHandle, Model};
         let first = *self.first.get_or_insert(now);
         let n = ui.get_pages().row_count() as i32;
         let k = self.warm_next;
-        if k < n && now.saturating_duration_since(self.warm_from) < Duration::from_millis(1500) {
-            ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
-            self.warm_next = k + 1;
+        let warming = now.saturating_duration_since(self.warm_from.max(first)) < WARM_MOST;
+        // a frame has shown the page put under the picture last
+        let shown = self.warm_frame.is_none_or(|f| frames > f);
+        if k < n && warming {
+            if shown {
+                ui.set_warm_page(if k == ui.get_page() { -1 } else { k });
+                self.warm_next = k + 1;
+                self.warm_frame = Some(frames);
+            }
+            // a frame also when nothing under the picture changed (a still page: the shown one, or none moving)
+            ui.window().request_redraw();
             return IntroStep::None;
         }
         if !ui.get_intro() {
             return IntroStep::None;
         }
         ui.set_warm_page(-1);
+        let settled = self.warm_frame.is_none_or(|f| frames >= f + SETTLE_FRAMES);
+        if warming && !settled {
+            ui.window().request_redraw();
+        }
         let held = self.hold_until.is_none_or(|t| now >= t);
-        if now.saturating_duration_since(first) < Duration::from_millis(300) || !held {
+        if now.saturating_duration_since(first) < Duration::from_millis(300) || !held || (warming && !settled) {
             return IntroStep::None;
         }
         if fetching {
@@ -227,7 +249,10 @@ impl Intro {
         if !updater_ready && now.saturating_duration_since(first) < UPDATER_WAIT {
             return IntroStep::None;
         }
-        eprintln!("nspanel-app: start-up picture opens ({k} of {n} pages drawn under it)");
+        eprintln!(
+            "nspanel-app: start-up picture opens ({k} of {n} pages drawn under it, {} ms after its first step)",
+            now.saturating_duration_since(first).as_millis()
+        );
         ui.set_intro(false);
         IntroStep::Opens
     }

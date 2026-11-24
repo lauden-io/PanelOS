@@ -65,9 +65,11 @@ export component MorseWrite inherits Rectangle {
 // that give the splash's pixels exactly, so the app's first frame is the
 // splash's last one. It covers the pages while each is drawn once; then the
 // last dot opens onto them: it swells a little while the rest of the logo
-// goes out (200 ms), then a round hole grows from it to past the corners
-// (700 ms, ease-in sine) with the page inside and a Signal ring at its edge
-// that thins and fades. Over a waiting screen (connecting, offline, loading)
+// goes out (300 ms), then a round hole grows from it to past the corners
+// (1100 ms, ease-in sine) with the page inside and a Signal ring at its edge
+// that thins and fades. While it covers, the opening's two rings are drawn
+// under its black ground, so that their first frame is not drawn during the
+// opening. Over a waiting screen (connecting, offline, loading)
 // the mark glides into that screen's mark instead (450 ms), then the picture
 // fades (450 ms, cubic ease-out). Style 1, another picture left on the
 // screen, only fades.
@@ -110,9 +112,11 @@ export component StartHandover inherits Rectangle {
     }
     property <bool> gliding: root.style == 0 && root.glide-y >= 0px;
     property <bool> opens: root.style == 0 && root.going && root.glide-y < 0px;
-    // the opening: hole radius, the ring's width and opacity
-    property <float> p: clamp((root.t - 200) / 700, 0, 1);
-    property <bool> opening: root.opens && root.t >= 200;
+    // the opening: the breath (ms), the hole's growth (ms); the hole radius, the ring's width and opacity
+    property <float> breath: 300;
+    property <float> grow: 1100;
+    property <float> p: clamp((root.t - root.breath) / root.grow, 0, 1);
+    property <bool> opening: root.opens && root.t >= root.breath;
     property <length> dot-size: root.dot.width * 1px;
     property <length> cx: root.dot-x + root.dot-size / 2;
     property <length> cy: root.dot-y + root.dot-size / 2;
@@ -121,12 +125,33 @@ export component StartHandover inherits Rectangle {
     property <float> ring-a: 1 - root.smooth((root.p - 0.55) / 0.4);
     // the glide: the mark moves, the name goes out
     property <length> lift: root.gliding ? (root.glide-y - root.mark-y) * root.cubic-in-out(root.t / 450) : 0px;
-    property <float> rest: root.opens ? 1 - root.smooth(root.t / 200) : root.gliding ? 1 - root.smooth(root.t / 450) : 1;
-    property <float> swell: root.opens ? 1 + 0.25 * root.cubic-out(root.t / 200) : 1;
+    property <float> rest: root.opens ? 1 - root.smooth(root.t / root.breath) : root.gliding ? 1 - root.smooth(root.t / 450) : 1;
+    property <float> swell: root.opens ? 1 + 0.25 * root.cubic-out(root.t / root.breath) : 1;
 
     // the fade (450 ms, cubic ease-out): another picture at once, after the glide over a waiting screen
     opacity: root.style == 1 ? 1 - root.cubic-out(root.t / 450) : root.gliding ? 1 - root.cubic-out((root.t - 450) / 450) : 1;
 
+    // the opening's rings once under the black ground while it covers (their first draws happen here)
+    if root.covering && root.style == 0: Rectangle {
+        Rectangle {
+            x: root.cx - 200px - 800px;
+            y: root.cy - 200px - 800px;
+            width: 2 * (200px + 800px);
+            height: self.width;
+            border-radius: 200px + 800px;
+            border-width: 800px;
+            border-color: #000000;
+        }
+        Rectangle {
+            x: root.cx - 200px;
+            y: root.cy - 200px;
+            width: 400px;
+            height: self.width;
+            border-radius: 200px;
+            border-width: 4px;
+            border-color: #FF4A1C;
+        }
+    }
     if !root.opening: Rectangle { background: #000000; }
     if root.style == 1: Image {
         x: root.picture-x;

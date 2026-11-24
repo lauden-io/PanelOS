@@ -286,3 +286,112 @@ fn a_still_screen_builds_no_element_again() {
         }
     }
 }
+
+/// The start-up picture opening onto the synthwave home page (StartHandover, after the app's steps under the still
+/// picture, `handover::Intro`): every page is drawn under the picture first, also when the first frames are slow (as
+/// the GPU's are: on the panel the old clock-bound steps drew 1 of 8 pages); then every frame of the opening with its
+/// time on the PC's software renderer (whole frames, as the panel's GPU draws them), and the elements built meanwhile
+/// (a page built during the opening costs frames).
+#[test]
+fn the_start_up_picture_opens_without_building_a_page() {
+    use crate::handover::{Intro, IntroStep};
+    use std::time::Instant;
+    let mut screen = Screen::new();
+    screen.home(8);
+    let ui = screen.ui.clone_strong();
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let mut waited = 0;
+    let mut frames = 0u64;
+    let mut warmed = std::collections::BTreeSet::new();
+    // the first frame takes 2 s (on the panel: 2 s between the start-up picture and the first frame on the screen)
+    NOW.with(|n| n.set(n.get() + Duration::from_secs(2)));
+    while intro.step(&ui, t0 + now(), frames, false, true) != IntroStep::Opens {
+        warmed.insert(ui.get_warm_page());
+        // each page's first frame takes 150 ms
+        let drawn = screen.run(Duration::from_millis(20)) as u64;
+        if drawn > 0 {
+            NOW.with(|n| n.set(n.get() + Duration::from_millis(150)));
+        }
+        frames += drawn;
+        waited += 20;
+        assert!(waited < 10_000, "it never opened");
+    }
+    let pages = slint::Model::row_count(&ui.get_pages()) as i32;
+    // every page drawn under the picture (the one shown is drawn in its place: warm page -1)
+    assert!((0..pages).all(|k| k == ui.get_page() || warmed.contains(&k)), "pages drawn under the picture: {warmed:?} of {pages}");
+    let before = screen.instances();
+    let mut frames: Vec<(u64, f64)> = Vec::new();
+    let opened = now();
+    while now() < opened + Duration::from_millis(1700) {
+        slint::platform::update_timers_and_animations();
+        let pixels = &mut screen.pixels;
+        let t = Instant::now();
+        let drawn = screen.window.draw_if_needed(|renderer| {
+            renderer.render(pixels.as_mut_slice(), 480);
+        });
+        if drawn {
+            frames.push(((now() - opened).as_millis() as u64, t.elapsed().as_secs_f64() * 1000.0));
+        }
+        NOW.with(|n| n.set(n.get() + REFRESH));
+    }
+    let built: Vec<_> = screen.instances().into_iter().filter(|t| !before.iter().any(|b| ItemTreeRc::ptr_eq(b, t))).collect();
+    assert!(built.is_empty(), "{} elements built during the opening", built.len());
+    // a frame for every refresh of the opening (300 + 1100 ms)
+    let opening: Vec<&(u64, f64)> = frames.iter().filter(|(at, _)| *at <= 1400).collect();
+    assert!(opening.len() >= 80 && opening.windows(2).all(|w| w[1].0 - w[0].0 <= 17), "a refresh without a frame during the opening");
+    // the page alone, for comparison
+    ui.set_intro_visible(false);
+    let mut page = Vec::new();
+    for _ in 0..30 {
+        screen.window.request_redraw();
+        let pixels = &mut screen.pixels;
+        let t = Instant::now();
+        screen.window.draw_if_needed(|renderer| {
+            renderer.render(pixels.as_mut_slice(), 480);
+        });
+        page.push(t.elapsed().as_secs_f64() * 1000.0);
+        NOW.with(|n| n.set(n.get() + REFRESH));
+    }
+    page.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let ms: Vec<String> = frames.iter().map(|(at, ms)| format!("{at}:{ms:.1}")).collect();
+    eprintln!(
+        "opening after {waited} ms of steps ({} pages drawn under the picture): {} frames, {} elements built; frame at ms: render ms: {}",
+        warmed.len(),
+        frames.len(),
+        built.len(),
+        ms.join(" ")
+    );
+    eprintln!("the page alone: median {:.1} ms, max {:.1} ms", page[page.len() / 2], page[page.len() - 1]);
+}
+
+/// Still pages under the start-up picture: each step that puts a page under it asks for a frame, so the picture does
+/// not wait for something on the page to move before it goes on (it waited up to its 5 s limit).
+#[test]
+fn still_pages_do_not_hold_the_start_up_picture() {
+    use crate::handover::{Intro, IntroStep};
+    use std::time::Instant;
+    let mut screen = Screen::new();
+    let slots: Vec<PageSlot> = (0..4).map(|n| PageSlot { kind: "todo".into(), n, cfg: n, ..Default::default() }).collect();
+    screen.ui.set_pages(ModelRc::new(VecModel::from(slots)));
+    screen.ui.set_page(0);
+    let ui = screen.ui.clone_strong();
+    assert!(crate::handover::set_layers(&ui));
+    ui.set_intro_visible(true);
+    ui.set_intro(true);
+    screen.run(Duration::from_secs(2));
+    assert_eq!(screen.run(Duration::from_secs(2)), 0, "the covered screen is not still: the test says nothing");
+    let t0 = Instant::now();
+    let mut intro = Intro::new(t0);
+    let (mut frames, mut waited) = (0u64, 0u64);
+    while intro.step(&ui, t0 + now(), frames, false, true) != IntroStep::Opens {
+        frames += screen.run(Duration::from_millis(20)) as u64;
+        waited += 20;
+        assert!(waited < 10_000, "it never opened");
+    }
+    eprintln!("4 still pages: opened after {waited} ms of steps, {frames} frames");
+    assert!(waited <= 600, "the start-up picture waited {waited} ms over still pages");
+}
