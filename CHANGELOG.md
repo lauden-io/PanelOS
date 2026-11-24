@@ -18,6 +18,7 @@
 
 ### Calendar
 - The calendars have their colours from Home Assistant: the Calendar colour in a calendar's settings, or the colour its integration gave it (Google Calendar does), colours its dots, event bars and next event in every view and look, and the next event on the PanelOS page. Calendars without one keep the panel's colours; the wall calendar still writes in its pens (#103).
+- The next event (the widget, the clocks' next event line, the clock faces and the screensaver) shows the calendars shown on the first calendar page, in their colours there, unless calendars are chosen for it in the custom page's settings (now also in the next event widget's settings). Before, it showed only calendars chosen there and stayed empty without them.
 
 ### Timers
 - A timer's ring at its full time (a new timer, until its first second has passed) stays in its place: rounded to its drawing steps, its arc could end just past its start and was then drawn around a circle one ring higher, over the tabs (seen with a second synthwave timer).

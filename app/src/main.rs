@@ -1339,12 +1339,12 @@ fn refresh_pages(ui: &AppWindow) {
         if !same_rows(&ui.get_weather_items(), &wx) {
             ui.set_weather_items(crate::pages::new_model("weather_items", wx));
         }
-        // each custom page's next event of its calendars (its entities); the first one's also on the clock faces
+        // each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's
+        // also on the clock faces
         let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
         for n in 0..homes.len().max(1) {
-            let calendars: Vec<String> =
-                homes.get(n).map(pages::entities_of).unwrap_or_default().into_iter().filter(|e| e.starts_with("calendar.")).collect();
-            let event = cal::next_event(&s.states, s.panel_config.as_ref(), &calendars, pages::now());
+            let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
+            let event = cal::next_event(&s.states, &calendars, &tints, pages::now());
             if n == 0 && ui.get_home_event() != event {
                 ui.set_home_event(event.clone());
             }
