@@ -3666,7 +3666,7 @@ class PanelOSPage extends HTMLElement {
     return [
       this._hero("Pages", [h("span", null, this._pname(p)), h("span", null, `${shown} of ${pages.length} shown`), this._syncLine(p)]),
       this._card("Swipe order", {
-        info: "Swipe through the pages in this order; after the last comes the first again. The first is the start page, and a hidden page keeps its settings.",
+        info: "Swipe through the pages in this order; after the last comes the first again. The first is the start page. A page type can be added more than once, and a hidden page keeps its settings.",
         acts: this._btn("Add a page", () => this._openSheet({ kind: "catalogue", panel: p.entry_id }), { cls: "small", icon: "plus", disabled: pages.length >= max, title: pages.length >= max ? `At most ${max} pages` : null }),
       },
       h("div", { class: "plist" }, pages.map((page, i) => {
@@ -4442,7 +4442,7 @@ class PanelOSPage extends HTMLElement {
     const hasKind = (kind) => items.some((w) => w.kind === kind);
     return [
       this._card("Layout", {
-        info: "Drag a widget to move it, or its corner to resize it; tap it for its settings. The panel shows each change at once.",
+        info: "Drag a widget to move it, or its corner to resize it; tap it for its settings. Widgets snap to the 4 × 4 grid and may overlap. The panel shows each change at once.",
         acts: this._btn("Add a widget", () => this._openSheet({ kind: "addWidget", panel: p.entry_id, page: i }), { cls: "small", icon: "plus" }),
       },
       h("div", { class: "wbar" }, sw
@@ -5202,7 +5202,7 @@ class PanelOSPage extends HTMLElement {
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
     u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready && !u.crashing,
-      info: rep.android_kept ? "This panel keeps the stock Android, so an update replaces the running PanelOS: there is no going back to the previous version. If the new one does not start properly, the panel starts Android." : null }) : null,
+      info: rep.android_kept ? "This panel keeps the stock Android, so an update replaces the running PanelOS: there is no going back to the previous version. If the new one does not start properly, the panel starts Android. When the new files do not fit, the panel downloads them after the restart and restarts once more." : null }) : null,
     blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
     !u.supported && !blocked ? this._row("Updates", null, { sub: "Install PanelOS 0.1.0 or later with the command-line tools first; after that it updates from Home Assistant." }) : null,
     status,
@@ -5223,7 +5223,7 @@ class PanelOSPage extends HTMLElement {
       this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
         { sub: "Every panel", info: "Also offers the test versions published on GitHub as pre-releases." }),
       this._row("Your own package", h("span", null, file, this._btn("Upload a package", () => file.click(), { cls: "small", icon: "upload", disabled: Boolean(up) })),
-        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar), uploaded here or put into panelos/updates in the configuration folder. A panel takes only packages signed with a key it trusts: install your own build on it with the command-line tools first." }),
+        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar), uploaded here or put into panelos/updates in the configuration folder. Home Assistant keeps it in its cache folder, which backups leave out. A panel takes only packages signed with a key it trusts: install your own build on it with the command-line tools first." }),
       up ? this._row(up.name, h("span", { class: "muted" }, icon("loading", "spin")), { sub: "Uploading…" }) : null,
       own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") }))));
   }
