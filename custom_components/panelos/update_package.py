@@ -221,8 +221,9 @@ def offer_reason(info: Mapping[str, object], installed: str | None, integration:
         return f"PanelOS {version} is for another panel model ({info.get('model')})."
     if reason := integration_reason(info, integration):
         return reason
+    # only the numbers count, as on the panel: a pre-release of a version (0.1.0-rc.1) updates where the version may
     least = info.get("min_from")
-    if isinstance(least, str) and valid_version(least) and valid_version(installed) and version_key(installed) < version_key(least):
+    if isinstance(least, str) and valid_version(least) and valid_version(installed) and version_key(installed)[0] < version_key(least)[0]:
         return f"PanelOS {version} updates PanelOS {least} or later; this panel runs {installed}. Install {least} first."
     return None
 

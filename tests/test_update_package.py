@@ -145,6 +145,9 @@ class Manifests(unittest.TestCase):
         self.assertIsNone(pkg.offer_reason(info, "0.1.0", "0.1.0"))
         self.assertIn("integration 0.1.0 or later", pkg.offer_reason(info, "0.1.0", "0.0.9"))
         self.assertIn("Install 0.1.0 first", pkg.offer_reason(info, "0.0.9", "0.1.0"))
+        # min_from compares only the numbers, as the panel does: a pre-release of 0.1.0 may have it too
+        self.assertIsNone(pkg.offer_reason(info, "0.1.0-rc.1", "0.1.0"))
+        self.assertIn("Install 0.1.0 first", pkg.offer_reason(info, "0.0.9-rc.1", "0.1.0"))
         self.assertIn("another panel model", pkg.offer_reason({**info, "model": "other"}, "0.1.0", "0.1.0"))
         # an integration or panel version that is not a version (a development build) does not block
         self.assertIsNone(pkg.offer_reason(info, "dev", "dev"))
