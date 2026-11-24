@@ -362,7 +362,7 @@ def waiting(logo, p_img):
     u_img = q(logo.picture(T_DONE, np.full(SIZE, DIM, np.float32)))
     k = int(FADE_S * FPS)
     fade_in = [(q(p_img * (1 - ease(f / k)) + u_img * ease(f / k)), 1) for f in range(1, k)] + [(u_img, 1)]
-    x0, x1, _, _ = sr.bounds(logo.word)
+    x0, _, x1, _ = sr.bounds(logo.word)
     x_from, x_to = WORD_X + x0 * WORD_K - 3 * BAND, WORD_X + x1 * WORD_K + 3 * BAND
     loop = []
     steps = int(SWEEP_S * FPS / LOOP_STEP)
@@ -370,6 +370,10 @@ def waiting(logo, p_img):
         xc = x_from + (x_to - x_from) * f / steps
         loop.append((q(logo.picture(T_DONE, DIM + (1 - DIM) * np.exp(-((xs - xc) / BAND) ** 2))), LOOP_STEP))
     loop.append((u_img, int(PAUSE_S * FPS)))        # ends on the dimmed picture: loops without a seam
+    # the band crosses the whole name: in the middle of its pass it lights the name's middle
+    lit = loop[steps // 2][0][int(WORD_BASE) - 30:int(WORD_BASE), :].astype(int).sum(axis=(0, 2))
+    left, right = WORD_X + x0 * WORD_K, WORD_X + x1 * WORD_K
+    assert abs(int(np.argmax(lit)) - (left + right) / 2) < (right - left) / 4, "the light band misses the name"
     return fade_in, loop
 
 
