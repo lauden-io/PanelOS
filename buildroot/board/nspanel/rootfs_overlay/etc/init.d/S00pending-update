@@ -10,6 +10,10 @@
 # With the stock Android kept, the boot command says recovery again once the new version is written (it is the only
 # PanelOS left): such a start brings it up directly, and nothing is done here. A normal start (the boot command says
 # recovery) costs one read of the misc partition.
+#
+# A note whose image is the one that runs (both partitions hold the same system: an update that wrote the running
+# system again, as the updater did before such a stage counted as installed) has nothing to go on into: nothing is
+# done here, and the app counts that update as installed.
 
 MNT=/mnt/persist
 NOTE=$MNT/nspanel/update/trying.json
@@ -54,8 +58,10 @@ version=""
 if [ -f "$NOTE" ] && grep -q '"phase":"ready"' "$NOTE"; then
 	id=$(sed -n 's/.*"id":"\([0-9a-f]*\)".*/\1/p' "$NOTE")
 	version=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$NOTE")
+	if [ "$id" = "$running" ]; then
+		log "PanelOS $version waits for its restart, but it is the system that runs: nothing to go on into"
 	# the new version in recovery, not the one that runs: from now on the note says this start went on
-	if [ -n "$id" ] && [ "$id" != "$running" ] && holds_id "$recovery" "$id" &&
+	elif [ -n "$id" ] && holds_id "$recovery" "$id" &&
 		sed -i 's/"phase":"ready"/"phase":"unasked"/' "$NOTE" && sync && grep -q '"phase":"unasked"' "$NOTE"; then
 		log "PanelOS $version waits for its restart: going straight on into it (one-shot test start)"
 		umount "$MNT"

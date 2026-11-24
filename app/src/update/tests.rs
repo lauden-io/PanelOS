@@ -1039,14 +1039,16 @@ fn older_versions_are_refused() {
         // the way down is the roll back
         assert!(u.status.rollback_available);
     }
-    // the running version itself may be installed again (a repair of the slots)
+    // the running version itself is not refused: its system runs already, so nothing is written (the previous version
+    // stays in boot for Roll back; staging_the_system_that_runs_installs_nothing)
     let d = temp("older-same");
     let mut ha = FakeHa::default();
     v1.serve(&mut ha, 1);
     let mut u = panel(&d, &v1, &v0.image(), ha);
     u.startup();
     stage(&mut u, "0.1.1");
-    assert_eq!(u.status.state, State::ReadyToRestart, "{:?}", u.status.error);
+    assert_eq!(u.status.state, State::Installed, "{:?}", u.status.error);
+    assert!(u.status.same_image.is_some() && u.status.rollback_available);
     // and a release after its own pre-release
     let d = temp("older-pre");
     let mut ha = FakeHa::default();
@@ -1448,4 +1450,178 @@ fn with_the_stock_android_kept_a_power_cut_while_ready_starts_the_new_version() 
     u.command(Command::Restart { now: true, within: None });
     u.tick(false);
     assert_eq!(u.sys.restarts, vec![true]);
+}
+
+/// Another build of the same version number: its own kernel, so its own image and id.
+fn rebuilt(v: &'static str, ui: &[u8]) -> Version {
+    let mut r = version(v, ui);
+    r.kernel = format!("kernel of {v}, built again").repeat(300).into_bytes();
+    r.manifest = manifest_for(v, "0.1.0", &r.kernel, &r.ramdisk, ui, &r.web);
+    r
+}
+
+/// A panel that runs 0.1.1 from recovery (installed by an update and committed), 0.1.0 in boot.
+fn installed(name: &str) -> (Dir, Updater<Fake, FakeHa>, Version, Version) {
+    let (d, mut u, v0, v1) = ready(name);
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: true });
+    assert_eq!(n.status.state, State::Installed);
+    (d, n, v0, v1)
+}
+
+#[test]
+fn staging_the_system_that_runs_installs_nothing() {
+    let (_d, mut u, v0, v1) = installed("same-stage");
+    let (boot, recovery) = (u.sys.boot.clone(), u.sys.recovery.clone());
+    let sets = |u: &Updater<Fake, FakeHa>| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(u.paths.system()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        v.sort();
+        v
+    };
+    let sets_before = sets(&u);
+    u.sys.boot_writes = 0;
+    u.fetch.requests.borrow_mut().clear();
+    stage(&mut u, "0.1.1");
+    // nothing written: the previous version stays in boot (and its set), recovery as it was, still the default
+    assert_eq!(u.status.state, State::Installed, "{:?}", u.status.error);
+    assert_eq!(u.status.error, None);
+    assert!(u.sys.boot == boot && u.sys.recovery == recovery && u.sys.boot_writes == 0);
+    assert!(u.sys.bcb && u.sys.restarts.is_empty() && note(&u).is_none());
+    assert_eq!(sets(&u), sets_before, "the sets as they were");
+    assert!(!u.paths.staging("0.1.1").exists());
+    assert!(u.status.rollback_available, "Roll back to 0.1.0 is still there");
+    // only the manifest and its signature were fetched
+    let fetched: Vec<String> = u.fetch.requests.borrow().iter().map(|(url, _)| url.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(fetched, ["manifest.json", "manifest.sig"]);
+    // the report says so, with the version and when (the integration's history notes it once)
+    let r = u.status.to_json();
+    assert_eq!((r["state"].as_str(), r["target"].as_str()), (Some("installed"), Some("0.1.1")));
+    assert_eq!(r["same_image"]["version"], "0.1.1");
+    assert_eq!(r["same_image"]["time"].as_u64(), Some(u.sys.now()));
+    assert!(u.notice.is_none());
+    // kept across an app start; a real update clears it
+    let mut u = after_restart(u, &v1, "boot-2");
+    assert_eq!(u.status.state, State::Installed);
+    assert_eq!(u.status.same_image.as_ref().map(|(v, _)| v.as_str()), Some("0.1.1"));
+    let v2 = version("0.1.2", b"ui");
+    let mut ha = FakeHa::default();
+    v2.serve(&mut ha, 1);
+    u.fetch = ha;
+    stage(&mut u, "0.1.2");
+    assert_eq!(u.status.state, State::ReadyToRestart);
+    assert_eq!(u.status.to_json()["same_image"], Value::Null);
+    let _ = v0;
+
+    // with the stock Android kept: the same, nothing written over the running version
+    let d = temp("same-stage-android");
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v1, &android_image(), ha);
+    u.startup();
+    let recovery = u.sys.recovery.clone();
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Installed, "{:?}", u.status.error);
+    assert!(u.sys.recovery == recovery && u.sys.bcb && note(&u).is_none());
+}
+
+#[test]
+fn the_system_that_runs_with_other_bundles_is_refused() {
+    let (_d, mut u, _v0, v1) = installed("same-other-bundles");
+    // the same kernel and ramdisk (the same system), another UI bundle
+    let other = Version { v: "0.1.1", kernel: v1.kernel.clone(), ramdisk: v1.ramdisk.clone(), ui: b"ui changed".to_vec(), web: v1.web.clone(), manifest: manifest_for("0.1.1", "0.1.0", &v1.kernel, &v1.ramdisk, b"ui changed", &v1.web) };
+    let mut ha = FakeHa::default();
+    other.serve(&mut ha, 1);
+    u.fetch = ha;
+    let (boot, recovery) = (u.sys.boot.clone(), u.sys.recovery.clone());
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::Failed);
+    let err = u.status.error.clone().unwrap();
+    assert!(err.contains("has the system this panel runs already") && err.contains("a version of its own"), "{err}");
+    assert!(u.sys.boot == boot && u.sys.recovery == recovery && u.sys.bcb);
+    assert_eq!(std::fs::read(u.paths.set("0.1.1").join("panelos-ui.squashfs")).unwrap(), b"ui", "the running set as it was");
+}
+
+/// What an updater from before left after staging the system that runs: that system in both partitions, the boot
+/// command clear, the note "ready" with the running id (live test 2, 0.1.0-t5 over 0.1.0-t5).
+fn same_image_in_both_partitions(name: &str, phase: &str) -> (Dir, Updater<Fake, FakeHa>, Version) {
+    let (d, mut u, _v0, v1) = installed(name);
+    u.sys.boot = u.sys.recovery.clone();
+    u.sys.bcb = false;
+    let mut w = Note {
+        version: "0.1.1".into(),
+        from: "0.1.1".into(),
+        id: v1.id(),
+        phase: phase.into(),
+        boot_id: "boot-2".into(),
+        time: 1,
+        android_kept: false,
+        bundles_later: false,
+        plan: Plan { postponed: Some("off".into()), ..Plan::default() },
+        choice: None,
+    };
+    w.choice = Some(Choice { id: 1, what: "later".into(), card: Some(Card::Countdown), at: None, time: 2 });
+    write_json(&u.paths.notes.join("trying.json"), &w).unwrap();
+    let _ = std::fs::remove_file(u.paths.notes.join("last.json"));
+    (d, u, v1)
+}
+
+#[test]
+fn a_note_of_the_system_that_runs_in_both_partitions_counts_as_installed() {
+    // a plain restart (BCB clear: boot), the one-shot start into recovery that the app's own go-on made, and the
+    // update's own restart: no restart, no failure, no notice; recovery the default again (S41testboot's wait ends)
+    for phase in ["ready", "unasked", "restarting"] {
+        let (_d, u, v1) = same_image_in_both_partitions(&format!("same-note-{phase}"), phase);
+        let n = after_restart(u, &v1, "boot-3");
+        assert!(n.sys.restarts.is_empty(), "{phase}: restarted {:?}", n.sys.restarts);
+        assert_eq!(n.status.state, State::Installed, "{phase}: {:?}", n.status.error);
+        assert_eq!(n.status.error, None);
+        assert!(n.notice.is_none(), "{phase}");
+        assert!(note(&n).is_none(), "{phase}: the note stays");
+        assert!(n.sys.bcb, "{phase}: recovery (the same system) is the default again");
+        assert_eq!(n.status.to_json()["same_image"]["version"], "0.1.1");
+        let last: Last = read_json(&n.paths.notes.join("last.json")).unwrap();
+        assert!(last.result == "installed" && last.same_image);
+        // and so after the next app start
+        let again = after_restart(n, &v1, "boot-3");
+        assert_eq!(again.status.state, State::Installed);
+    }
+    // a write of it that stopped half way: no failure either, but recovery does not become the default
+    let (_d, u, v1) = same_image_in_both_partitions("same-note-writing", "writing");
+    let n = after_restart(u, &v1, "boot-3");
+    assert_eq!(n.status.state, State::Installed);
+    assert!(!n.sys.bcb && note(&n).is_none() && n.notice.is_none());
+}
+
+#[test]
+fn a_failed_build_of_the_same_version_names_no_version_to_go_back_to() {
+    let (_d, mut u, _v0, v1) = installed("same-version-build");
+    let v1b = rebuilt("0.1.1", b"ui");
+    assert_ne!(v1b.id(), v1.id());
+    let mut ha = FakeHa::default();
+    v1b.serve(&mut ha, 1);
+    u.fetch = ha;
+    stage(&mut u, "0.1.1");
+    assert_eq!(u.status.state, State::ReadyToRestart, "another build is an update: {:?}", u.status.error);
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    // its test start never logged in to Home Assistant: S41testboot restarted into boot (the build that ran before)
+    let mut n = after_restart(u, &v1b, "boot-3");
+    assert_eq!(n.status.state, State::Testing);
+    n.health(Health { wifi: true, ha: false, frame: true, bundles: true });
+    n.sys.bcb = false;
+    let back = after_restart(n, &v1, "boot-4");
+    assert_eq!(back.status.state, State::Failed);
+    let err = back.status.error.clone().unwrap();
+    assert!(err.contains("went back to the build of PanelOS 0.1.1 it ran before"), "{err}");
+    assert!(!err.contains("went back to 0.1.1"), "{err}");
+    // the other failure texts: interrupted while written, restarted before it was tried
+    for (phase, want) in [("writing", "interrupted while it was being written"), ("ready", "restarted before PanelOS 0.1.1 was tried")] {
+        let w = Note { version: "0.1.1".into(), from: "0.1.1".into(), id: v1b.id(), phase: phase.into(), boot_id: "boot-4".into(), time: 1, android_kept: false, bundles_later: false, plan: Plan::default(), choice: None };
+        let reason = back.failure_reason(&w);
+        assert!(reason.contains(want) && reason.contains("the build of PanelOS 0.1.1 it ran before") && !reason.contains("went back to 0.1.1"), "{reason}");
+    }
 }
