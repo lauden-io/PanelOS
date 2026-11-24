@@ -350,6 +350,7 @@ fn test_state() -> crate::UiState {
         looping: None,
         music_asked: None,
         music_default: false,
+        music_seen: None,
         mic_muted: Default::default(),
         wake_words: Default::default(),
         player: std::sync::Arc::new(crate::voice::Player::new()),
@@ -641,10 +642,10 @@ fn an_alarm_whose_music_does_not_come_rings_its_default_sound_after_12_s() {
     sendspin_music(false);
     ring_music_alarm(&ui);
     assert_eq!(service_calls(&rx), [play_music()]);
-    // 11 s: still waiting for the music
+    // 11 s: still waiting for the music (no music seen: the 12 s count alone)
     crate::with_state(|s| s.music_asked = Some(ago(11)));
     crate::update_clock(&ui);
-    assert!(!default_sound_rings());
+    assert!(!default_sound_rings() && crate::with_state(|s| s.music_seen.is_none()));
     crate::with_state(|s| s.music_asked = Some(ago(13)));
     crate::update_clock(&ui);
     // the default sound rings in its place (the ring goes on; nothing more is asked of Music Assistant)
@@ -673,8 +674,15 @@ fn an_alarm_whose_music_plays_through_sendspin_rings_no_default_sound_over_it() 
         crate::update_clock(&ui);
         assert!(!default_sound_rings(), "{secs} s");
     }
-    // the music ends while the alarm still rings: the default sound goes on in its place, until music plays again
+    // the music stops while the alarm still rings: 5 s later the default sound goes on in its place (a new stream
+    // between two tracks rings nothing), until music plays again
     sendspin_music(false);
+    crate::update_clock(&ui);
+    assert!(!default_sound_rings());
+    crate::with_state(|s| s.music_seen = Some(ago(4)));
+    crate::update_clock(&ui);
+    assert!(!default_sound_rings());
+    crate::with_state(|s| s.music_seen = Some(ago(6)));
     crate::update_clock(&ui);
     assert!(default_sound_rings());
     sendspin_music(true);

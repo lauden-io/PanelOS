@@ -28,7 +28,7 @@
 - A timer's ring at its full time (a new timer, until its first second has passed) stays in its place: rounded to its drawing steps, its arc could end just past its start and was then drawn around a circle one ring higher, over the tabs (seen with a second synthwave timer).
 - Without a timers page in the page list, the temporary timers page a ring opened goes after Stop also when the panel left it without a swipe, and a change of the panel's settings during the ring no longer sends the panel to the first page while the temporary page is the last one (#92).
 - An alarm with music from Music Assistant no longer stops the app when it starts or stops ringing: the app stopped and started again, and the music never played.
-- An alarm's default sound rings only while none of its music plays: music Music Assistant plays through Sendspin counts too, and music that comes late stops the default sound.
+- An alarm's default sound rings only while none of its music plays: music Music Assistant plays through Sendspin counts too, and music that comes late stops the default sound. After the music stopped, the default sound waits 5 s, so a new stream between two tracks rings nothing.
 - An alarm's music rises from quiet over 30 s also when Music Assistant plays it through Sendspin, counted from its first audio; the quiet start ends with the ring.
 
 ### Keyboard
