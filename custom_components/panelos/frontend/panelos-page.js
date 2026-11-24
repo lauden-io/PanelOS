@@ -3924,9 +3924,9 @@ class PanelOSPage extends HTMLElement {
           { info: "On: the sun and the moon stand where they really are in the sky. Off: they keep a fixed place." }),
           // the panel's own switches (its entities): the same on every weather page of the panel
           BACKGROUNDS[cur].theme <= 2 ? this._row("Rain on the glass", this._toggle(ps.rain_on_glass !== false, (v) => this._command(p, "rain_on_glass", v), { label: "Rain on the glass" }),
-            { info: "Raindrops on the glass when it rains, on photo backgrounds. Applies to every page of the panel." }) : null,
+            { info: "Raindrops on the glass when it rains. One setting for all of this panel's photo backgrounds." }) : null,
           this._row("Lightning", this._toggle(ps.lightning !== false, (v) => this._command(p, "lightning", v), { label: "Lightning" }),
-            { info: "Flashes and bolts in thunderstorms; turn them off if they disturb anyone. Applies to every page of the panel." })));
+            { info: "Flashes and bolts in thunderstorms, on the photo, drawn and line backgrounds; turn them off if they disturb anyone. One setting for all of them on this panel." })));
     }
     const looks = LOOKS[page.kind] || [];
     if (looks.length < 2) return null;
@@ -4156,7 +4156,7 @@ class PanelOSPage extends HTMLElement {
             gname ? h("small", null, `Group: ${gname}`) : null)] : [icon("plus"), "Add"]));
     }
     return [this._card("Tiles", {
-      info: `Tap a tile to choose what it controls${desk ? " and its label" : ""}; drag the handle to move it. A page holds ${TILES_MAX} tiles; for more, add another Quick controls page. On the panel, a long press opens the details.`,
+      info: `Tap a tile to choose what it controls${desk ? " and its label" : ""}; drag the handle to move it. A page holds ${TILES_MAX} tiles; for more, add another Quick controls page. On the panel, a long press on ${deck ? "the name plate under a switch" : desk ? "the name tape under a fader" : "a tile"} opens its details.`,
       acts: this._btn("Fill from the room", () => this._fillTiles(p, i), { cls: "small", icon: "home-outline", disabled: !this._pareaId(p) || ents.length >= max, title: this._pareaId(p) ? null : "The panel has no area in Home Assistant" }),
     }, h("div", { class: "tilegrid", style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } }, slots)),
     deck ? this._card("Groups", {
