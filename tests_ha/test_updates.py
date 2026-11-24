@@ -373,7 +373,7 @@ async def test_own_package(hass, hass_ws_client, hass_client, hass_read_only_acc
     await hass.async_block_till_done()
     state = hass.states.get(eid)
     assert state.attributes["latest_version"] == "0.1.0"
-    assert "Signed by a key this panel does not trust" in state.attributes["release_summary"]
+    assert "Signed with a key this panel does not trust" in state.attributes["release_summary"]
     # its builder's key: offered (checked again with the keys it reports now)
     await panel.report(**report(keys=[{"name": "release", "ed25519": b64(other_public)}, {"name": "builder", "ed25519": b64(builder_public)}]))
     await hass.async_block_till_done()
@@ -504,10 +504,10 @@ async def test_auto_update_at_a_time_i_pick(hass, hass_ws_client, hass_client, a
     show = await panel.show()
     assert show["action"] == "restart" and show["when"] == "now" and "card" not in show
     assert history(hass)[-1] == "Restarted from Home Assistant."
-    assert history(hass)[:2] == ["Downloaded automatically.", "Ready on the panel, waiting for its restart."]
+    assert history(hass)[:2] == ["Downloaded automatically.", "Ready, waiting for the restart."]
     # the panel's state reported again after Home Assistant's restart (no report before it): not logged twice
     hass.data["panelos"]["updates"].reported(entry.runtime_data, None)
-    assert history(hass).count("Ready on the panel, waiting for its restart.") == 1
+    assert history(hass).count("Ready, waiting for the restart.") == 1
 
 
 async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
@@ -533,8 +533,8 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
     assert data["report"]["restart"] == {"card": None, "at": None, "picked": None, "postponed": "off"}
     assert history(hass) == [
         "Download started from Home Assistant.",
-        "Ready on the panel, waiting for its restart.",
-        "Countdown on the panel: postponed. It restarts only from Home Assistant.",
+        "Ready, waiting for the restart.",
+        "Countdown on the panel: postponed until a restart from Home Assistant.",
     ]
     # weeks later a power cut: the panel goes straight on into the new version and reports it from there
     await panel.report(**report(installed="0.2.0-dev.1", state="testing", target="0.2.0-dev.1",
@@ -543,8 +543,8 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
                                 choice={"id": 2, "what": "unasked", "time": 1_800_000_100}))
     await hass.async_block_till_done()
     assert history(hass)[-2:] == [
-        "The panel restarted on its own (power cut or other) and went straight on to PanelOS 0.2.0-dev.1.",
-        "Installed. The health check passed.",
+        "The panel restarted on its own (a power cut, for example) and started the new version.",
+        "Installed; it started properly.",
     ]
 
     # a window: the countdown card in it; "later" waits for the next window; no quiet moment in one; a failure
@@ -557,7 +557,7 @@ async def test_update_history_off_and_window(hass, hass_ws_client, hass_client, 
     await panel.report(**{**rep, "state": "failed", "error": "PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1."})
     await hass.async_block_till_done()
     assert history(hass)[-4:] == [
-        "Ready on the panel, waiting for its restart.",
+        "Ready, waiting for the restart.",
         "Countdown on the panel in the 01:00\u201303:00 window: postponed to the next window.",
         "No quiet moment in the 01:00\u201303:00 window; waiting for the next one.",
         "Failed: PanelOS 0.2.0-dev.2 did not start on this panel; the panel went back to 0.2.0-dev.1. Still running PanelOS 0.2.0-dev.1.",
@@ -608,7 +608,7 @@ async def test_android_kept_no_rollback_no_cancel_once_written(hass, hass_ws_cli
 
 async def test_the_system_that_runs_already_and_another_build_of_it(hass, hass_ws_client, tmp_path):
     """A stage of the system the panel runs installs nothing: one plain history line per stage, the result says so, no
-    "health check" line. Another build of the same version that failed: no "it runs PanelOS x" after "the update to x"."""
+    second "installed" line. Another build of the same version that failed: no "it runs PanelOS x" after "the update to x"."""
     entry = await setup(hass, tmp_path)
     panel = Sim(await hass_ws_client(hass))
     await panel.subscribe()
@@ -618,10 +618,10 @@ async def test_the_system_that_runs_already_and_another_build_of_it(hass, hass_w
     same = {"version": "0.1.1", "time": 1_800_000_000}
     await panel.report(**report(**runs, state="installed", target="0.1.1", same_image=same))
     await hass.async_block_till_done()
-    line = "PanelOS 0.1.1 already runs on the panel: nothing to install."
+    line = "Already running on the panel: nothing to install."
     assert history(hass).count(line) == 1, history(hass)
     # (the one before is the install of 0.1.1 itself)
-    assert history(hass).count("Installed. The health check passed.") == 1, history(hass)
+    assert history(hass).count("Installed; it started properly.") == 1, history(hass)
     result = hass.data["panelos"]["updates"].page_panel(entry.runtime_data)["result"]
     assert result["ok"] and result["same"] and result["version"] == "0.1.1"
     # reported again (a reconnect): not noted twice; another such stage later: noted again
@@ -681,8 +681,8 @@ async def test_an_update_restarting_away_and_its_app_crashing(hass, hass_ws_clie
     assert data["busy"] is False and data["crashing"] == {"version": "0.1.1", "count": 2, "step": "testing"}
     state = hass.states.get(entity_id(hass))
     assert state.attributes["in_progress"] is False
-    assert "PanelOS 0.1.1 is not running properly: its app crashed 2 times since the update's restart." == state.attributes["release_summary"]
-    line = "The app of PanelOS 0.1.1 crashed after the update's restart."
+    assert "PanelOS 0.1.1 is not running properly: its app has crashed 2 times since the restart." == state.attributes["release_summary"]
+    line = "Its app crashed after the restart."
     assert history(hass).count(line) == 1
     page = Sim(await hass_ws_client(hass))
     answer = await page.call(type="panelos/page/update", action="install", entry_id=entry.entry_id, version="0.1.1")

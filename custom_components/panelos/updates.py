@@ -100,12 +100,10 @@ RESTING = frozenset({"idle", "installed", "failed"})
 RESTART_STEPS = frozenset({"restarting", "testing", "repairing"})
 
 NO_UPDATES = (
-    "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the "
-    "command-line tools first; after that it updates from here."
+    "Install PanelOS 0.1.0 or later with the command-line tools first; after that it updates from Home Assistant."
 )
 FOREIGN_KEY = (
-    "Signed by a key this panel does not trust. A self-built image goes onto a panel with the command-line tools; "
-    "after that the panel updates from here with packages of the same builder."
+    "Signed with a key this panel does not trust: install your own build on it with the command-line tools first."
 )
 
 
@@ -828,7 +826,7 @@ class Updates:
         else:
             candidate = self._candidates().get(version)
             if candidate is None:
-                raise HomeAssistantError(f"PanelOS {version} is neither among the releases on GitHub nor among the packages here.")
+                raise HomeAssistantError(f"PanelOS {version} is not on GitHub or among the packages here.")
             if reason := self._reason(panel, candidate):
                 raise HomeAssistantError(reason)
         if not panel.connected:
@@ -889,8 +887,8 @@ class Updates:
         if rep["state"] == "ready_to_restart" and rep.get("android_kept"):
             # with the stock Android kept the new version is written over the running one: nothing to go back to
             raise HomeAssistantError(
-                f"PanelOS {rep.get('target') or 'the new version'} is already written over the version {self._name(panel)} runs "
-                "(with the stock Android kept there is room for one PanelOS only), so it cannot be cancelled; it starts with the restart."
+                f"PanelOS {rep.get('target') or 'the new version'} is already written over the version {self._name(panel)} runs, "
+                "so it cannot be cancelled; it starts with the next restart."
             )
         pdata = self._pdata(panel.entry.entry_id)
         pdata.pop("restart_at", None)
@@ -954,7 +952,7 @@ class Updates:
                     pdata.pop(key, None)
                 self._save()
                 self._dismiss(panel)
-                self._log(panel, f"PanelOS {version} already runs on the panel: nothing to install.", version)
+                self._log(panel, "Already running on the panel: nothing to install.", version)
         elif state == "failed":
             error = new.get("error") or "The update did not finish."
             last = pdata.get("result") or {}
@@ -983,12 +981,12 @@ class Updates:
                 pdata["result"] = {"version": new.get("installed"), "ok": True, "error": None, "at": dt_util.utcnow().isoformat()}
                 self._dismiss(panel)
                 self._log_choice(panel, new)
-                self._log(panel, "Installed. The health check passed.", new.get("installed"))
+                self._log(panel, "Installed; it started properly.", new.get("installed"))
             for key in ("manual", "restart_at", "sent"):
                 pdata.pop(key, None)
             self._save()
         elif state == "ready_to_restart" and (was != "ready_to_restart" or (old or {}).get("target") != new.get("target")):
-            self._log(panel, "Ready on the panel, waiting for its restart.", new.get("target"), once=True)
+            self._log(panel, "Ready, waiting for the restart.", new.get("target"), once=True)
             self._ready(panel)
         # the update history: the choices on the panel's card (and what it did by itself)
         self._log_choice(panel, new)
@@ -1005,7 +1003,7 @@ class Updates:
                 self.hass.async_create_task(self._async_reverify(), eager_start=False)
         crash = self.crashing(panel)
         if crash and not (old or {}).get("crashes"):
-            self._log(panel, f"The app of PanelOS {crash['version']} crashed after the update's restart.", crash["version"], once=True)
+            self._log(panel, "Its app crashed after the restart.", crash["version"], once=True)
         if state == "repairing" and new.get("target") and new["target"] not in self.data["packages"] and self._release(new["target"]):
             self.hass.async_create_background_task(self._async_fetch_quietly(new["target"]), f"panelos fetch {new['target']}")
         if old is None or any(old.get(k) != new.get(k) for k in ("installed", "slots", "target")):
@@ -1055,7 +1053,7 @@ class Updates:
         head = f"Countdown on the panel in the {mode['from']}–{mode['to']} window" if in_window else "Countdown on the panel"
         text = None
         if what == "unasked":
-            text = f"The panel restarted on its own (power cut or other) and went straight on to PanelOS {version}."
+            text = "The panel restarted on its own (a power cut, for example) and started the new version."
         elif what == "time":
             text = "Restarted at the time picked."
         elif card == "ask":
@@ -1068,7 +1066,7 @@ class Updates:
         elif what == "timeout":
             text = f"{head}: no answer, restarted."
         elif what == "later":
-            text = f"{head}: postponed to the next window." if in_window else f"{head}: postponed. It restarts only from Home Assistant."
+            text = f"{head}: postponed to the next window." if in_window else f"{head}: postponed until a restart from Home Assistant."
         if text:
             self._log(panel, text, version)
         else:

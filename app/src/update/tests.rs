@@ -482,7 +482,7 @@ fn every_check_seen_but_not_all_at_once_says_which_was_lost() {
     n.health(Health { wifi: false, ha: false, frame: true, bundles: true, crash_loop: false });
     let err = after_restart(n, &v0, "boot-3").status.error.unwrap();
     assert!(err.contains("lost the Wi-Fi and its Home Assistant connection before all its checks passed"), "{err}");
-    assert!(!err.contains("default system"), "{err}");
+    assert!(!err.contains("become the default"), "{err}");
 }
 
 #[test]
@@ -497,7 +497,7 @@ fn a_boot_command_that_cannot_be_set_is_the_reason_given() {
     let err = back.status.error.clone().unwrap();
     assert_eq!(
         err,
-        "PanelOS 0.1.1 passed its checks but could not make itself the default system (nspanel-bootmode open: misc not written); the panel went back to 0.1.0."
+        "PanelOS 0.1.1 passed its checks but could not become the default (nspanel-bootmode open: misc not written); the panel went back to 0.1.0."
     );
     // set at the next try: committed as usual
     let (_d, mut n, _, _) = test_start("bcb-later");
@@ -684,7 +684,7 @@ fn space_and_size_checks() {
     u.startup();
     assert_eq!(u.status.slot, None);
     stage(&mut u, "0.1.1");
-    assert!(u.status.error.as_ref().unwrap().contains("cannot tell which partition"));
+    assert!(u.status.error.as_ref().unwrap().contains("built without update support"));
 }
 
 #[test]
@@ -878,7 +878,7 @@ fn a_damaged_bundle_is_fetched_again() {
     u.startup();
     u.check_set();
     assert_eq!(u.status.state, State::Repairing);
-    assert!(u.status.error.as_ref().unwrap().contains("retrying in 10 minutes"));
+    assert!(u.status.error.as_ref().unwrap().contains("trying again in 10 minutes"));
     // between its tries a repair does not keep the CPU's top clock
     assert!(!u.check_set_due() && !u.status.state.holds_clock());
 }
@@ -1393,7 +1393,7 @@ fn with_the_stock_android_kept_a_full_update_may_still_not_fit() {
     stage(&mut u, "0.1.1");
     assert_eq!(u.status.state, State::Failed);
     let err = u.status.error.clone().unwrap();
-    assert!(err.contains("Not enough space") && err.contains("even once the bundles of 0.1.0 are removed"), "{err}");
+    assert!(err.contains("Not enough space") && err.contains("even without the files of 0.1.0"), "{err}");
     assert_eq!((u.sys.recovery.clone(), u.sys.boot.clone()), before, "nothing written");
     assert!(u.sys.bcb && note(&u).is_none());
     assert!(u.paths.old_bundles[1..].iter().all(|f| f.exists()), "nothing removed");
