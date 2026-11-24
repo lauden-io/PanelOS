@@ -146,7 +146,7 @@ fn a_simulated_android_update_that_fails_starts_the_boot_partition_as_it_was() {
     let recovery = back.sys.recovery.clone();
     stage(&mut back, "0.1.1");
     assert_eq!(back.status.state, State::Failed);
-    assert!(back.status.error.as_deref().unwrap_or_default().contains("cannot tell which partition"), "{:?}", back.status.error);
+    assert!(back.status.error.as_deref().unwrap_or_default().contains("built without update support"), "{:?}", back.status.error);
     assert!(back.sys.recovery == recovery, "recovery was written");
     back.command(Command::Rollback);
     assert!(back.sys.restarts.is_empty());

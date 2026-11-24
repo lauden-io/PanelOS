@@ -999,14 +999,14 @@ impl<S: System, F: Fetch> Updater<S, F> {
             return format!("The update to {} was interrupted while it was being written (a restart or a power cut); {back}. Install it again.", note.version);
         }
         if note.phase == "ready" {
-            return format!("The panel restarted before PanelOS {} was tried, and the written image is no longer there; {back}. Install it again.", note.version);
+            return format!("The panel restarted before PanelOS {} was tried, and the new version is gone; {back}. Install it again.", note.version);
         }
         let h: Option<HealthSeen> = read_json(&self.paths.notes.join("health.json"));
         let Some(h) = h.filter(|h| h.version == note.version) else {
             return format!("PanelOS {} did not start on this panel; {back}.", note.version);
         };
         if let Some(e) = &h.default_failed {
-            return format!("PanelOS {} passed its checks but could not make itself the default system ({e}); {back}.", note.version);
+            return format!("PanelOS {} passed its checks but could not become the default ({e}); {back}.", note.version);
         }
         if h.crash_loop {
             return format!("The app of PanelOS {} kept stopping at its start; {back}.", note.version);
@@ -1022,7 +1022,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             missing.push("show its screen");
         }
         if !h.bundles {
-            missing.push("mount its UI and web bundles");
+            missing.push("load its files");
         }
         if missing.is_empty() {
             // every check passed at some point, never all at the same moment: the ones off at the latest look were lost
@@ -1039,11 +1039,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     lost.push("its screen");
                 }
                 if !now.bundles {
-                    lost.push("its UI and web bundles");
+                    lost.push("its files");
                 }
             }
             if lost.is_empty() {
-                return format!("PanelOS {} started, but its checks never passed all at the same time within {} minutes; {back}.", note.version, GUARD_SECS / 60);
+                return format!("PanelOS {} started, but its checks did not all pass at once within {} minutes; {back}.", note.version, GUARD_SECS / 60);
             }
             let what = match lost.len() {
                 1 => lost[0].to_string(),
@@ -1230,7 +1230,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     let version = self.status.target.clone().unwrap_or_default();
                     eprintln!("nspanel-app: update: cancel refused, PanelOS {version} is written over the running version already");
                     self.status.error = Some(format!(
-                        "PanelOS {version} is already written over the version that runs now (with the stock Android kept there is room for one PanelOS only), so it cannot be cancelled; it starts with the restart."
+                        "PanelOS {version} is already written over the running version, so it cannot be cancelled; it starts with the next restart."
                     ));
                     (self.on_status)(&self.status);
                 }
@@ -1339,7 +1339,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         self.restart_asked = None;
         self.status.error = None;
         let Some(mut note) = read_json::<Note>(&self.paths.notes.join("trying.json")) else {
-            self.fail_now(&self.status.target.clone().unwrap_or_default(), "The update's note is gone; install it again.".into());
+            self.fail_now(&self.status.target.clone().unwrap_or_default(), "The prepared update is gone; install it again.".into());
             return;
         };
         note.phase = "restarting".into();
@@ -1376,7 +1376,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 if let Err(e) = self.sys.restart(false) {
                     self.restarting_for_bundles = false;
                     self.status.error = Some(format!(
-                        "The bundles of PanelOS {} are in place, but the restart that puts them in use failed ({e}); they are used from the next restart on.",
+                        "The files of PanelOS {} are in place, but the restart failed ({e}); they take effect with the next restart.",
                         self.running
                     ));
                     self.set_state(before, None);
@@ -1416,7 +1416,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             let version = self.status.target.clone().unwrap_or_default();
             eprintln!("nspanel-app: update: no quiet moment in the restart's time window; PanelOS {version} stays ready");
             self.status.error = Some(format!(
-                "No quiet moment came before the time window ended, so the panel did not restart; PanelOS {version} stays ready for the next window."
+                "No quiet moment in the time window, so the panel did not restart; PanelOS {version} stays ready for the next one."
             ));
             self.save_plan();
             self.set_state(State::ReadyToRestart, None);
@@ -1516,7 +1516,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         // no way down by an update: the previous version comes back with Roll back (it is in the other slot)
         if update_pkg::compare(version, &self.running) == std::cmp::Ordering::Less {
             return Err(Stop::Error(format!(
-                "PanelOS {version} is older than the {} this panel runs, and an update never goes back to an older version. The previous version comes back with Roll back.",
+                "PanelOS {version} is older than the {} this panel runs, and updates never go back. Roll back returns to the previous version.",
                 self.running
             )));
         }
@@ -1535,7 +1535,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         }
         let slots = self.slots();
         let Some(running) = slots.running else {
-            return Err(Stop::Error("This panel cannot tell which partition it runs from (its system was not built with the update support), so it cannot update itself.".into()));
+            return Err(Stop::Error("This panel's system was built without update support, so it cannot update itself.".into()));
         };
         let image_len = bootimg::image_len(m.boot.page_size, m.part("kernel").unwrap().size, m.part("ramdisk").unwrap().size, self.second_len(&slots, running)? as u64);
         let recovery_size = self.sys.slot_size(Slot::Recovery)?;
@@ -1546,7 +1546,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             let boot_size = self.sys.slot_size(Slot::Boot)?;
             if image_len > boot_size {
                 return Err(Stop::Error(format!(
-                    "PanelOS {version}'s image ({}) does not fit this panel's boot partition ({}), so it could not stay as the fallback after the next update. The PanelOS partition table (install guide) has room.",
+                    "PanelOS {version}'s image ({}) does not fit this panel's boot partition ({}), so it could not be the fallback later; the install guide's partition layout has room.",
                     mb(image_len),
                     mb(boot_size)
                 )));
@@ -1585,7 +1585,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
                 let freed = self.freed_by_update(&m);
                 if need + MARGIN > free + freed {
                     return Err(Stop::Error(format!(
-                        "Not enough space on the panel for PanelOS {version}'s bundles: they need {}, and {} is free even once the bundles of {} are removed.",
+                        "Not enough space on the panel for PanelOS {version}'s files: they need {}, and {} is free even without the files of {}.",
                         mb(need + MARGIN),
                         mb(free + freed),
                         self.running
@@ -1632,7 +1632,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
         let differ = update_pkg::BUNDLES.iter().any(|n| set.part(n).map(|p| &p.sha256) != m.part(n).map(|p| &p.sha256));
         differ.then(|| {
             format!(
-                "PanelOS {} has the system this panel runs already, but other UI or web bundles than the ones it has, and an update does not replace the bundles alone. Give the package a version of its own.",
+                "PanelOS {} has the system this panel runs already but other files, and an update does not replace the files alone: give the package a version of its own.",
                 m.version
             )
         })
@@ -2118,11 +2118,11 @@ impl<S: System, F: Fetch> Updater<S, F> {
                     let placed = std::fs::rename(staging.join(&p.file), dir.join(&p.file));
                     self.lock_tree(&dir);
                     if let Err(e) = placed {
-                        self.status.error = Some(format!("Repairing the {} bundle failed: {e}", p.name));
+                        self.status.error = Some(format!("Repairing the files of PanelOS {} failed: {e}", self.running));
                     }
                 }
                 Err(Stop::Error(e)) => {
-                    self.status.error = Some(format!("The {} bundle of PanelOS {} is damaged and could not be fetched again yet ({e}); retrying in 10 minutes.", p.name, self.running));
+                    self.status.error = Some(format!("Some files of PanelOS {} are damaged and could not be fetched again yet ({e}); trying again in 10 minutes.", self.running));
                     self.check_set_at = Some(Instant::now() + Duration::from_secs(600));
                     self.refresh();
                     self.note_screen();
