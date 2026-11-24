@@ -1228,6 +1228,58 @@ fn with_the_stock_android_kept_the_restart_for_the_bundles_survives_an_app_resta
 }
 
 #[test]
+fn the_apps_crashes_during_an_updates_start_are_reported() {
+    let d = temp("crashes");
+    let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut u = panel(&d, &v0, &android_image(), ha);
+    u.sys.free = MARGIN + (64 << 10);
+    for f in &u.paths.old_bundles[1..] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'o'; 150 << 10]).unwrap();
+    }
+    let crashes = u.paths.notes.parent().unwrap().join("app-crashes");
+    // as S90nspanel-app writes them: boot id, uptime, app, exit status, seconds it ran
+    std::fs::create_dir_all(crashes.parent().unwrap()).unwrap();
+    std::fs::write(&crashes, "boot-1 40 gpu 101 1\n").unwrap();
+    u.startup();
+    u.note_crashes();
+    assert_eq!(u.status.crashes, None, "no update's start");
+    assert_eq!(u.status.to_json()["crashes"], Value::Null);
+    stage(&mut u, "0.1.1");
+    u.command(Command::Restart { now: true, within: None });
+    u.tick(false);
+    u.note_crashes();
+    assert_eq!(u.status.crashes, None, "ready, not started");
+    // the new version's start: its app stopped twice (an earlier boot's line and a plain exit do not count)
+    let mut ha = FakeHa::default();
+    v1.serve(&mut ha, 1);
+    let mut n = after_restart_with(u, &v1, "boot-2", ha);
+    assert_eq!(n.status.state, State::Testing);
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(0));
+    assert_eq!(n.status.to_json()["crashes"], json!(0));
+    std::fs::write(&crashes, "boot-1 40 gpu 101 1\nboot-2 12 image 101 1\nboot-2 15 image 134 0\nboot-2 18 image 0 1\n").unwrap();
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(2));
+    assert_eq!(n.status.to_json()["crashes"], json!(2));
+    // after the health check, while its bundles are fetched: still the update's start
+    n.health(Health { wifi: true, ha: true, frame: true, bundles: false });
+    assert_eq!(n.status.state, State::Installed);
+    n.note_crashes();
+    assert_eq!(n.status.crashes, Some(2));
+    n.check_set();
+    n.tick(true);
+    assert_eq!(n.sys.restarts, vec![false]);
+    // the restart that put them in use ended it
+    let mut again = after_restart(n, &v1, "boot-3");
+    again.note_crashes();
+    assert_eq!(again.status.crashes, None);
+    assert_eq!(again.status.to_json()["crashes"], Value::Null);
+}
+
+#[test]
 fn with_the_stock_android_kept_a_full_update_may_still_not_fit() {
     let d = temp("android-space");
     let (v0, v1) = (version("0.1.0", b"ui"), version_with_new_bundles("0.1.1", 100 << 10));

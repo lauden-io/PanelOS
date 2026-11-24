@@ -63,6 +63,9 @@ const SECOND_MOST: u32 = 8 << 20;
 /// partition unmounted, so the bundles live on the persistent partition as they do with Android kept. A release
 /// build never looks at it.
 pub const SIMULATE_ANDROID: &str = "/mnt/persist/nspanel/dev_simulate_android";
+/// Next to the notes' folder: the app's ends with an error within 30 s of its start, one line each (boot id, uptime,
+/// which app, exit status, seconds it ran), the last 30 (`S90nspanel-app`).
+const CRASHES: &str = "app-crashes";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -138,6 +141,10 @@ pub struct Status {
     pub choice: Option<Choice>,
     /// The last stage found the version's system running already (the version and when): nothing was installed.
     pub same_image: Option<(String, u64)>,
+    /// While an update's start runs (its test start, then its bundles fetched after the health check until the restart
+    /// that puts them in use): how often the app stopped with an error within 30 s of its start in this boot
+    /// (`S90nspanel-app` notes each in `app-crashes`); None otherwise.
+    pub crashes: Option<u32>,
 }
 
 impl Status {
@@ -168,6 +175,7 @@ impl Status {
                 "time": c.time,
             })),
             "same_image": self.same_image.as_ref().map(|(v, t)| json!({"version": v, "time": t})),
+            "crashes": self.crashes,
         })
     }
 }
@@ -606,6 +614,7 @@ impl<S: System, F: Fetch> Updater<S, F> {
             plan: None,
             choice: None,
             same_image: None,
+            crashes: None,
         };
         Updater {
             sys,
@@ -1041,6 +1050,17 @@ impl<S: System, F: Fetch> Updater<S, F> {
 
     pub fn testing(&self) -> bool {
         self.testing.is_some()
+    }
+
+    /// The app's crashes of an update's start into the report (`Status::crashes`).
+    pub fn note_crashes(&mut self) {
+        let start = self.testing.is_some() || self.bundles_later_due();
+        self.status.crashes = start.then(|| {
+            let Some(file) = self.paths.notes.parent().map(|p| p.join(CRASHES)) else { return 0 };
+            let boot = self.sys.boot_id();
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            text.lines().filter(|l| l.split_whitespace().next() == Some(boot.as_str()) && l.split_whitespace().nth(3) != Some("0")).count() as u32
+        });
     }
 
     // ---- commands --------------------------------------------------------------------------------------------
@@ -2206,6 +2226,7 @@ pub fn spawn() {
             u.card_up = || CARD_UP.load(Ordering::Relaxed);
             u.startup();
             loop {
+                u.note_crashes();
                 *STATUS.lock().unwrap() = Some(u.status.to_json());
                 let want = u.card_wanted().map(|card| {
                     let (version, running) = u.versions();
