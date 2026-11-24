@@ -514,7 +514,7 @@ From the computer (0.1.0 for a panel on 0.0.9 or older, a panel without Home Ass
 
 ## Going back to the stock firmware
 
-See [restore.md](restore.md), case A (case D once the stock Android is removed, step 14).
+See [restore.md](restore.md), case A (case D once the stock Android is removed, step 14). With the stock Android kept, **Reboot to Android** on the PanelOS page does it from Home Assistant ([home_assistant.md](home_assistant.md#reboot-to-android)); PanelOS is gone afterwards, and steps 8 and 9 install it again.
 
 ## If something goes wrong
 
