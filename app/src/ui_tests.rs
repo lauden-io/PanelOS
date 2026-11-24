@@ -664,3 +664,80 @@ fn the_restart_card_as_designed_and_answered() {
     assert!(f.iter().all(|p| p.r < 8 && p.g < 8 && p.b < 8), "not black");
     crate::update::set_card_for_test(None);
 }
+
+// ---------------------------------------------------------------- notifications: Dismiss wherever one can be dismissed
+
+/// A Home Assistant notification as the integration makes one when an update failed (dismissable in Home Assistant).
+fn ha_failed_note() -> serde_json::Value {
+    serde_json::json!({ "panelos_update_x": {
+        "notification_id": "panelos_update_x",
+        "title": "PanelOS update failed on Kitchen panel",
+        "message": "The update to PanelOS 0.1.0-t5 did not finish: PanelOS 0.1.0-t5 did not start on this panel. It runs PanelOS 0.1.0-t4. [Open PanelOS](/panelos/p/01jdxexampleentryid0000000/device)",
+        "created_at": "2026-11-24T00:15:00+00:00",
+    } })
+}
+
+/// Whether a finger finds Dismiss on the screen: taps 8 px apart under the status bar, recorded (not acted on, so the
+/// screen stays as it is), until one of them is a dismiss.
+fn finds_dismiss(ui: &AppWindow, got: &RefCell<Vec<(String, String)>>, dismiss: &[(&str, &str)]) -> Option<(usize, usize)> {
+    for y in (44..476).step_by(8) {
+        for x in (12..470).step_by(8) {
+            got.borrow_mut().clear();
+            down(ui, x as f32, y as f32);
+            up(ui, x as f32, y as f32);
+            if got.borrow().iter().any(|(w, v)| dismiss.iter().any(|(dw, dv)| w == dw && v == dv)) {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn every_notification_that_can_be_dismissed_has_dismiss() {
+    let (ui, window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    let got: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let g = got.clone();
+    ui.global::<crate::Act>().on_act(move |what, value| g.borrow_mut().push((what.to_string(), value.to_string())));
+    crate::info::update("current", &ha_failed_note());
+    let names = ["plain", "fridge", "pager", "news"];
+    let mut missing = Vec::new();
+    // every look of the notifications page (the pager also on a light finish), in the new-notification window and with
+    // the notification open on the page
+    for (look, finish) in [(0, 0), (1, 0), (2, 0), (2, 3), (3, 0)] {
+        let name = format!("{}{}", names[look as usize], if finish > 0 { "-light" } else { "" });
+        ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", look)])));
+        // (the page's options as the integration sends them: the pager's finish and its body come from them)
+        let finish_name = ["graphite", "purple", "clear", "offwhite"][finish];
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info", "variant": look, "options": { "finish": finish_name } }] }));
+            crate::info::refresh(&ui, s);
+        });
+        ui.set_page(0);
+        run(100);
+        ui.set_pop_until(true);
+        crate::info::pop(&ui, Some("panelos_update_x"));
+        // (the fridge's notes are drawn by the GPU build's app: on the PC the window falls back to the plain card unless
+        // the look is set here)
+        ui.set_pop_look(look);
+        run(1500);
+        keep(&frame(&window), &format!("dismiss-window-{name}"));
+        if finds_dismiss(&ui, &got, &[("pop.action", "0"), ("pop.dismiss", "")]).is_none() {
+            missing.push(format!("{name} window"));
+        }
+        crate::info::pop(&ui, None);
+        run(400);
+        ui.set_page(1);
+        run(400);
+        crate::info::act(&ui, "info.read", "0");
+        run(1500);
+        keep(&frame(&window), &format!("dismiss-page-{name}"));
+        if finds_dismiss(&ui, &got, &[("info.action", "0")]).is_none() {
+            missing.push(format!("{name} page, the notification open"));
+        }
+        crate::info::act(&ui, "info.close", "");
+        run(400);
+    }
+    assert!(missing.is_empty(), "no Dismiss for a notification Home Assistant can dismiss: {missing:?}");
+}
