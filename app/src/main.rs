@@ -459,6 +459,14 @@ fn popup(ui: &AppWindow, id: &str, title: &str, message: &str) {
     });
 }
 
+/// The panel's own message about an update that failed: a notification on the list, shown as the "New notifications"
+/// setting shows a new one (the window, the strip, or only the list).
+fn update_notice(ui: &AppWindow, title: &str, message: &str) {
+    info::add_local("panelos-update", title, message);
+    with_state(|s| info::refresh(ui, s));
+    popup(ui, "panelos-update", title, message);
+}
+
 /// Home Assistant's notifications changed (`current`, `added`, `removed`); a new one may pop up.
 fn notes_changed(ui: &AppWindow, kind: &str, notes: &Value) {
     let fresh = if kind == "added" {
@@ -3942,7 +3950,7 @@ fn update_web(ui: &AppWindow, s: &mut UiState) {
 fn tick(ui: &AppWindow) {
     update_quiet(ui);
     if let Some((title, message)) = update::take_notice() {
-        popup(ui, "panelos-update", &title, &message);
+        update_notice(ui, &title, &message);
     }
     // an update that waits for its restart: the panel's card, and the restart's fade to black
     restart_card::tick(ui);

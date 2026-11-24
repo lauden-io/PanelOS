@@ -49,6 +49,7 @@
 ### Panel app
 - No black screen between the start logo and the start page.
 - A notification opened on the notifications page has Dismiss in every look: in the pager look under the pager, in the TV news look with the story's buttons as in the news window.
+- The panel's own message about an update that failed is a notification like the others: with New notifications set to Window it comes in the window (before, it only woke the screen and chimed), and it is on the notifications list with every setting.
 - A boot sound with its own volume (30 % by default; the panel's other volumes do not change it). The Display page's Boot section switches it off and sets its volume; the Display page's sections have headings.
 
 ### Build

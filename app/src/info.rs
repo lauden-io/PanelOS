@@ -31,6 +31,8 @@ pub struct Note {
     buttons: Vec<String>,
     picture: String,
     until: bool,
+    /// The panel's own (an update that failed): no Home Assistant notification behind it, gone when dismissed here
+    local: bool,
 }
 
 thread_local! {
@@ -114,7 +116,7 @@ pub fn update(kind: &str, notes: &Value) {
     NOTES.with(|n| {
         let mut n = n.borrow_mut();
         if kind == "current" {
-            n.retain(|_, v| v.own);
+            n.retain(|_, v| v.own || v.local);
         }
         for (id, v) in map {
             if kind == "removed" {
@@ -136,7 +138,7 @@ pub fn update(kind: &str, notes: &Value) {
         }
         // the time each one first came (not Home Assistant's new time after its restart)
         let first = first_seen(&n);
-        for (id, note) in n.iter_mut().filter(|(_, v)| !v.own) {
+        for (id, note) in n.iter_mut().filter(|(_, v)| !v.own && !v.local) {
             if let Some(t) = first.get(id) {
                 note.created = *t;
             }
@@ -172,6 +174,7 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
                     buttons: item["buttons"].as_array().map(|b| b.iter().filter_map(|x| x.as_str().map(str::to_string)).take(3).collect()).unwrap_or_default(),
                     picture,
                     until: item["until_answered"].as_bool().unwrap_or(false),
+                    local: false,
                 },
             );
         }
@@ -184,6 +187,17 @@ pub fn update_own(ui: &AppWindow, v: &Value) -> Vec<String> {
         }
     }
     v["new"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|id| format!("po:{id}"))).collect()).unwrap_or_default()
+}
+
+/// The panel's own notification (an update that failed): in the list, the window and the strip like Home Assistant's,
+/// unread until opened; a new one with the same id takes its place.
+pub fn add_local(id: &str, title: &str, message: &str) {
+    NOTES.with(|n| {
+        n.borrow_mut().insert(
+            id.to_string(),
+            Note { title: title.into(), message: message.into(), created: now(), unread: true, local: true, ..Default::default() },
+        );
+    });
 }
 
 /// A notification's title and text (the strip of the "strip" setting shows them).
@@ -247,6 +261,18 @@ fn answer(id: &str, what: &str, button: Option<usize>) {
             let _ = tx.send(crate::ha::Command::Notification { id: own.to_string(), answer: what.to_string(), button: button.map(|b| b as i32) });
         }
     });
+}
+
+/// Dismiss: PanelOS's own is answered and goes, the panel's own goes, Home Assistant's is dismissed there.
+fn dismiss(id: &str, note: &Note) {
+    if note.own {
+        answer(id, "dismiss", None);
+        NOTES.with(|m| m.borrow_mut().remove(id));
+    } else if note.local {
+        NOTES.with(|m| m.borrow_mut().remove(id));
+    } else {
+        crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
+    }
 }
 
 fn ago(t: i64) -> String {
@@ -437,12 +463,7 @@ pub fn pop_act(ui: &AppWindow, what: &str, value: &str) {
             }
         }
         "pop.dismiss" => {
-            if note.own {
-                answer(&id, "dismiss", None);
-                NOTES.with(|m| m.borrow_mut().remove(&id));
-            } else {
-                crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-            }
+            dismiss(&id, &note);
             WIN.with(|w| w.borrow_mut().retain(|k| *k != id));
             if ids.len() <= 1 {
                 close_window(ui);
@@ -645,11 +666,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
             if let Some(i) = open {
                 let (id, note) = &list[i];
                 match n {
-                    0 if note.own => {
-                        answer(id, "dismiss", None);
-                        NOTES.with(|m| m.borrow_mut().remove(id));
-                    }
-                    0 => crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id })),
+                    0 => dismiss(id, note),
                     k if !note.buttons.is_empty() => answer(id, "button", Some(k - 1)),
                     _ => answer(id, "ok", None),
                 }
@@ -687,12 +704,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
         // the shade's rows (29.5): a swipe dismisses one, a tap opens it in its window
         "info.dismiss" => {
             if let Some((id, note)) = list.get(n) {
-                if note.own {
-                    answer(id, "dismiss", None);
-                    NOTES.with(|m| m.borrow_mut().remove(id));
-                } else {
-                    crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-                }
+                dismiss(id, note);
             }
         }
         "info.show" => {
@@ -703,12 +715,7 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
         "info.finish" => set_finish(ui, value),
         "info.clear" => {
             for (id, note) in list {
-                if note.own {
-                    answer(&id, "dismiss", None);
-                    NOTES.with(|m| m.borrow_mut().remove(&id));
-                } else {
-                    crate::call("persistent_notification", "dismiss", "", json!({ "notification_id": id }));
-                }
+                dismiss(&id, &note);
             }
         }
         _ => eprintln!("nspanel-app: act {what} {value} (not handled)"),

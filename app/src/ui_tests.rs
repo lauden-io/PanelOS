@@ -741,3 +741,50 @@ fn every_notification_that_can_be_dismissed_has_dismiss() {
     }
     assert!(missing.is_empty(), "no Dismiss for a notification Home Assistant can dismiss: {missing:?}");
 }
+
+/// The panel's own message about an update that failed shows as every notification does in the chosen mode: in the
+/// window (with Dismiss), on the strip, and on the list in every mode (the window showed nothing before: the message
+/// was not on the list the window takes its notifications from).
+#[test]
+fn the_panels_own_update_message_shows_like_every_notification() {
+    let (ui, window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", 0)])));
+    let title = "Update failed";
+    let message = "PanelOS 0.1.1 did not start on this panel; the panel went back to 0.1.0.";
+    let on_list = |ui: &AppWindow| {
+        let notes = ui.get_info_notes();
+        (0..notes.row_count()).filter_map(|i| notes.row_data(i)).find(|n| n.title.as_str() == title).map(|n| (n.message.to_string(), n.unread))
+    };
+    for kind in ["card", "strip", "off"] {
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info" }], "popups": { "kind": kind, "sound": false } }));
+        });
+        crate::info::pop(&ui, None);
+        ui.set_strip_on(false);
+        crate::update_notice(&ui, title, message);
+        run(1500);
+        keep(&frame(&window), &format!("update-notice-{kind}"));
+        match kind {
+            "card" => {
+                assert!(ui.get_pop_on(), "no window");
+                assert_eq!((ui.get_pop_note().title.as_str(), ui.get_pop_note().message.as_str()), (title, message));
+            }
+            "strip" => {
+                assert!(ui.get_strip_on() && !ui.get_pop_on(), "no strip");
+                assert_eq!((ui.get_strip_title().as_str(), ui.get_strip_sub().as_str()), (title, message));
+            }
+            _ => assert!(!ui.get_pop_on() && !ui.get_strip_on(), "only in the list"),
+        }
+        assert_eq!(on_list(&ui), Some((message.to_string(), true)), "{kind}: not on the list, unread");
+    }
+    // Dismiss in the window: off the list (nothing in Home Assistant to dismiss), the window closes
+    crate::with_state(|s| s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info" }], "popups": { "kind": "card", "sound": false } })));
+    crate::update_notice(&ui, title, message);
+    run(500);
+    assert!(ui.get_pop_on());
+    crate::info::pop_act(&ui, "pop.action", "0");
+    run(500);
+    assert!(!ui.get_pop_on());
+    assert_eq!(on_list(&ui), None);
+}
