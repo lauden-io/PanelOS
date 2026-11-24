@@ -3117,7 +3117,7 @@ class PanelOSPage extends HTMLElement {
     return h("div", { class: cls, onclick: opts.click || null },
       opts.lead || null,
       h("div", { class: "lw" },
-        h("div", { class: "label" }, h("span", null, label), opts.sub ? h("small", null, opts.sub) : null, opts.extra || null),
+        h("div", { class: "label" }, h("span", null, label, opts.dot ? this._whyDot() : null), opts.sub ? h("small", null, opts.sub) : null, opts.extra || null),
         opts.info ? h("span", { class: "rinfo", onclick: (e) => e.stopPropagation() }, this._infoBtn(opts.infoKey || `r:${label}`, opts.info)) : null),
       control != null ? h("div", { class: "control", onclick: opts.click ? (e) => e.stopPropagation() : null }, control) : null);
   }
@@ -3574,7 +3574,7 @@ class PanelOSPage extends HTMLElement {
     return [
       hero,
       h("section", { class: "card only-narrow pv-card" }, this._previewBlock(p, { width: Math.min((this.clientWidth || 360) - 64, 330), height: 330 })),
-      p.loaded ? null : this._card(null, {}, this._row("This panel's entry is not loaded", null, { sub: "Check it in Settings → Devices & services.", lead: h("span", { class: "lead" }, icon("alert-outline")), cls: "first", keep: true })),
+      this._notLoadedCard(p),
       this._card("Right now", { info: "Live values from the panel. In Home Assistant they are entities of the panel's device, so automations can use them." },
         h("div", { class: "glance" }, tiles)),
       this._card("Alerts and status now", { info: "Critical alerts and status screens that are on at this moment on this panel. They are set in Alerts." },
@@ -4860,6 +4860,7 @@ class PanelOSPage extends HTMLElement {
     const st = this._settings(p);
     return [
       this._hero("Device", [h("span", null, this._pname(p)), this._syncLine(p)]),
+      this._notLoadedCard(p),
       this._card("About", {},
         this._row("Model", h("span", { class: "muted wrap" }, this._pmodel(p))),
         this._row("Software", h("span", { class: "muted wrap" }, s.app_version || d.sw_version || "–")),
@@ -5015,6 +5016,16 @@ class PanelOSPage extends HTMLElement {
     return why;
   }
 
+  // The same dot on the row that says why (its text is the reason, so the dot itself is not read out)
+  _whyDot() {
+    return h("span", { class: "state wait in", "aria-hidden": "true" }, h("b"));
+  }
+
+  // The panel's entry not loaded: on the Overview and on Device (the dot by Device stands for it too)
+  _notLoadedCard(p) {
+    return p.loaded ? null : this._card(null, {}, this._row("This panel's entry is not loaded", null, { sub: "Check it in Settings → Devices & services.", lead: h("span", { class: "lead" }, icon("alert-outline")), cls: "first", keep: true, dot: true }));
+  }
+
   // The dot that says so (inline: beside a name in running text)
   _attnDot(p, { inline = false } = {}) {
     const why = this._attention(p);
@@ -5039,6 +5050,8 @@ class PanelOSPage extends HTMLElement {
     const notesBtn = (c) => (c && (c.notes || c.url)
       ? this._btn("Release notes", () => this._openSheet({ kind: "notes", panel: p.entry_id, version: c.version }), { cls: "small", icon: "text-box-outline" }) : null);
     const checked = g.checking ? "Checking…" : g.error || (g.checked ? `Checked ${this._when(g.checked)}` : null);
+    // (the states that light the dot by Device: _attention; each says why on its own row here, with the same dot)
+    const attn = !u.busy;
     const available = h("span", { style: { display: "inline-flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
       offer?.source === "local" ? h("span", { class: "tag" }, "Your build") : null,
       offer?.prerelease ? h("span", { class: "tag" }, "Pre-release") : null,
@@ -5052,7 +5065,7 @@ class PanelOSPage extends HTMLElement {
       bar = h("div", { class: `ubar${pct == null ? " ind" : ""}`, role: "progressbar", "aria-label": "Update progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct != null ? String(pct) : null },
         h("i", { style: { width: pct != null ? `${pct}%` : null } }));
     } else if (ready) {
-      status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: this._restartPlan(p) || "It installs when the panel restarts" });
+      status = this._row(`PanelOS ${rep.target} is ready`, null, { sub: this._restartPlan(p) || "It installs when the panel restarts", dot: attn });
     }
     const planAt = rep.restart && rep.restart.at ? new Date(rep.restart.at * 1000).toISOString() : null;
     const picked = this._whenParts(planAt || (u.restart_at && u.restart_at.version === rep.target ? u.restart_at.at : null));
@@ -5063,11 +5076,18 @@ class PanelOSPage extends HTMLElement {
     const res = u.result;
     const history = u.history || [];
     const resWhen = res ? [res.version ? `PanelOS ${res.version}` : null, this._when(res.at)].filter(Boolean).join(", ") : "";
-    const result = res
-      ? (res.ok
-        ? this._row("Last update", h("span", { class: "muted wrap" }, "Installed"), { sub: resWhen })
-        : this._row("Last update failed", null, { sub: res.error ? `${resWhen}: ${res.error}` : resWhen }))
-      : null;
+    let result = null;
+    if (attn && rep.state === "failed") {
+      // the panel's report says it failed (and so does the dot): its reason, also before Home Assistant noted the result
+      const noted = res && !res.ok && res.version === rep.target ? res : null;
+      const when = [rep.target ? `PanelOS ${rep.target}` : null, noted ? this._when(noted.at) : null].filter(Boolean).join(", ");
+      const why = rep.error || noted?.error || "";
+      result = this._row("Last update failed", null, { sub: why ? (when ? `${when}: ${why}` : why) : when || null, dot: true });
+    } else if (res) {
+      result = res.ok
+        ? this._row("Last update", h("span", { class: "muted wrap" }, res.same ? "Already installed" : "Installed"), { sub: resWhen })
+        : this._row("Last update failed", null, { sub: res.error ? `${resWhen}: ${res.error}` : resWhen });
+    }
     const acts = [];
     if (u.supported && ready) acts.push(this._btn("Restart now", () => this._update(p, "restart"), { cls: "primary", icon: "restart", disabled: off }));
     else if (u.supported && offer && !u.busy) acts.push(this._btn(`Install ${offer.version}`, () => this._update(p, "install", { version: offer.version }), { cls: "primary", icon: "download", disabled: off }));
@@ -5085,14 +5105,17 @@ class PanelOSPage extends HTMLElement {
       acts: this._btn("Check now", () => this._update(null, "check"), { cls: "small", icon: "refresh", disabled: Boolean(g.checking) || this._ui.updBusy === "all" }),
     },
     this._row("Installed", h("span", { class: "muted num wrap" }, u.installed || "–"), { sub: other && other !== u.installed ? `Previous: ${other}` : null }),
-    u.supported || offer ? this._row("Available", available, { sub: checked }) : null,
+    u.supported || offer ? this._row("Available", available, { sub: checked, dot: attn && Boolean(offer) && !ready }) : null,
     blocked ? this._row(`PanelOS ${blocked.version}`, notesBtn(blocked), { sub: blocked.reason, stack: Boolean(notesBtn(blocked)) }) : null,
     !u.supported && !blocked ? this._row("Updates", null, { sub: "This panel's system cannot update from Home Assistant: install PanelOS 0.1.0 or later on it with the command-line tools first; after that it updates from here." }) : null,
     status,
     bar,
     restartAt,
-    u.error && !u.busy ? this._row("Automatic update not started", null, { sub: u.error }) : null,
+    u.error && !u.busy ? this._row("Automatic update not started", null, { sub: u.error, dot: true }) : null,
     result,
+    // a package not taken (every panel's dot stands for it until Forget)
+    (g.refused || []).map((x) => this._row(x.name, this._btn("Forget", () => this._update(null, "forget", { name: x.name }), { cls: "small ghost" }),
+      { cls: "atop", sub: `Not taken: ${x.reason}`, dot: true })),
     acts.length ? h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", padding: "10px 0 14px" } }, acts) : null,
     u.supported || history.length ? this._row("Update history", this._btn("Show", () => this._openSheet({ kind: "history", panel: p.entry_id }), { cls: "small", icon: "history" }),
       { sub: history.length ? `Last entry ${this._when(history[history.length - 1].at)}` : "Nothing yet" }) : null,
@@ -5105,9 +5128,7 @@ class PanelOSPage extends HTMLElement {
       this._row("Your own package", h("span", null, file, this._btn("Upload a package", () => file.click(), { cls: "small", icon: "upload", disabled: Boolean(up) })),
         { info: "A package you built (panelos-<version>-nspanel-pro-86.tar). Home Assistant checks it, keeps it in its cache folder, which backups leave out, and offers it to the panels. A file put into the folder panelos/updates in Home Assistant's configuration folder is taken in the same way. A panel installs only packages signed with a key it trusts: an image you built goes onto a panel with the command-line tools first." }),
       up ? this._row(up.name, h("span", { class: "muted" }, icon("loading", "spin")), { sub: "Uploading…" }) : null,
-      own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") })),
-      (g.refused || []).map((x) => this._row(x.name, this._btn("Forget", () => this._update(null, "forget", { name: x.name }), { cls: "small ghost" }),
-        { cls: "atop", sub: `Not taken: ${x.reason}` }))));
+      own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") }))));
   }
 
   // A command of the update card: on one panel (p), or for every panel (p = null).
@@ -5198,7 +5219,7 @@ class PanelOSPage extends HTMLElement {
         const version = x.states?.app_version || x.device?.sw_version;
         return h("div", { class: "pcard", role: "button", tabindex: "0", onclick: () => this._go(this._panelPath(x)), onkeydown: (e) => { if (e.key === "Enter") this._go(this._panelPath(x)); } },
           h("div", { class: "stage" }, this._deviceNode(x, 164)),
-          h("div", { class: "name" }, h("b", null, this._pname(x), panels.length > 1 ? this._attnDot(x, { inline: true }) : null), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
+          h("div", { class: "name" }, h("b", null, this._pname(x), this._attnDot(x, { inline: true })), h("span", { class: `state${x.connected ? " on" : ""}` }, h("b"), x.connected ? "Online" : "Offline")),
           h("div", { class: "meta" }, h("span", null, [this._pmodel(x), this._parea(x)].filter(Boolean).join(" · ")), version ? h("span", null, `Version ${version}`) : null,
             h("span", null, plural(this._pages(x).filter((pg, k) => k === 0 || !pg.hidden).length, "page", "pages"))));
       }), h("button", { class: "pcard add", onclick: () => this._startAdd() }, h("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } }, icon("plus"), "Add a panel"))),
