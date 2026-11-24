@@ -5,7 +5,7 @@
 ### Updates from Home Assistant
 - The panel updates itself from Home Assistant: it fetches a signed package from the integration (resumed where a download broke off), checks the signature and every part, writes the new version to the recovery partition while the running one stays in the boot partition, and restarts into it at a quiet moment. The new version becomes the default only after it has come up, reached Wi-Fi and Home Assistant and shown its screen within three minutes; otherwise the panel goes back to the previous version by itself and reports why. A later Roll back returns to the previous version.
 - Each version's bundles are kept next to the previous version's on the data partition, locked against deletion, checked after each start and fetched again when one is damaged; bundles that did not change are not downloaded again.
-- An update never installs a version older than the running one; Roll back is the way to the previous version.
+- An update never installs a version older than the running one; Roll back is the way to the previous version. A package with the system the panel runs already installs nothing: the panel says so, and the previous version stays for Roll back.
 - When an update waits for its restart, the panel asks with its own card, as the automatic update setting says: after an update started in Home Assistant a 15 second countdown at a quiet moment, then the restart (later on the card leaves the restart to Restart now in Home Assistant); with "At a time I pick" a question without a countdown whose later picks a day and a time; with "In a time window" the countdown inside the window (later waits for the next day's window). No card over a ring, an alert, a voice conversation, setup screens, the home page's edit mode or a notification window. The restart fades the screen to black.
 - A start the update did not ask for (a power cut, for example) while it waits for its restart comes up on the new version, with the same test start and fallback: the first boot script goes straight on into it, before the start-up picture.
 - With the stock Android kept there is room for one PanelOS only: an update is written over the running version, a failed test start ends in Android, and there is no Roll back; once written, an update can no longer be cancelled, and every start brings up the new version (a power cut before the restart too). The running version's bundles make room for the new ones: bundles that do not fit beside them are downloaded by the new version after its first start (it shows its plain screens until then), followed by one more restart at a quiet moment.
@@ -41,11 +41,12 @@
 ### Integration
 - The panel's live picture on the PanelOS page has a page arrow on each side of its frame: each tap or click turns the panel one page on or back, as a swipe on the panel does.
 - A calendar page's settings show each calendar with its colour on the panel: the one set in Home Assistant, else the panel's own.
-- A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. With several panels the panel list, the All panels cards and the panel switcher show it too.
+- A dot by Device on the PanelOS page shows that a panel needs attention: it is offline or its entry is not loaded, an update failed or did not start, a version is ready for its restart or to install, or a package was not taken. Under Device the row that says why has the same dot. The All panels cards show it too, and with several panels the panel list and the panel switcher.
 - The PanelOS page's Display section has a Boot card: the panel's boot sound on or off and, while it is on, its volume; also as the Boot sound switch and the Boot sound volume number of the panel's device.
 
 ### Panel app
 - No black screen between the start logo and the start page.
+- A notification opened on the notifications page has Dismiss in every look: in the pager look under the pager, in the TV news look with the story's buttons as in the news window.
 - A boot sound with its own volume (30 % by default; the panel's other volumes do not change it). The Display page's Boot section switches it off and sets its volume; the Display page's sections have headings.
 
 ### Build
