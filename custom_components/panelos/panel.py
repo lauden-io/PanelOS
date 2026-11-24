@@ -821,11 +821,12 @@ class Panel:
         self._saved: dict[str, dict[str, Any]] = {}
         self._unsub_waiting: Callable[[], None] | None = None
         # Pages waiting for a picture of the screen (panelos/page/screen); the newest picture (data,
-        # type, when) and when the last one was handed out and the panel last asked.
+        # type, when) and when the last one was handed out and the panel last asked (monotonic seconds,
+        # None before the first time: the monotonic clock starts with the machine).
         self._screen_waiters: list[asyncio.Future[tuple[bytes, str]]] = []
         self._screen_latest: tuple[bytes, str, float] | None = None
-        self._screen_given = 0.0
-        self._screen_asked = 0.0
+        self._screen_given: float | None = None
+        self._screen_asked: float | None = None
         # The dashboard the web view shows (the panel reports it) and the
         # card resources it leaves out there (worked out by refresh_skip).
         self.web_dashboard = ""
@@ -837,7 +838,8 @@ class Panel:
         # and sent again until the panel reports exactly them.
         self.pending_alarms: list[dict[str, Any]] | None = None
         self._pending_store: Store = Store(hass, 1, f"panelos.pending.{entry.entry_id}")
-        self._pending_sent = 0.0
+        # when they were last sent (monotonic seconds), None before the first time
+        self._pending_sent: float | None = None
         self.skip: list[str] = []
         self.resources: list[dict[str, Any]] = []
         self._skip_task: asyncio.Task | None = None
@@ -875,7 +877,7 @@ class Panel:
         if self.pending_alarms is None or not self.connected:
             return False
         now = time.monotonic()
-        if not force and now - self._pending_sent < 20:
+        if not force and self._pending_sent is not None and now - self._pending_sent < 20:
             return False
         self._pending_sent = now
         request: dict[str, Any] = {"type": "alarms", "list": self.pending_alarms}
@@ -993,11 +995,11 @@ class Panel:
         """A picture of what the panel shows now and its type. The panel streams for a few seconds after
         each request, so a picture newer than the last one handed out is returned at once."""
         now = time.monotonic()
-        if now - self._screen_asked > 1.0:
+        if self._screen_asked is None or now - self._screen_asked > 1.0:
             self._screen_asked = now
             self.send_command("screenshot", None)
         latest = self._screen_latest
-        if latest is not None and latest[2] > self._screen_given and now - latest[2] < 1.0:
+        if latest is not None and (self._screen_given is None or latest[2] > self._screen_given) and now - latest[2] < 1.0:
             self._screen_given = latest[2]
             return latest[0], latest[1]
         future: asyncio.Future[tuple[bytes, str]] = self.hass.loop.create_future()

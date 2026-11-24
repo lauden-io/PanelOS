@@ -18,6 +18,8 @@ import os
 from pathlib import Path
 import sys
 import tarfile
+import time
+from types import SimpleNamespace
 
 import aiohttp
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -286,12 +288,30 @@ async def test_min_integration_and_rate_limit(hass, hass_ws_client, aioclient_mo
         aioclient_mock.clear_requests()
         aioclient_mock.get(RELEASES, status=403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893456000"})
         updates = hass.data["panelos"]["updates"]
-        updates._last_check = 0.0
+        updates._last_check = None
         await updates.async_check(force=True)
         assert "limit for checks without a login" in updates.data["error"]
         assert [r["version"] for r in updates.data["releases"]] == ["0.2.0"]
     finally:
         mod("updates").RELEASE_KEYS.pop("release", None)
+
+
+async def test_a_check_in_the_machines_first_minute(hass, aioclient_mock, tmp_path, monkeypatch):
+    """The monotonic clock starts with the machine: a check asked for in its first minute asks GitHub, one asked for
+    again within a minute does not, one a minute later does."""
+    aioclient_mock.get(RELEASES, json=[])
+    await setup(hass, tmp_path)
+    clock = [5.0]
+    monkeypatch.setattr(mod("updates"), "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    updates = hass.data["panelos"]["updates"]
+    await updates.async_check(force=True)
+    assert aioclient_mock.call_count == 1
+    clock[0] = 30.0
+    await updates.async_check(force=True)
+    assert aioclient_mock.call_count == 1
+    clock[0] = 66.0
+    await updates.async_check(force=True)
+    assert aioclient_mock.call_count == 2
 
 
 async def test_failure_notified(hass, hass_ws_client, tmp_path):
