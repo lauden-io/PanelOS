@@ -102,6 +102,39 @@ use visit::{Hold, Visit};
 
 slint::include_modules!();
 
+/// Each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's also on
+/// the clock faces. And the coming events the next event widgets list (with and without the all-day ones), once the
+/// calendars' events are read; until then the next event of the calendars' states.
+pub fn refresh_home_events(ui: &AppWindow, s: &mut UiState) {
+    let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
+    let t = pages::now();
+    for n in 0..homes.len().max(1) {
+        let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
+        let event = cal::next_event(&s.states, &calendars, &tints, t);
+        if n == 0 && ui.get_home_event() != event {
+            ui.set_home_event(event.clone());
+        }
+        let (events, timed) = match (cal::coming_events(&calendars, &tints, t, true), cal::coming_events(&calendars, &tints, t, false)) {
+            (Some(all), Some(timed)) => (all, timed),
+            _ => {
+                let one: Vec<HomeEvent> = (!event.title.is_empty()).then(|| event.clone()).into_iter().collect();
+                let timed = if cal::next_is_all_day(&s.states, &calendars, t) { Vec::new() } else { one.clone() };
+                (one, timed)
+            }
+        };
+        crate::pages::with_inst(ui.get_home_inst(), |m| ui.set_home_inst(m), n, |d| {
+            d.event = event;
+            // (rows changed in place: the widgets keep their elements)
+            if let Some(m) = pages::update_rows(&d.events, events) {
+                d.events = m;
+            }
+            if let Some(m) = pages::update_rows(&d.timed, timed) {
+                d.timed = m;
+            }
+        });
+    }
+}
+
 /// The app's window, with the UI bundle's fonts given to Slint first (the ones missing are left out, `fonts.rs`).
 pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     fonts::register();
@@ -1362,17 +1395,7 @@ fn refresh_pages(ui: &AppWindow) {
         if !same_rows(&ui.get_weather_items(), &wx) {
             ui.set_weather_items(crate::pages::new_model("weather_items", wx));
         }
-        // each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's
-        // also on the clock faces
-        let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
-        for n in 0..homes.len().max(1) {
-            let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
-            let event = cal::next_event(&s.states, &calendars, &tints, pages::now());
-            if n == 0 && ui.get_home_event() != event {
-                ui.set_home_event(event.clone());
-            }
-            crate::pages::with_inst(ui.get_home_inst(), |m| ui.set_home_inst(m), n, |d| d.event = event);
-        }
+        refresh_home_events(ui, s);
         let t = pages::now();
         if clock::valid() {
             ui.set_home_weekday(pages::local_format(t, "%A").into());

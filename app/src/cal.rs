@@ -80,8 +80,10 @@ fn colour_of(config: Option<&Value>, entity: &str, i: usize) -> Color {
 }
 
 thread_local! {
-    /// The events of every calendar the calendar pages show.
+    /// The events of every calendar the calendar pages and the next event widgets show.
     static EVENTS: std::cell::RefCell<Vec<Ev>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The calendars those events were read for.
+    static READ: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Each page's days behind the month grid's and the wall calendar's cells and the week's columns (a tap opens that
     /// day's list), by the page's row (`PageSlot.n`).
     static DAYS: std::cell::RefCell<HashMap<(usize, &'static str), Vec<i64>>> = std::cell::RefCell::new(HashMap::new());
@@ -236,8 +238,12 @@ fn ensure_started(ui: &AppWindow, s: &crate::UiState) {
                 let weak = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     EVENTS.with(|e| *e.borrow_mut() = events);
+                    READ.with(|r| *r.borrow_mut() = wanted);
                     if let Some(ui) = weak.upgrade() {
-                        with_state(|s| refresh(&ui, s));
+                        with_state(|s| {
+                            refresh(&ui, s);
+                            crate::refresh_home_events(&ui, s);
+                        });
                     }
                 });
             }
@@ -385,6 +391,12 @@ pub fn next_event(
         }
     }
     let Some((start, end, all_day, title, i)) = best else { return crate::HomeEvent::default() };
+    home_event(&title, start, end, all_day, tints.get(i).copied().unwrap_or_else(|| tint(i)), t)
+}
+
+/// An event as the home widgets show it at `t`: when it starts ("now", "in 33 min", "Tomorrow", a weekday, a date)
+/// and its times.
+fn home_event(title: &str, start: i64, end: i64, all_day: bool, tint: Color, t: i64) -> crate::HomeEvent {
     let rel = if start <= t {
         "now".to_string()
     } else if midnight(start) == midnight(t) {
@@ -399,7 +411,75 @@ pub fn next_event(
         local_format(start, "%-d %B")
     };
     let time = if all_day { "All day".to_string() } else { format!("{} – {}", hm(start), hm(end)) };
-    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: tints.get(i).copied().unwrap_or_else(|| tint(i)) }
+    crate::HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint }
+}
+
+/// The most events a next event widget lists (four rows high, one event a row at the least).
+pub const WIDGET_MOST: usize = 8;
+
+/// The coming events of the given calendars for the next event widgets (one row high: the first; higher: as many as
+/// fit), from the events read for the calendar pages and the widgets: the ones not over at `t`, soonest first, each
+/// calendar in its colour (`tints`, as `event_calendars` gives them); `all_day` false leaves the all-day ones out.
+/// None until those calendars' events have been read.
+pub fn coming_events(calendars: &[String], tints: &[Color], t: i64, all_day: bool) -> Option<Vec<crate::HomeEvent>> {
+    if calendars.is_empty() {
+        return Some(Vec::new());
+    }
+    if !READ.with(|r| calendars.iter().all(|c| r.borrow().contains(c))) {
+        return None;
+    }
+    Some(EVENTS.with(|e| coming(&e.borrow(), calendars, tints, t, all_day)))
+}
+
+fn coming(events: &[Ev], calendars: &[String], tints: &[Color], t: i64, all_day: bool) -> Vec<crate::HomeEvent> {
+    let mut list: Vec<&Ev> = events.iter().filter(|e| e.end > t && !e.title.is_empty() && (all_day || !e.all_day) && calendars.contains(&e.entity)).collect();
+    list.sort_by_key(|e| (e.start, !e.all_day));
+    list.into_iter()
+        .take(WIDGET_MOST)
+        .map(|e| {
+            let i = calendars.iter().position(|c| *c == e.entity).unwrap_or(0);
+            home_event(&e.title, e.start, e.end, e.all_day, tints.get(i).copied().unwrap_or_else(|| tint(i)), t)
+        })
+        .collect()
+}
+
+/// Whether the next event of the calendar states (`next_event`) is an all-day one.
+pub fn next_is_all_day(states: &std::collections::HashMap<String, crate::ha::EntityState>, calendars: &[String], t: i64) -> bool {
+    let mut best: Option<(i64, bool)> = None;
+    for id in calendars {
+        let Some(e) = states.get(id) else { continue };
+        let attr = |k: &str| e.attrs.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let (Some(start), Some(end)) = (local_epoch(&attr("start_time")), local_epoch(&attr("end_time"))) else { continue };
+        if attr("message").is_empty() || end <= t {
+            continue;
+        }
+        if best.is_none_or(|b| start < b.0) {
+            best = Some((start, e.attrs.get("all_day").and_then(Value::as_bool).unwrap_or(false)));
+        }
+    }
+    best.is_some_and(|b| b.1)
+}
+
+/// The calendars of every custom page that has a next event widget (they are read like a calendar page's).
+fn widget_calendars(config: Option<&Value>) -> Vec<String> {
+    let Some(c) = config else { return Vec::new() };
+    let has_widget = |items: Option<&Value>| items.and_then(Value::as_array).is_some_and(|a| a.iter().any(|i| i.get("kind").and_then(Value::as_i64) == Some(3)));
+    let homes: Vec<Value> = crate::pages::kind_pages(config, "home").into_iter().map(|(_, p)| p.clone()).collect();
+    let mut out = Vec::new();
+    if homes.is_empty() {
+        if has_widget(c.get("home_items")) {
+            out.extend(event_calendars(config, None).0);
+        }
+        return out;
+    }
+    for (n, home) in homes.iter().enumerate() {
+        // the first custom page without widgets of its own shows the panel's (`home_items`)
+        let items = home.get("options").and_then(|o| o.get("items")).or_else(|| if n == 0 { c.get("home_items") } else { None });
+        if has_widget(items) {
+            out.extend(event_calendars(config, Some(home)).0);
+        }
+    }
+    out
 }
 
 fn rel(start: i64, end: i64, t: i64) -> String {
@@ -740,13 +820,11 @@ fn set_items(cur: &ModelRc<CalItem>, items: Vec<CalItem>) -> Option<ModelRc<CalI
 /// Every calendar page, each from its own calendars, the ones it shows, its view and its look.
 pub fn refresh(ui: &AppWindow, s: &mut crate::UiState) {
     let pages = crate::pages::kind_pages(s.panel_config.as_ref(), "calendar").into_iter().map(|(_, p)| p.clone()).collect::<Vec<_>>();
-    // every calendar of every calendar page is read
+    // every calendar of every calendar page is read, and the next event widgets' calendars (they list the coming events)
     let mut wanted: Vec<String> = Vec::new();
-    for p in &pages {
-        for e in crate::pages::entities_of(p) {
-            if !wanted.contains(&e) {
-                wanted.push(e);
-            }
+    for e in pages.iter().flat_map(crate::pages::entities_of).chain(widget_calendars(s.panel_config.as_ref())) {
+        if !wanted.contains(&e) {
+            wanted.push(e);
         }
     }
     *WANTED.lock().unwrap() = wanted.clone();
@@ -1452,6 +1530,46 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_next_event_widget_lists_the_coming_events_with_or_without_the_all_day_ones() {
+        let day0 = midnight(local_epoch("2026-11-24 12:00:00").unwrap());
+        let t = day0 + 8 * 3600;
+        let ev = |title: &str, entity: &str, start: i64, end: i64, all_day: bool| Ev {
+            title: title.into(),
+            start,
+            end,
+            all_day,
+            cal: 0,
+            entity: entity.into(),
+            note: String::new(),
+            place: String::new(),
+            uid: String::new(),
+            rid: String::new(),
+        };
+        let events = vec![
+            ev("Holiday", "calendar.home", day0, day_after(day0, 1), true),
+            ev("Over", "calendar.home", day0 + 6 * 3600, day0 + 7 * 3600, false),
+            ev("Dentist", "calendar.work", day0 + 9 * 3600, day0 + 10 * 3600, false),
+            ev("Trip", "calendar.home", day_after(day0, 1), day_after(day0, 3), true),
+            ev("Not shown", "calendar.other", day0 + 9 * 3600, day0 + 10 * 3600, false),
+            ev("Gym", "calendar.home", day_after(day0, 1) + 18 * 3600, day_after(day0, 1) + 19 * 3600, false),
+        ];
+        let cals = vec!["calendar.home".to_string(), "calendar.work".to_string()];
+        let tints = vec![tint(0), tint(1)];
+        let titles = |l: &[crate::HomeEvent]| l.iter().map(|e| e.title.to_string()).collect::<Vec<_>>();
+        let all = coming(&events, &cals, &tints, t, true);
+        assert_eq!(titles(&all), ["Holiday", "Dentist", "Trip", "Gym"]);
+        assert_eq!((all[0].time.as_str(), all[0].rel.as_str()), ("All day", "now"));
+        assert_eq!(all[1].rel.as_str(), "in 1 h 0 min");
+        assert_eq!(all[1].tint, tint(1), "each calendar in its colour");
+        assert_eq!(all[2].rel.as_str(), "Tomorrow");
+        let timed = coming(&events, &cals, &tints, t, false);
+        assert_eq!(titles(&timed), ["Dentist", "Gym"], "without the all-day ones the next timed event comes first");
+        // no more than a widget can show
+        let many: Vec<Ev> = (0..20).map(|i| ev(&format!("E{i}"), "calendar.home", t + 600 + i * 600, t + 900 + i * 600, false)).collect();
+        assert_eq!(coming(&many, &cals, &tints, t, true).len(), WIDGET_MOST);
+    }
+
     use super::*;
 
     fn ev(entity: &str, title: &str, start: i64) -> Ev {

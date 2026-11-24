@@ -132,6 +132,9 @@ export struct MusicInst {
 export struct HomeInst {
     music: HomeMusic,
     event: HomeEvent,
+    // the coming events (soonest first) for the next event widgets: all, and without the all-day ones
+    events: [HomeEvent],
+    timed: [HomeEvent],
 }
 
 // One calendar page's own data: its view (the plain look's) and its calendars' events in every view and look
@@ -1064,6 +1067,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];
@@ -1180,6 +1185,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];
@@ -1224,6 +1231,8 @@ export component AppWindow inherits Window {
                         data: root.weather;
                         clock: root.clock;
                         event: root.home-inst[slot.n].event;
+                        events: root.home-inst[slot.n].events;
+                        timed: root.home-inst[slot.n].timed;
                         music: root.home-inst[slot.n].music;
                         seconds: root.clock-sec;
                         music-pos: root.home-music-pos[slot.n];

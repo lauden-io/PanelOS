@@ -29,7 +29,8 @@ export struct HomeItem {
     opts: int,      // switches (bits) per kind:
                     //   clock: 1 seconds, 2 date, 4 weather, 8 next event
                     //   date: 1 year, 2 week number; weather: 1 condition, 2 high / low, 4 rain chance, 8 feels like
-                    //   event: 1 time, 2 calendar colour; curve: 1 rain bars, 2 icons; hourly / daily: 1 rain chance
+                    //   event: 1 time, 2 calendar colour, 4 without all-day events; curve: 1 rain bars, 2 icons;
+                    //   hourly / daily: 1 rain chance
                     //   weather details: 1 wind, 2 humidity, 4 chance of rain, 8 sunrise and sunset
                     //   music: 1 long titles scroll (style = speed 1..5) instead of being cut off
                     //   sensor: 1 name, 2 icon; timer: 1 name; people: 1 the ones away too, 2 initials only (no pictures)
@@ -502,23 +503,52 @@ component WeatherW inherits Rectangle {
 component EventW inherits Rectangle {
     in property <color> ink: #ffffff;      // text and lines (Ink on the plain light background)
     in property <HomeEvent> event;
+    in property <[HomeEvent]> events;      // the coming events, soonest first (a widget higher than one row lists them)
+    in property <[HomeEvent]> timed;       // the same without the all-day ones
     in property <HomeItem> it;
     pure function on(bit: int) -> bool { Math.mod(Math.floor(root.it.opts / bit), 2) == 1 }
+    // without all-day events (bit 4) the next timed one
+    property <HomeEvent> first: !root.on(4) ? root.event : root.timed.length > 0 ? root.timed[0] : { tint: root.it.accent };
+    // higher than one row: as many of the coming events as fit, one under the other
+    property <bool> list: root.it.h >= 2;
+    property <length> row-h: root.it.w >= 4 ? 50px : 42px;
+    property <int> fit: max(1, floor((root.height - 32px) / root.row-h));
     Glass { ink: root.ink; off: root.it.card > 0;
         x: 4px; y: 6px; width: parent.width - 8px; height: parent.height - 12px;
-        Rectangle { x: 12px; y: 14px; width: 4px; height: parent.height - 28px; border-radius: 2px; background: root.on(2) ? root.event.tint : root.it.accent; }
-        if root.it.w >= 4: VerticalLayout {
+        if !root.list: Rectangle { x: 12px; y: 14px; width: 4px; height: parent.height - 28px; border-radius: 2px; background: root.on(2) ? root.first.tint : root.it.accent; }
+        if !root.list && root.it.w >= 4: VerticalLayout {
             x: 28px; width: parent.width - 40px;
             alignment: center;
             spacing: 1px;
-            Text { text: root.event.rel + (root.on(1) ? "  ·  " + root.event.time : ""); font-size: 14px; color: root.ink.with-alpha(0.80); }
-            Text { text: root.event.title; font-size: 24px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
+            Text { text: root.first.rel + (root.on(1) ? "  ·  " + root.first.time : ""); font-size: 14px; color: root.ink.with-alpha(0.80); }
+            Text { text: root.first.title; font-size: 24px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
         }
-        if root.it.w < 4: VerticalLayout {
+        if !root.list && root.it.w < 4: VerticalLayout {
             x: 26px; width: parent.width - 34px;
             alignment: center;
-            Text { text: root.event.rel + (root.on(1) && root.event.time != "" ? " · " + root.event.time : ""); font-size: 13px; color: root.ink.with-alpha(0.80); overflow: elide; }
-            Text { text: root.event.title; font-size: 19px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
+            Text { text: root.first.rel + (root.on(1) && root.first.time != "" ? " · " + root.first.time : ""); font-size: 13px; color: root.ink.with-alpha(0.80); overflow: elide; }
+            Text { text: root.first.title; font-size: 19px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
+        }
+        if root.list: VerticalLayout {
+            y: 10px; height: parent.height - 20px;
+            alignment: center;
+            for e[i] in (root.on(4) ? root.timed : root.events): Rectangle {
+                height: i < root.fit ? root.row-h : 0px;
+                visible: i < root.fit;
+                Rectangle { x: 12px; y: 5px; width: 4px; height: parent.height - 10px; border-radius: 2px; background: root.on(2) ? e.tint : root.it.accent; }
+                if root.it.w >= 4: VerticalLayout {
+                    x: 28px; width: parent.width - 40px;
+                    alignment: center;
+                    Text { text: e.rel + (root.on(1) ? "  ·  " + e.time : ""); font-size: 13px; color: root.ink.with-alpha(0.80); overflow: elide; }
+                    Text { text: e.title; font-size: 20px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
+                }
+                if root.it.w < 4: VerticalLayout {
+                    x: 26px; width: parent.width - 34px;
+                    alignment: center;
+                    Text { text: e.rel + (root.on(1) && e.time != "" ? " · " + e.time : ""); font-size: 12px; color: root.ink.with-alpha(0.80); overflow: elide; }
+                    Text { text: e.title; font-size: 17px; font-weight: root.it.weight; color: root.ink; overflow: elide; }
+                }
+            }
         }
     }
 }
@@ -1085,6 +1115,8 @@ export component HomeWidget inherits Rectangle {
     in property <WeatherData> data;
     in property <ClockData> clock;
     in property <HomeEvent> event;
+    in property <[HomeEvent]> events;     // the coming events (the next event widget higher than one row lists them)
+    in property <[HomeEvent]> timed;      // … without the all-day ones
     in property <string> weekday-long;
     in property <string> day-month;
     in property <string> year;
@@ -1113,7 +1145,7 @@ export component HomeWidget inherits Rectangle {
     if root.it.kind == 1: DateW { width: root.width; height: root.height; ink: root.ink; clock: root.clock; it: root.it; weekday-long: root.weekday-long; day-month: root.day-month;
         year: root.year; week: root.week; halo: root.halo; neon: root.neon; glow: root.glow; }
     if root.it.kind == 2: WeatherW { width: root.width; height: root.height; ink: root.ink; data: root.data; it: root.it; halo: root.halo; neon: root.neon; glow: root.glow; }
-    if root.it.kind == 3: EventW { width: root.width; height: root.height; ink: root.ink; event: root.event; it: root.it; }
+    if root.it.kind == 3: EventW { width: root.width; height: root.height; ink: root.ink; event: root.event; events: root.events; timed: root.timed; it: root.it; }
     if root.it.kind == 4: CurveW { width: root.width; height: root.height; ink: root.ink; data: root.data; it: root.it; }
     if root.it.kind == 5: HourlyW { width: root.width; height: root.height; ink: root.ink; data: root.data; it: root.it; }
     if root.it.kind == 6: DailyW { width: root.width; height: root.height; ink: root.ink; data: root.data; it: root.it; }
@@ -1470,6 +1502,8 @@ export component HomeGrid inherits Rectangle {
     in property <WeatherData> data;
     in property <ClockData> clock;
     in property <HomeEvent> event;
+    in property <[HomeEvent]> events;     // the coming events, all and without the all-day ones (the next event widgets)
+    in property <[HomeEvent]> timed;
     in property <HomeMusic> music;
     in property <float> seconds;
     in property <float> music-pos;
@@ -1590,7 +1624,7 @@ export component HomeGrid inherits Rectangle {
         if !root.editing && it.tap && !root.weather-only && it.kind != 8 && it.kind != 10: TouchArea { clicked => { Act.act("home.tap", it.kind); } }
         HomeWidget {
             width: parent.width; height: parent.height;
-            it: it; data: root.data; clock: root.clock; event: root.event; halo: root.halo; music: root.music; ink: root.ink;
+            it: it; data: root.data; clock: root.clock; event: root.event; events: root.events; timed: root.timed; halo: root.halo; music: root.music; ink: root.ink;
             seconds: root.seconds; music-pos: root.music-pos; live: root.live;
             neon: root.neon && it.neon; glow: root.glow;
             weekday-long: root.weekday-long; day-month: root.day-month; year: root.year; week: root.week;
@@ -1900,7 +1934,7 @@ export component HomeGrid inherits Rectangle {
                 drop-shadow-blur: 28px; drop-shadow-offset-y: 10px; drop-shadow-color: #0000008c; background: #00000001; }
             HomeWidget {
                 width: parent.width; height: parent.height;
-                it: root.cur; data: root.data; clock: root.clock; event: root.event; halo: root.halo; music: root.music; ink: root.ink;
+                it: root.cur; data: root.data; clock: root.clock; event: root.event; events: root.events; timed: root.timed; halo: root.halo; music: root.music; ink: root.ink;
                 seconds: root.seconds; music-pos: root.music-pos; live: root.live;
                 neon: root.neon && root.cur.neon; glow: root.glow;
                 weekday-long: root.weekday-long; day-month: root.day-month; year: root.year; week: root.week;

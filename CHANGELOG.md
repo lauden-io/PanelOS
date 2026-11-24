@@ -18,6 +18,7 @@
 - The PanelOS page's Device section has a Software card: installed and available version, release notes, Install, Restart now, Roll back, Cancel, progress, a restart postponed or a time picked on the panel, the last update (a failure with its reason), the update history (downloads, the choices on the panel, restarts, installs, failures; the last 100 entries), automatic updates, pre-releases and your own packages. A failed update also shows on the update entity and in a notification.
 
 ### Calendar
+- The next event widget can leave out all-day events (its All-day events switch; on by default): one row high it then shows the next event with a time, where an all-day event stood before. A widget higher than one row lists the coming events, as many as fit.
 - The calendars have their colours from Home Assistant: the Calendar colour in a calendar's settings, or the colour its integration gave it (Google Calendar does), colours its dots, event bars and next event in every view and look, and the next event on the PanelOS page. Calendars without one keep the panel's colours; the wall calendar still writes in its pens (#103).
 - The next event (the widget, the clocks' next event line, the clock faces and the screensaver) shows the calendars shown on the first calendar page, in their colours there, unless calendars are chosen for it in the custom page's settings (now also in the next event widget's settings). Before, it showed only calendars chosen there and stayed empty without them.
 

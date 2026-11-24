@@ -1098,3 +1098,60 @@ fn without_the_fetch_screen_the_start_up_picture_waits_for_the_updater_at_most_3
     }
     assert!(opened.is_some_and(|ms| ms <= 400), "{opened:?}");
 }
+
+// ---------------------------------------------------------------- the next event widget
+
+/// The next event widget on a plain custom page: one row high it shows one event (without all-day events the next
+/// timed one), higher it lists the coming events, as many as fit, wide and narrow.
+#[test]
+fn a_next_event_widget_lists_as_many_events_as_fit() {
+    use crate::{HomeEvent, HomeInst, HomeItem, PageSlot};
+    let (ui, window) = start();
+    ui.set_pages(ModelRc::new(VecModel::from(vec![PageSlot { kind: "home".into(), theme: 9, layout: -1, cfg: 0, ..Default::default() }])));
+    ui.set_page(0);
+    let accent = slint::Color::from_rgb_u8(0xe5, 0x39, 0x35);
+    let ev = |title: &str, time: &str, rel: &str| HomeEvent { title: title.into(), time: time.into(), rel: rel.into(), tint: accent };
+    let all = vec![
+        ev("Holiday", "All day", "now"),
+        ev("Dentist", "09:00 – 09:45", "in 1 h 0 min"),
+        ev("Lunch with a very long title that does not fit", "12:00 – 13:00", "in 4 h 0 min"),
+        ev("Trip", "All day", "Tomorrow"),
+        ev("Gym", "18:00 – 19:00", "Tomorrow"),
+        ev("Concert", "20:00 – 22:00", "Friday"),
+        ev("Market", "08:00 – 12:00", "Saturday"),
+        ev("Brunch", "10:00 – 11:00", "Sunday"),
+    ];
+    let timed: Vec<HomeEvent> = all.iter().filter(|e| e.time.as_str() != "All day").cloned().collect();
+    ui.set_home_inst(ModelRc::new(VecModel::from(vec![HomeInst {
+        event: all[0].clone(),
+        events: ModelRc::new(VecModel::from(all.clone())),
+        timed: ModelRc::new(VecModel::from(timed)),
+        ..Default::default()
+    }])));
+    let widget = |col, row, w, h, opts| HomeItem { kind: 3, col, row, w, h, style: 0, accent, weight: 600, tap: true, neon: false, opts, card: 0 };
+    // rows: the cell height is 98 px from y 44
+    let cases = [
+        ("1x4", vec![widget(0, 0, 4, 1, 3)], 1),
+        ("1x4-timed", vec![widget(0, 0, 4, 1, 3 | 4)], 1),
+        ("2x4", vec![widget(0, 0, 4, 2, 3)], 3),
+        ("3x4-timed", vec![widget(0, 0, 4, 3, 3 | 4)], 5),
+        ("4x4", vec![widget(0, 0, 4, 4, 3)], 7),
+        ("2x2-and-4x2", vec![widget(0, 0, 2, 2, 3), widget(2, 0, 2, 4, 1)], 0),
+    ];
+    for (name, items, _rows) in cases {
+        ui.set_home_items(ModelRc::new(VecModel::from(items)));
+        run(800);
+        let shot = frame(&window);
+        keep(&shot, &format!("event-widget-{name}"));
+        assert!(lit_rows(&shot, 50, 130) > 300, "{name}: nothing drawn");
+    }
+    // two rows high: a second event under the first; one row: only one
+    ui.set_home_items(ModelRc::new(VecModel::from(vec![widget(0, 0, 4, 2, 3)])));
+    run(800);
+    let two = frame(&window);
+    assert!(lit_rows(&two, 150, 225) > 300, "the second row high widget lists one event only");
+    ui.set_home_items(ModelRc::new(VecModel::from(vec![widget(0, 0, 4, 1, 3)])));
+    run(800);
+    let one = frame(&window);
+    assert_eq!(lit_rows(&one, 150, 225), 0, "a one row widget is one row high");
+}
