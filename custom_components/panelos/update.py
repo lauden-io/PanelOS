@@ -104,7 +104,7 @@ class PanelOSUpdate(UpdateEntity):
         crash = updates.crashing(self._panel)
         if crash is not None:
             times = "once" if crash["count"] == 1 else f"{crash['count']} times"
-            text = f"PanelOS {crash['version']} is not running properly: its app crashed {times} since the update's restart."
+            text = f"PanelOS {crash['version']} is not running properly: its app has crashed {times} since the restart."
         elif rep.get("state") == "ready_to_restart" and rep.get("target"):
             text = f"PanelOS {rep['target']} is ready: it installs when the panel restarts."
         elif rep.get("state") == "failed" and result.get("ok") is False:
