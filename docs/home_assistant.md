@@ -280,7 +280,7 @@ The Software card says when a restart was postponed on the panel or a time was p
 
 A version that failed on a panel is not installed by itself again; **Install** tries it again.
 
-**What is kept.** Home Assistant keeps each panel's running and previous version (the panel can ask for their files again when one is damaged), the version on its way, and the newest version offered; older packages are removed by themselves.
+**What is kept.** Home Assistant keeps each panel's running and previous version (the panel can ask for their files again when one is damaged), the version on its way, and the newest version offered; older packages are removed automatically.
 
 ## Reboot to Android
 
