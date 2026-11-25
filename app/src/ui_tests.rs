@@ -1243,6 +1243,212 @@ fn the_pager_message_frames() {
     }
 }
 
+// The new-notification window's pager (375 × 320) in the middle under the status bar: x 52.5, y 263 - 160; its LCD
+// 33/53 px into it (310 × 162), the time's blocks 139 px into the LCD, the keys' middles 241 + 24.5 px down.
+const PW_X: f32 = 52.5;
+const PW_Y: f32 = 103.0;
+const PW_LCD_TOP: usize = 103 + 53;
+const PW_BLOCKS: usize = PW_LCD_TOP + 139;
+
+/// The window's pager on screen with Home Assistant's notifications in it (in this order, the first shown), over the
+/// home page; its taps handled as in the app (kept as "what value"), Home Assistant's service calls out of the receiver.
+fn pager_window(notes: &[(&str, &str, &str)], until: bool) -> (AppWindow, Rc<MinimalSoftwareWindow>, std::sync::mpsc::Receiver<crate::ha::Command>, Rc<RefCell<Vec<String>>>) {
+    let (ui, window, rx, acts) = info_page(2, "graphite", notes);
+    ui.set_page(0);
+    run(400);
+    ui.set_pop_until(until);
+    // (the time stays full: the test's own clock would run it out)
+    ui.set_pop_seconds(100_000.0);
+    for (id, _, _) in notes {
+        crate::info::pop(&ui, Some(*id));
+    }
+    run(1500);
+    acts.borrow_mut().clear();
+    (ui, window, rx, acts)
+}
+
+/// The window pager's LCD menu bar (the chosen line, LCD ink across it right of its label): its first and last row.
+fn window_lcd_bar(f: &[Rgb8Pixel]) -> Option<(usize, usize)> {
+    let ink = |p: &Rgb8Pixel| p.r < 80 && p.g < 90 && p.b < 70;
+    let rows: Vec<usize> = (PW_LCD_TOP..PW_LCD_TOP + 162).filter(|&y| (200..=380).step_by(5).all(|x| ink(&f[y * 480 + x]))).collect();
+    Some((*rows.first()?, *rows.last()?))
+}
+
+/// The window's pager ends its message in DISMISS, the line of the pager's LCD menu the notifications page has: ▼ puts
+/// the cursor on it, OK on it dismisses the message (one call in Home Assistant), and so does a tap on the line; ▲ takes
+/// the cursor off. Without the cursor on it the keys do what they did: ▲ steps back (a buzz at the first), ▼ from
+/// DISMISS steps on (a buzz at the last), OK is OK. The cursor starts off on every message, also on the one that comes
+/// into a dismissed one's place.
+#[test]
+fn the_pager_window_message_ends_in_dismiss() {
+    let long = "Login attempt or request with invalid authentication from a host that is not known here. See the log for details, \
+        and change the password when it was not you. One more sentence so that the text is longer than the LCD shows.";
+    let (ui, window, rx, acts) =
+        pager_window(&[("n_one", "First message", "Short text."), ("n_two", "Second message", long), ("n_three", "Third message", "Third text.")], false);
+    let keys = |ui: &AppWindow, k: usize| tap(ui, PW_X + [90.0, 188.0, 287.0][k], PW_Y + 241.0 + 24.5);
+    let (up, ok, down) = (0, 1, 2);
+    let title = |ui: &AppWindow| ui.get_pop_note().title.to_string();
+    let take = |acts: &RefCell<Vec<String>>| std::mem::take(&mut *acts.borrow_mut()).into_iter().map(|a| a.trim().to_string()).collect::<Vec<_>>();
+    let dismissed = |rx: &std::sync::mpsc::Receiver<crate::ha::Command>| {
+        service_calls(rx)
+            .into_iter()
+            .filter(|c| c.0 == "persistent_notification.dismiss")
+            .map(|c| c.2["notification_id"].as_str().unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(ui.get_pop_on());
+    assert_eq!((title(&ui), ui.get_pop_index(), ui.get_pop_count()), ("First message".to_string(), 0, 3));
+    let f = frame(&window);
+    keep(&f, "pager-window-short");
+    assert_eq!(window_lcd_bar(&f), None, "a bar before ▼");
+    // ▲ at the first: a buzz, nothing else
+    keys(&ui, up);
+    run(500);
+    assert!(take(&acts).is_empty());
+    assert_eq!(window_lcd_bar(&frame(&window)), None);
+    // ▼: the cursor on DISMISS (the window's own), the message stays
+    keys(&ui, down);
+    run(100);
+    assert!(take(&acts).is_empty(), "▼ onto DISMISS is the window's own");
+    let f = frame(&window);
+    keep(&f, "pager-window-short-dismiss");
+    let (top, bottom) = window_lcd_bar(&f).expect("no DISMISS bar after ▼");
+    assert!((25..=27).contains(&(bottom + 1 - top)), "the bar is {} px high", bottom + 1 - top);
+    assert!(top >= PW_LCD_TOP + 53 + 14 && top <= PW_LCD_TOP + 53 + 20, "the bar at {top} … {bottom}, not right under the one line");
+    assert_eq!(title(&ui), "First message");
+    // ▲: off DISMISS
+    keys(&ui, up);
+    run(100);
+    assert!(take(&acts).is_empty());
+    assert_eq!(window_lcd_bar(&frame(&window)), None, "▲ leaves DISMISS");
+    // ▼ ▼: on to the next message, the cursor off DISMISS there
+    keys(&ui, down);
+    keys(&ui, down);
+    run(300);
+    assert_eq!(take(&acts), ["pop.step 1"]);
+    assert_eq!(title(&ui), "Second message");
+    let f = frame(&window);
+    keep(&f, "pager-window-long");
+    assert_eq!(window_lcd_bar(&f), None, "the cursor stays on DISMISS of another message");
+    // the long message: four lines, DISMISS under them above the time's blocks
+    keys(&ui, down);
+    run(100);
+    let f = frame(&window);
+    keep(&f, "pager-window-long-dismiss");
+    let (top, bottom) = window_lcd_bar(&f).expect("no DISMISS bar on the long message");
+    assert!(bottom < PW_BLOCKS, "the bar at {top} … {bottom} runs into the time's blocks at {PW_BLOCKS}");
+    // ▼ from DISMISS: the third (the last); ▼ ▼ there: DISMISS, then a buzz (no message after it), the cursor stays
+    keys(&ui, down);
+    run(300);
+    assert_eq!(take(&acts), ["pop.step 1"]);
+    assert_eq!((title(&ui), window_lcd_bar(&frame(&window))), ("Third message".to_string(), None));
+    keys(&ui, down);
+    keys(&ui, down);
+    run(500);
+    assert!(take(&acts).is_empty());
+    assert_eq!(title(&ui), "Third message");
+    assert!(window_lcd_bar(&frame(&window)).is_some(), "▼ at the last left DISMISS");
+    // ▲ off DISMISS, ▲ ▲ back to the first
+    keys(&ui, up);
+    keys(&ui, up);
+    keys(&ui, up);
+    run(300);
+    assert_eq!(take(&acts), ["pop.step -1", "pop.step -1"]);
+    assert_eq!(title(&ui), "First message");
+    // ▼ OK: Dismiss, as the pill was (one call in Home Assistant); the next comes into its place, the cursor off
+    keys(&ui, down);
+    keys(&ui, ok);
+    run(300);
+    assert_eq!(take(&acts), ["pop.dismiss"]);
+    assert_eq!(dismissed(&rx), ["n_one"]);
+    assert!(ui.get_pop_on());
+    assert_eq!((title(&ui), ui.get_pop_index(), ui.get_pop_count()), ("Second message".to_string(), 0, 2));
+    assert_eq!(window_lcd_bar(&frame(&window)), None, "the cursor carried over to the message after the dismissed one");
+    // OK without the cursor: OK as before (read, on to the next), nothing dismissed
+    keys(&ui, ok);
+    run(300);
+    assert_eq!(take(&acts), ["pop.ok"]);
+    assert!(dismissed(&rx).is_empty());
+    assert_eq!((title(&ui), ui.get_pop_index()), ("Third message".to_string(), 1));
+    // a tap on the DISMISS line (where ▼ showed its bar) dismisses at once, the cursor not on it before
+    keys(&ui, down);
+    run(100);
+    let (top, bottom) = window_lcd_bar(&frame(&window)).expect("no DISMISS bar");
+    keys(&ui, up);
+    run(100);
+    assert_eq!(window_lcd_bar(&frame(&window)), None);
+    take(&acts);
+    tap(&ui, 150.0, (top + bottom) as f32 / 2.0);
+    run(300);
+    assert_eq!(take(&acts), ["pop.dismiss"]);
+    assert_eq!(dismissed(&rx), ["n_three"]);
+    assert_eq!((title(&ui), ui.get_pop_count()), ("Second message".to_string(), 1));
+    assert_eq!(window_lcd_bar(&frame(&window)), None);
+    // OK on the last one: read, the window closes
+    keys(&ui, ok);
+    run(400);
+    assert_eq!(take(&acts), ["pop.ok"]);
+    assert!(!ui.get_pop_on());
+    assert!(dismissed(&rx).is_empty());
+}
+
+/// The window's pager with stress texts, with the time and until answered (renders for a look): DISMISS always inside the
+/// LCD under the message's last line (up to four, as before), above the time's blocks; no Dismiss outside the pager.
+#[test]
+fn the_pager_window_frames() {
+    let word = "Supercalifragilisticexpialidociousandevenlongerthanthelcdline";
+    let many = "One. Two. Three. Four. Five. Six. Seven. Eight. Nine. Ten. Eleven. Twelve. Thirteen. Fourteen. Fifteen. Sixteen. \
+        Seventeen. Eighteen. Nineteen. Twenty. Twenty-one. Twenty-two. Twenty-three. Twenty-four. Twenty-five.";
+    let (ui, window, _rx, _acts) =
+        pager_window(&[("n_a", "A title much longer than the pager's line can hold at all", many), ("n_b", "Word", word), ("n_c", "Two lines", "One\nTwo")], false);
+    for until in [false, true] {
+        ui.set_pop_until(until);
+        while ui.get_pop_index() > 0 {
+            crate::info::pop_act(&ui, "pop.step", "-1");
+        }
+        run(800);
+        let name = if until { "until" } else { "time" };
+        for (i, (short, lines)) in [("many", 4), ("word", 2), ("two", 2)].into_iter().enumerate() {
+            assert_eq!(ui.get_pop_index(), i as i32);
+            keep(&frame(&window), &format!("pager-window-{name}-{short}"));
+            tap(&ui, PW_X + 287.0, PW_Y + 241.0 + 24.5);
+            run(100);
+            let f = frame(&window);
+            keep(&f, &format!("pager-window-{name}-{short}-dismiss"));
+            let (top, bottom) = window_lcd_bar(&f).unwrap_or_else(|| panic!("{name} {short}: no DISMISS bar"));
+            assert!(top >= PW_LCD_TOP + 53 + 14 && bottom < PW_BLOCKS, "{name} {short}: the bar at {top} … {bottom}");
+            // the message's lines over it (the long one's fourth ends in "…")
+            let ink = |p: &Rgb8Pixel| p.r < 90 && p.g < 100;
+            let (mut n, mut on) = (0, false);
+            for y in PW_LCD_TOP + 53..top {
+                let row = (96..385).any(|x| ink(&f[y * 480 + x]));
+                n += usize::from(row && !on);
+                on = row;
+            }
+            assert_eq!(n, lines, "{name} {short}: {n} lines over DISMISS");
+            // the time's blocks under it (with the time), nothing there until answered
+            let blocks = (PW_BLOCKS..PW_BLOCKS + 17).any(|y| (96..200).any(|x| ink(&f[y * 480 + x])));
+            assert_eq!(blocks, !until, "{name} {short}: the time's blocks");
+            // on to the next
+            tap(&ui, PW_X + 287.0, PW_Y + 241.0 + 24.5);
+            run(800);
+        }
+    }
+    // no Dismiss under the pager any more: taps there are beside the window, OK with the time (recorded only, nothing acts)
+    ui.set_pop_until(false);
+    run(100);
+    let got: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let g = got.clone();
+    ui.global::<crate::Act>().on_act(move |what, value| g.borrow_mut().push((what.to_string(), value.to_string())));
+    for y in ((PW_Y as usize + 320)..476).step_by(8) {
+        for x in (12..470).step_by(8) {
+            down(&ui, x as f32, y as f32);
+            up(&ui, x as f32, y as f32);
+        }
+    }
+    assert!(!got.borrow().is_empty() && got.borrow().iter().all(|(w, _)| w == "pop.close"), "{:?}", got.borrow().iter().find(|(w, _)| w != "pop.close"));
+}
+
 /// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
 fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
     let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;
