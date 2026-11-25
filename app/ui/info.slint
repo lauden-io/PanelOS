@@ -298,18 +298,26 @@ component NewsLook inherits Rectangle {
         Text { x: 8px; y: 0; height: parent.height; text: "HOME NEWS"; font-size: 12px; font-weight: 900; letter-spacing: 1px; color: #0b1f4d; vertical-alignment: center; } }
     Rectangle { x: 134px; y: 48px; width: 48px; height: 26px; border-radius: 4px; background: #d8202a;
         Text { text: "LIVE"; font-size: 12px; font-weight: 900; letter-spacing: 1px; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; } }
-    // one story, big (open), or the headlines list
+    // one story, big (open), or the headlines list. The story stands on its buttons: its text from the beginning, in a
+    // box of at least 52 px that grows upwards with the text, up to the lines that fit under the channel bug (a longer
+    // text ends in "…" there; the line's height from ten lines, a single line's comes rounded up)
+    property <length> body-line: body-lh.preferred-height / 10;
+    property <length> body-max: Math.floor((342px - 86px - 34px - 56px - 12px) / root.body-line) * root.body-line;
+    property <length> body-text-h: min(body-th.preferred-height, root.body-max);
+    property <length> body-h: max(52px, root.body-text-h + 12px);
+    body-lh := Text { visible: false; text: "M\nM\nM\nM\nM\nM\nM\nM\nM\nM"; font-size: 15px; font-weight: 500; }
+    body-th := Text { visible: false; width: 448px - 28px; text: root.n.message; font-size: 15px; font-weight: 500; wrap: word-wrap; }
     if root.open: TouchArea { clicked => { Act.act("info.close", ""); } }
-    if root.open: Rectangle { x: 0; y: 200px; width: root.width; height: 150px;
+    if root.open: Rectangle { x: 0; y: 342px - 90px - root.body-h; width: root.width; height: 90px + root.body-h + 8px;
         Rectangle { x: 16px; y: 0; width: 150px; height: 34px; background: root.n.level == 1 ? #d8202a : #f2a51a;
             Text { x: 12px; y: 0; height: parent.height; text: root.n.level == 1 ? "BREAKING" : "JUST IN"; font-size: 17px; font-weight: 900; letter-spacing: 1px;
                 color: #ffffff; vertical-alignment: center; } }
         Rectangle { x: 16px; y: 34px; width: 448px; height: 56px; background: #ffffff;
             Text { x: 14px; y: 0; width: parent.width - 28px; height: parent.height; text: root.n.title.to-uppercase(); font-size: 24px; font-weight: 900; color: #0b1f4d;
                 vertical-alignment: center; overflow: elide; } }
-        Rectangle { x: 16px; y: 90px; width: 448px; height: 52px; background: #e9edf5;
-            Text { x: 14px; y: 0; width: parent.width - 28px; height: parent.height; text: root.n.message; font-size: 15px; font-weight: 500; color: #1d2a44;
-                vertical-alignment: center; wrap: word-wrap; overflow: elide; } } }
+        Rectangle { x: 16px; y: 90px; width: 448px; height: root.body-h; background: #e9edf5;
+            Text { x: 14px; y: (parent.height - self.height) / 2; width: parent.width - 28px; height: root.body-text-h; text: root.n.message; font-size: 15px;
+                font-weight: 500; color: #1d2a44; wrap: word-wrap; overflow: elide; } } }
     // its buttons, as the TV news window's: Dismiss (gone here and in Home Assistant), then OK or the notification's own
     if root.open: HorizontalLayout { x: 16px; y: 354px; width: 448px; height: 44px; spacing: 8px; alignment: end;
         for a[i] in root.n.actions: Rectangle { width: na.preferred-width + 32px; background: i == root.n.actions.length - 1 ? #d8202a : #ffffff;

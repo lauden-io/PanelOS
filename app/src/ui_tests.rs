@@ -1243,6 +1243,77 @@ fn the_pager_message_frames() {
     }
 }
 
+/// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
+fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
+    let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;
+    let rows: Vec<usize> = (46..400).filter(|&y| ground(&f[y * 480 + 20])).collect();
+    let (top, bottom) = (*rows.first().expect("no story text box"), *rows.last().unwrap());
+    let mut lines = Vec::new();
+    let mut start = None;
+    for y in top..=bottom + 1 {
+        let ink = y <= bottom && (32..448).any(|x| f[y * 480 + x].r < 140);
+        match (ink, start) {
+            (true, None) => start = Some(y),
+            (false, Some(s)) => {
+                lines.push((s, y - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    (top, bottom, lines)
+}
+
+/// The TV news look's opened story shows its text from the beginning: a box of at least 52 px that grows upwards with
+/// the text (its foot stays over the buttons), up to the lines that fit under the channel bug (before, a text of three
+/// lines or more showed one line from its middle).
+#[test]
+fn the_news_story_shows_its_text_from_the_beginning() {
+    let lines = |n: usize| (1..=n).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+    let prose = "Markdown link check: [Open PanelOS](/panelos/p/x) and **bold** text. A longer second sentence so the card has more \
+        than two lines, and a third one after it so that it needs a few more lines than the old box had.";
+    let word = "Supercalifragilisticexpialidociousandevenlongerthanthewholestorybox and then a few more words after it.";
+    let notes = [lines(1), lines(2), lines(5), lines(12), prose.to_string(), word.to_string()];
+    let list: Vec<(String, String, String)> = notes.iter().enumerate().map(|(i, m)| (format!("n_{i}"), format!("Story {i}"), m.clone())).collect();
+    let refs: Vec<(&str, &str, &str)> = list.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
+    let (ui, window, _rx, _acts) = info_page(3, "graphite", &refs);
+    for i in 0..notes.len() {
+        open_titled(&ui, &format!("Story {i}"));
+        run(300);
+        assert_eq!(ui.get_info_card_note().title.as_str(), format!("Story {i}"));
+        let f = frame(&window);
+        keep(&f, &format!("news-open-{i}"));
+        let (top, bottom, text) = news_body(&f);
+        // the foot stays where it was (y 342, over the buttons), the top under the channel bug (y 74)
+        assert_eq!(bottom, 341, "story {i}: the box ends at {bottom}");
+        assert!(top >= 86, "story {i}: the box reaches {top}, over the channel bug");
+        // the text inside the box; from two lines on it starts at the top (its first line within the box's first 16 px)
+        let (first, last) = (text.first().expect("no text").0, text.last().unwrap().1);
+        assert!(first > top && last < bottom, "story {i}: text {first} … {last} outside the box {top} … {bottom}");
+        assert!(text.len() == 1 || first - top <= 16, "story {i}: the text starts {} px into the box", first - top);
+        match i {
+            // one line: the old 52 px box, the line in its middle
+            0 => {
+                assert_eq!(bottom + 1 - top, 52);
+                assert_eq!(text.len(), 1);
+                assert!(((first + last) as f32 / 2.0 - (top + bottom) as f32 / 2.0).abs() <= 3.0, "the line not in the middle");
+            }
+            1 => {
+                assert!(bottom + 1 - top <= 54, "two lines grow the box to {}", bottom + 1 - top);
+                assert_eq!(text.len(), 2);
+            }
+            2 => assert_eq!(text.len(), 5, "five lines show {}", text.len()),
+            // more than fit: seven lines (the last ends in "…")
+            3 => assert_eq!(text.len(), 7, "a long text shows {} lines", text.len()),
+            // the prose with a link and bold: four lines; the long word broken, then the words after it: two
+            4 => assert_eq!(text.len(), 4, "the prose shows {} lines", text.len()),
+            _ => assert_eq!(text.len(), 2, "the long word shows {} lines", text.len()),
+        }
+        crate::info::act(&ui, "info.close", "");
+        run(300);
+    }
+}
+
 /// The panel's own message about an update that failed shows as every notification does in the chosen mode: in the
 /// window (with Dismiss), on the strip, and on the list in every mode (the window showed nothing before: the message
 /// was not on the list the window takes its notifications from).
