@@ -1055,6 +1055,194 @@ fn every_notification_that_can_be_dismissed_has_dismiss() {
     assert!(missing.is_empty(), "no Dismiss for a notification Home Assistant can dismiss: {missing:?}");
 }
 
+/// Home Assistant's notifications (id, title, message; the first the newest), as Home Assistant lists them.
+fn ha_notes(notes: &[(&str, &str, &str)]) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (i, (id, title, message)) in notes.iter().enumerate() {
+        m.insert(id.to_string(), serde_json::json!({ "notification_id": id, "title": title, "message": message,
+            "created_at": format!("2026-11-25T16:{:02}:00+00:00", 50 - i) }));
+    }
+    serde_json::Value::Object(m)
+}
+
+/// The notifications page on screen in a look (the pager on its finish) with Home Assistant's notifications on it; its
+/// taps handled as in the app (and kept as "what value"), Home Assistant's service calls out of the receiver.
+fn info_page(look: i32, finish: &str, notes: &[(&str, &str, &str)]) -> (AppWindow, Rc<MinimalSoftwareWindow>, std::sync::mpsc::Receiver<crate::ha::Command>, Rc<RefCell<Vec<String>>>) {
+    let (ui, window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    let acts: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let a = acts.clone();
+    let weak = ui.as_weak();
+    ui.global::<crate::Act>().on_act(move |what, value| {
+        a.borrow_mut().push(format!("{what} {value}"));
+        if let Some(ui) = weak.upgrade() {
+            crate::handle_act(&ui, what.as_str(), value.as_str());
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", look)])));
+    crate::info::update("current", &ha_notes(notes));
+    crate::with_state(|s| {
+        s.commands = Some(tx);
+        s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info", "variant": look, "options": { "finish": finish } }] }));
+        crate::info::refresh(&ui, s);
+    });
+    ui.set_page(1);
+    run(1500);
+    (ui, window, rx, acts)
+}
+
+/// Opens the notification with this title on the notifications page (a notification read moves down the list).
+fn open_titled(ui: &AppWindow, title: &str) {
+    let notes = ui.get_info_notes();
+    let k = (0..notes.row_count()).find(|&i| notes.row_data(i).is_some_and(|n| n.title.as_str() == title)).expect("not on the list");
+    crate::info::act(ui, "info.read", &k.to_string());
+}
+
+/// The pager's LCD menu bar (the chosen line, LCD ink across it): its first and last row, if one is on the LCD.
+fn lcd_bar(f: &[Rgb8Pixel]) -> Option<(usize, usize)> {
+    let ink = |p: &Rgb8Pixel| p.r < 80 && p.g < 90 && p.b < 70;
+    let rows: Vec<usize> = (118..302).filter(|&y| (300..400).step_by(5).all(|x| ink(&f[y * 480 + x]))).collect();
+    Some((*rows.first()?, *rows.last()?))
+}
+
+/// The pager's open message ends in DISMISS, a line of the LCD menu: ▼ puts the cursor on it (the menu's inverted bar),
+/// OK on it dismisses the message (in Home Assistant too), and so does a tap on the line. Without the cursor on it the
+/// keys do what they did: ▲ ▼ page through the messages (▼ from DISMISS to the next one), OK goes back to the list.
+#[test]
+fn the_pager_message_ends_in_dismiss() {
+    let long = "Login attempt or request with invalid authentication from a host that is not known here. See the log for details, \
+        and change the password when it was not you. One more sentence so that the text is longer than the LCD shows.";
+    let (ui, window, rx, acts) = info_page(2, "graphite", &[("n_one", "First message", "Short text."), ("n_two", "Second message", long)]);
+    let keys = |ui: &AppWindow, k: usize| tap(ui, [128.0, 240.0, 352.0][k], 360.0);
+    let (up, ok, down) = (0, 1, 2);
+    let title = |ui: &AppWindow| ui.get_info_card_note().title.to_string();
+    let take = |acts: &RefCell<Vec<String>>| std::mem::take(&mut *acts.borrow_mut());
+    // (both read first: the list's order stays, the newest first)
+    for t in ["First message", "Second message"] {
+        open_titled(&ui, t);
+        crate::info::act(&ui, "info.close", "");
+    }
+    run(300);
+    // OK on the list opens the top row: the first message, no cursor on DISMISS
+    keys(&ui, ok);
+    run(300);
+    assert!(ui.get_info_card());
+    assert_eq!(title(&ui), "First message");
+    let f = frame(&window);
+    keep(&f, "pager-open-short");
+    assert_eq!(lcd_bar(&f), None, "a bar before ▼");
+    // ▼: the cursor on DISMISS, the message stays
+    take(&acts);
+    keys(&ui, down);
+    run(100);
+    assert!(take(&acts).is_empty(), "▼ onto DISMISS is the page's own");
+    let f = frame(&window);
+    keep(&f, "pager-open-short-dismiss");
+    let (top, bottom) = lcd_bar(&f).expect("no DISMISS bar after ▼");
+    assert!((bottom + 1 - top).abs_diff(30) <= 1, "the bar is {} px high", bottom + 1 - top);
+    assert!(top >= 118 + 66 && bottom < 302 - 2, "the bar at {top} … {bottom}, outside the LCD's message area");
+    assert_eq!(title(&ui), "First message");
+    // ▲: off DISMISS again; OK then goes back to the list as before (nothing dismissed)
+    keys(&ui, up);
+    run(100);
+    assert_eq!(lcd_bar(&frame(&window)), None, "▲ leaves DISMISS");
+    keys(&ui, ok);
+    run(300);
+    assert!(!ui.get_info_card(), "OK without the cursor on DISMISS goes back to the list");
+    assert!(service_calls(&rx).is_empty());
+    // paging: ▼ ▼ goes on to the next message (the cursor off DISMISS there), ▲ back to the first
+    keys(&ui, ok);
+    run(300);
+    keys(&ui, down);
+    keys(&ui, down);
+    run(300);
+    assert_eq!(title(&ui), "Second message");
+    let f = frame(&window);
+    keep(&f, "pager-open-long");
+    assert_eq!(lcd_bar(&f), None, "the cursor stays on DISMISS of another message");
+    keys(&ui, up);
+    run(300);
+    assert_eq!(title(&ui), "First message");
+    keys(&ui, down);
+    keys(&ui, down);
+    run(300);
+    // the last message: ▼ onto DISMISS, a further ▼ stays there (no message after it)
+    keys(&ui, down);
+    keys(&ui, down);
+    run(300);
+    assert_eq!(title(&ui), "Second message");
+    let f = frame(&window);
+    keep(&f, "pager-open-long-dismiss");
+    let (top, bottom) = lcd_bar(&f).expect("no DISMISS bar on the long message");
+    assert!(bottom < 302 - 2, "the long message pushes DISMISS to {top} … {bottom}, off the LCD");
+    // OK on DISMISS: Dismiss, as the pill was (gone here and in Home Assistant)
+    take(&acts);
+    keys(&ui, ok);
+    run(300);
+    assert!(take(&acts).contains(&"info.action 0".to_string()));
+    assert!(!ui.get_info_card());
+    let calls = service_calls(&rx);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!((calls[0].0.as_str(), calls[0].2["notification_id"].as_str()), ("persistent_notification.dismiss", Some("n_two")));
+    // a tap on the DISMISS line (where ▼ showed its bar) dismisses at once, the cursor not on it before
+    keys(&ui, ok);
+    run(300);
+    assert_eq!(title(&ui), "First message");
+    keys(&ui, down);
+    run(100);
+    let (top, bottom) = lcd_bar(&frame(&window)).expect("no DISMISS bar");
+    keys(&ui, up);
+    run(100);
+    assert_eq!(lcd_bar(&frame(&window)), None);
+    take(&acts);
+    tap(&ui, 130.0, (top + bottom) as f32 / 2.0);
+    run(300);
+    assert!(take(&acts).contains(&"info.action 0".to_string()));
+    let calls = service_calls(&rx);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].2["notification_id"].as_str(), Some("n_one"));
+    assert!(!ui.get_info_card());
+}
+
+/// The pager's open message on every finish, with stress texts (renders for a look; DISMISS always inside the LCD).
+#[test]
+fn the_pager_message_frames() {
+    let word = "Supercalifragilisticexpialidociousandevenlongerthanthelcdline";
+    let many = "One. Two. Three. Four. Five. Six. Seven. Eight. Nine. Ten. Eleven. Twelve. Thirteen. Fourteen. Fifteen. Sixteen. \
+        Seventeen. Eighteen. Nineteen. Twenty. Twenty-one. Twenty-two. Twenty-three. Twenty-four. Twenty-five.";
+    let (ui, window, _rx, _acts) = info_page(2, "graphite", &[("n_a", "A title much longer than the pager's line can hold at all", many), ("n_b", "Word", word)]);
+    for finish in ["graphite", "purple", "clear", "offwhite"] {
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info", "variant": 2, "options": { "finish": finish } }] }));
+            crate::info::refresh(&ui, s);
+        });
+        run(100);
+        for (title, name) in [("Word", "word"), ("A title much longer than the pager's line can hold at all", "many")] {
+            open_titled(&ui, title);
+            run(300);
+            keep(&frame(&window), &format!("pager-{finish}-{name}"));
+            tap(&ui, 352.0, 360.0);
+            run(100);
+            let f = frame(&window);
+            keep(&f, &format!("pager-{finish}-{name}-dismiss"));
+            let (top, bottom) = lcd_bar(&f).unwrap_or_else(|| panic!("{finish} {name}: no DISMISS bar"));
+            assert!(top >= 118 + 66 + 16 && bottom < 302 - 2, "{finish} {name}: the bar at {top} … {bottom}");
+            // the message's lines over it: five of the long one (the fifth ends in "…"), the long word's two
+            let ink = |p: &Rgb8Pixel| p.r < 90 && p.g < 100;
+            let (mut lines, mut on) = (0, false);
+            for y in 118 + 66..top {
+                let row = (76..404).any(|x| ink(&f[y * 480 + x]));
+                lines += usize::from(row && !on);
+                on = row;
+            }
+            assert_eq!(lines, if name == "many" { 5 } else { 2 }, "{finish} {name}: {lines} lines over DISMISS");
+            crate::info::act(&ui, "info.close", "");
+            run(300);
+        }
+    }
+}
+
 /// The panel's own message about an update that failed shows as every notification does in the chosen mode: in the
 /// window (with Dismiss), on the strip, and on the list in every mode (the window showed nothing before: the message
 /// was not on the list the window takes its notifications from).

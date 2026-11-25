@@ -160,6 +160,27 @@ component LcdText inherits Rectangle {
         font-weight: root.weight; color: root.ink; horizontal-alignment: root.align; vertical-alignment: root.valign; wrap: root.wrap; overflow: elide; }
 }
 
+// A line of the pager's LCD menu (39.3): its label and value in LCD ink with the ink's shadow; the chosen line inverted
+// (lit ink on the dark bar, no shadow) with the ▶ cursor. A tap on it chooses it.
+component LcdMenuLine inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> selected;
+    callback tapped;
+    property <color> ink: #1e2a17;
+    background: root.selected ? root.ink : transparent;
+    if !root.selected: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.label; size: 16px; }
+    if !root.selected: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; size: 16px; text: root.value;
+        align: TextHorizontalAlignment.right; }
+    if root.selected: Text { x: 6px; y: 0; width: 14px; height: parent.height; text: "▶"; font-family: "DejaVu Sans Mono"; font-size: 16px;
+        font-weight: 700; color: #9aa77f; vertical-alignment: center; }
+    if root.selected: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.label; font-family: "DejaVu Sans Mono"; font-size: 16px;
+        font-weight: 700; color: #9aa77f; vertical-alignment: center; }
+    if root.selected: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.value;
+        font-family: "DejaVu Sans Mono"; font-size: 16px; font-weight: 700; color: #9aa77f; horizontal-alignment: right; vertical-alignment: center; }
+    TapArea { tapped => { root.tapped(); } }
+}
+
 component PagerLook inherits Rectangle {
     in property <[InfoNote]> notes;
     in property <[InfoStatus]> statuses;   // the active status screens: the list's first rows ("■"); OK on one opens it
@@ -172,7 +193,6 @@ component PagerLook inherits Rectangle {
     in property <image> led;               // the lit alert LED
     in property <int> first-row: 0;        // the first list row shown (the arrows scroll)
     in property <bool> backlight;          // 25.N3: lit while it buzzes for a new message
-    in property <bool> light;              // a finish drawn on a light ground (clear, off-white)
     // its own menu on the LCD (39.3): MENU and the clock over the rule, then LOOK, FINISH, TIME and EXIT with a ▶ cursor
     // and the chosen line inverted; the lines come on one after another (an LCD's lag)
     in property <bool> menu;
@@ -186,41 +206,49 @@ component PagerLook inherits Rectangle {
     property <bool> lcd-free: !root.menu && !root.menu-blank;
     property <int> ns: root.statuses.length;
     property <int> rows: root.ns + root.notes.length;
+    // An open message ends in DISMISS, a line of the LCD's menu: ▼ moves the cursor onto it and OK (or a tap on it)
+    // dismisses the message (gone here and in Home Assistant). Without the cursor on it the keys work as before: ▲ ▼ page
+    // through the messages (▼ after DISMISS to the next one) and OK goes back to the list.
+    property <bool> msg-dismiss;           // the cursor on DISMISS
+    changed open => { root.msg-dismiss = false; }
+    changed index => { root.msg-dismiss = false; }
+    function msg-key(k: int) {
+        if k == 1 {
+            if root.msg-dismiss { Act.act("info.action", 0); } else { Act.act("info.ok", ""); }
+        } else if k == 0 {
+            if root.msg-dismiss { root.msg-dismiss = false; } else { Act.act("info.up", ""); }
+        } else {
+            if root.msg-dismiss { Act.act("info.down", ""); } else { root.msg-dismiss = true; }
+        }
+    }
+    // the message's lines: as many as leave room for DISMISS under them in the LCD (a longer one ends in "…"; the line's
+    // height from ten lines, a single line's comes rounded up)
+    property <length> msg-line: msg-lh.preferred-height / 10;
+    property <length> msg-max: Math.floor((184px - 4px - 30px - 2px - 66px) / root.msg-line) * root.msg-line;
+    property <length> msg-h: min(msg-th.preferred-height, root.msg-max);
+    msg-lh := Text { visible: false; text: "M\nM\nM\nM\nM\nM\nM\nM\nM\nM"; font-family: "DejaVu Sans Mono"; font-size: 14px; }
+    msg-th := Text { visible: false; width: 352px - 24px; text: root.n.message.to-uppercase(); font-family: "DejaVu Sans Mono"; font-size: 14px;
+        font-weight: 400; wrap: word-wrap; }
     Image { x: 0; y: 0; width: 480px; height: 480px; source: root.body; }
     for k[i] in [{ x: 78px, a: "info.up" }, { x: 190px, a: "info.ok" }, { x: 302px, a: "info.down" }]: TouchArea {
         x: k.x; y: 332px; width: 100px; height: 56px;
         clicked => {
-            if root.menu { root.menu-key(i); } else if root.lcd-free { Act.act(k.a, ""); }
+            if root.menu { root.menu-key(i); } else if root.lcd-free && root.open { root.msg-key(i); } else if root.lcd-free { Act.act(k.a, ""); }
         }
     }
     if root.rows > 0: Image { x: 390px; y: 64px; width: 44px; height: 44px; source: root.led; }
-    // an open message: Dismiss under the pager, as in the pager's window (gone here and in Home Assistant)
-    if root.open && root.lcd-free: Rectangle {
-        x: (480px - pz.preferred-width - 36px) / 2; y: 420px; width: pz.preferred-width + 36px; height: 36px; border-radius: 18px;
-        background: root.light ? #10111417 : #ffffff2e;
-        TouchArea { clicked => { Act.act("info.action", 0); } }
-        pz := Text { x: 18px; width: self.preferred-width; height: parent.height; text: "Dismiss"; font-size: 15px; font-weight: 600;
-            color: root.light ? #1d1d1f : #ffffff; vertical-alignment: center; } }
     if root.backlight: Rectangle { x: 64px; y: 118px; width: 352px; height: 184px; background: #c8ff9a59; }
     if root.menu: Rectangle { x: 64px; y: 118px; width: 352px; height: 184px; clip: true;
         if root.menu-t >= 20: LcdText { x: 12px; y: 6px; width: parent.width - 24px; height: 22px; text: "MENU"; }
         if root.menu-t >= 20: LcdText { x: 12px; y: 6px; width: parent.width - 24px; height: 22px; text: root.clock; align: TextHorizontalAlignment.right; }
         if root.menu-t >= 20: Rectangle { x: 12px; y: 30px; width: parent.width - 24px; height: 2px; background: root.ink.with-alpha(0.6); }
-        for l[i] in ["LOOK", "FINISH", "TIME", "EXIT"]: Rectangle {
+        for l[i] in ["LOOK", "FINISH", "TIME", "EXIT"]: LcdMenuLine {
             x: 12px; y: 38px + i * 30px; width: parent.width - 24px; height: 30px;
             visible: root.menu-t >= 60 + i * 60;
-            background: i == root.menu-cur ? root.ink : transparent;
-            // the chosen line: inverted (lit ink on the dark bar, no shadow); the others in LCD ink with its shadow
-            if i != root.menu-cur: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: l; size: 16px; }
-            if i != root.menu-cur: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; size: 16px;
-                text: i < root.menu-values.length ? root.menu-values[i] : ""; align: TextHorizontalAlignment.right; }
-            if i == root.menu-cur: Text { x: 6px; y: 0; width: 14px; height: parent.height; text: "▶"; font-family: "DejaVu Sans Mono"; font-size: 16px;
-                font-weight: 700; color: #9aa77f; vertical-alignment: center; }
-            if i == root.menu-cur: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: l; font-family: "DejaVu Sans Mono"; font-size: 16px;
-                font-weight: 700; color: #9aa77f; vertical-alignment: center; }
-            if i == root.menu-cur: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: i < root.menu-values.length ? root.menu-values[i] : "";
-                font-family: "DejaVu Sans Mono"; font-size: 16px; font-weight: 700; color: #9aa77f; horizontal-alignment: right; vertical-alignment: center; }
-            TapArea { tapped => { root.menu-line(i); } }
+            label: l;
+            value: i < root.menu-values.length ? root.menu-values[i] : "";
+            selected: i == root.menu-cur;
+            tapped => { root.menu-line(i); }
         }
     }
     if root.lcd-free: Rectangle { x: 64px; y: 118px; width: 352px; height: 184px; clip: true;
@@ -229,8 +257,11 @@ component PagerLook inherits Rectangle {
         LcdText { x: 12px; y: 6px; width: parent.width - 24px; height: 22px; text: root.clock; align: TextHorizontalAlignment.right; }
         Rectangle { x: 12px; y: 30px; width: parent.width - 24px; height: 2px; background: root.ink.with-alpha(0.6); }
         if root.open: LcdText { x: 12px; y: 38px; width: parent.width - 24px; height: 24px; text: root.n.title.to-uppercase(); size: 16px; }
-        if root.open: LcdText { x: 12px; y: 66px; width: parent.width - 24px; height: 112px; text: root.n.message.to-uppercase(); weight: 400;
+        if root.open: LcdText { x: 12px; y: 66px; width: parent.width - 24px; height: root.msg-h; text: root.n.message.to-uppercase(); weight: 400;
             valign: TextVerticalAlignment.top; wrap: TextWrap.word-wrap; }
+        if root.open: LcdMenuLine { x: 12px; y: 66px + root.msg-h + 2px; width: parent.width - 24px; height: 30px; label: "DISMISS";
+            selected: root.msg-dismiss;
+            tapped => { root.msg-dismiss = true; Act.act("info.action", 0); } }
         if !root.open: Rectangle {
             // a status screen's row: its words after "■" (the critical alert's after "!"; a long one in smaller letters, so it
             // is never cut)
@@ -499,7 +530,6 @@ export component InfoPage inherits Rectangle {
     if root.look == 2: PagerLook { x: root.buzz; notes: root.notes; statuses: root.statuses; open: root.card; n: root.card-note; index: root.card-index;
         clock: NoteTime.text(root.minute, 1);
         empty: root.pager-empty; body: root.pager-body; led: root.pager-led; first-row: root.pager-first; backlight: root.arrive-t < 1100;
-        light: root.finish >= 2;
         menu: root.lcd-want && !root.lcd-leaving; menu-blank: root.lcd-want && root.lcd-leaving; menu-t: root.lcd-t; menu-cur: root.lcd-cur;
         menu-values: [Words.line("ui.looks.info." + (root.lcd-pend >= 0 ? root.lcd-pend : root.look)).to-uppercase(), root.finish-names[root.finish],
             Clock.h24 ? "24H" : "12H"];
