@@ -5149,8 +5149,8 @@ class PanelOSPage extends HTMLElement {
     // (the states that light the dot by Device: _attention; each says why on its own row here, with the same dot)
     const attn = !u.busy;
     const available = h("span", { style: { display: "inline-flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
-      // where it comes from: a package of its user, or the project's release or pre-release on GitHub
-      offer ? h("span", { class: "tag" }, offer.source === "local" ? "Your build" : offer.prerelease ? "Official pre-release" : "Official build") : null,
+      // by its signature: a release key's (from GitHub, uploaded or put into the folder), else a package of its user
+      offer ? h("span", { class: "tag" }, offer.signed !== "release" ? "Your build" : offer.prerelease ? "Official pre-release" : "Official build") : null,
       h("span", { class: offer ? "num wrap" : "muted wrap" }, offer ? offer.version : "Up to date"),
       notesBtn(offer));
     let status = null;

@@ -7,6 +7,8 @@ use std::sync::atomic::Ordering;
 
 use slint::{Color, ComponentHandle, SharedString};
 
+use crate::bootimg::Header;
+use crate::update::Slot;
 use crate::{hw, texts, with_state, AppWindow, SetBar, SetRow, SetSection, SetSeg, Theme};
 
 /// Rows of the settings list, in this order.
@@ -83,7 +85,7 @@ pub fn fill(ui: &AppWindow) {
         let ip = crate::pairing::local_ip_towards(if host.is_empty() { "8.8.8.8:53" } else { &host }).map(|ip| ip.to_string());
         let ha = s.config.as_ref().map(|c| c.ha_url.trim_end_matches('/').to_string()).unwrap_or_default();
         let about = vec![
-            info_row("PanelOS", format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            info_row("PanelOS", format!("Version {}", crate::update::running_version())),
             info_row("Model", crate::panel_device::MODEL.to_string()),
             // the name the PanelOS integration knows the panel by (its Panel ID)
             info_row("Panel ID", crate::panel_id::get().to_string()),
@@ -220,7 +222,7 @@ fn rows(ui: &AppWindow, slow: &Slow) {
             row("\u{F057E}", "Sound", format!("Volume {} %", s.settings.volume), false),
             row("\u{F02CA}", "Storage", slow.free.map(|b| format!("{} free", size_text(b))).unwrap_or_else(|| "…".into()), false),
             row("\u{F0741}", "Touch", if s.settings.touch_offset == (0.0, 0.0) { "Calibrate".into() } else { "Calibrated".into() }, false),
-            row("\u{F02FD}", "About", format!("PanelOS {}", env!("CARGO_PKG_VERSION")), false),
+            row("\u{F02FD}", "About", format!("PanelOS {}", crate::update::running_version()), false),
             row("\u{F0709}", "Restart", String::new(), true),
         ]
     });
@@ -393,7 +395,8 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
     }
 }
 
-/// The storage page: PanelOS's own slot (and its spare copy), one section
+/// The storage page: PanelOS's two slots (the running version and the other
+/// one, or with the stock Android kept its own slot and Android's), one section
 /// per data partition with its biggest folders, and what is not used yet.
 /// Every value is read on the panel when the page opens.
 fn storage(ui: &AppWindow) {
@@ -402,9 +405,14 @@ fn storage(ui: &AppWindow) {
         let parts: Vec<Partition> =
             [("Data", "/mnt/persist"), ("Extra space", "/mnt/data")].iter().filter_map(|(n, p)| partition(n, p)).collect();
         let blocks = block_partitions();
-        let slot = |name: &str| blocks.iter().find(|(n, _, _)| n == name).and_then(|(_, dev, size)| boot_image(dev).map(|img| (*size, img)));
-        let system = slot("recovery");
-        let spare = slot("boot");
+        let slot = |name: &str| blocks.iter().find(|(n, _, _)| n == name).and_then(|(_, dev, size)| slot_header(dev).map(|h| (*size, h)));
+        let recovery = slot("recovery");
+        let boot = slot("boot");
+        // which slot runs, as the updater found it; until it has started, the boot partition's header tells Android's
+        let (running, android_kept) =
+            crate::update::slots_seen().unwrap_or_else(|| (None, boot.as_ref().is_some_and(|(_, h)| !h.is_panelos())));
+        let id = |s: &Option<(u64, Header)>| s.as_ref().and_then(|(_, h)| h.panelos_id().map(str::to_string));
+        let same = id(&recovery).is_some() && id(&recovery) == id(&boot);
         let unused: u64 = blocks
             .iter()
             .filter(|(n, _, _)| matches!(n.as_str(), "system" | "vendor" | "oem" | "stback" | "backup"))
@@ -421,23 +429,29 @@ fn storage(ui: &AppWindow) {
             let signal = Color::from_rgb_u8(0xFF, 0x4A, 0x1C);
             let (mut total, mut free) = (0u64, 0u64);
             let mut sections: Vec<SetSection> = Vec::new();
-            // PanelOS's slot: the image in it (kernel, system files, device tree) and the rest.
-            for (title, kind, s) in [("PanelOS", "own partition", &system), ("Spare copy", "boot partition", &spare)] {
+            // Each slot: the image in it (kernel, system files, device tree) and the rest.
+            for (which, s) in [(Slot::Recovery, &recovery), (Slot::Boot, &boot)] {
                 let Some((size, img)) = s else { continue };
-                let used = img.total.min(*size);
+                let (title, kind) = slot_names(which, running, android_kept, same);
+                let used = img.image_len().min(*size);
                 sections.push(SetSection {
                     name: title.into(),
                     size: format!("{kind} · {}", size_text(*size)).into(),
                     segs: crate::pages::new_model("SetSection.segs", vec![SetSeg { share: used as f32 / (*size).max(1) as f32, tint: signal }]),
                     rows: crate::pages::new_model("SetSection.rows", vec![
-                        SetBar { label: "PanelOS system".into(), value: 0.0, tint: signal, text: size_text(used).into() },
+                        SetBar {
+                            label: if img.is_panelos() { "PanelOS system" } else { "Android system" }.into(),
+                            value: 0.0,
+                            tint: signal,
+                            text: size_text(used).into(),
+                        },
                         SetBar { label: "Free".into(), value: 0.0, tint: free_tint, text: size_text(size - used).into() },
                     ]),
                     note: format!(
                         "Kernel {} · system files {} · device tree {}",
-                        size_text(img.kernel),
-                        size_text(img.ramdisk),
-                        size_text(img.second)
+                        size_text(img.kernel_size as u64),
+                        size_text(img.ramdisk_size as u64),
+                        size_text(img.second_size as u64)
                     )
                     .into(),
                 });
@@ -499,26 +513,31 @@ fn block_partitions() -> Vec<(String, String, u64)> {
         .collect()
 }
 
-/// A PanelOS image in a slot (Android boot image header, version 0).
-struct BootImage {
-    kernel: u64,
-    ramdisk: u64,
-    second: u64,
-    /// Header plus the three parts, each rounded up to whole pages.
-    total: u64,
+/// The boot image header of a slot (a PanelOS image, or the stock Android's).
+fn slot_header(dev: &str) -> Option<Header> {
+    use std::io::Read;
+    let mut head = vec![0u8; crate::bootimg::HEADER_LEN];
+    std::fs::File::open(dev).ok()?.read_exact(&mut head).ok()?;
+    Header::parse(&head)
 }
 
-fn boot_image(dev: &str) -> Option<BootImage> {
-    use std::io::Read;
-    let mut head = [0u8; 48];
-    std::fs::File::open(dev).ok()?.read_exact(&mut head).ok()?;
-    if &head[..8] != b"ANDROID!" {
-        return None;
+/// A slot's name on the storage page and the words before its size, by what runs: `running` is the slot the updater
+/// found running (None: not known yet), `same` that both slots hold the same image. With the stock Android kept,
+/// PanelOS has its own partition and the boot partition is Android's.
+fn slot_names(slot: Slot, running: Option<Slot>, android_kept: bool, same: bool) -> (&'static str, &'static str) {
+    if android_kept {
+        return match slot {
+            Slot::Recovery => ("PanelOS", "own partition"),
+            Slot::Boot => ("Android", "boot partition"),
+        };
     }
-    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as u64;
-    let (kernel, ramdisk, second, page) = (word(8), word(16), word(24), word(36).max(1));
-    let pages = |n: u64| n.div_ceil(page) * page;
-    Some(BootImage { kernel, ramdisk, second, total: page + pages(kernel) + pages(ramdisk) + pages(second) })
+    let name = match running {
+        None => "PanelOS",
+        Some(r) if r == slot => "Running version",
+        Some(_) if same => "Spare copy",
+        Some(_) => "Previous version",
+    };
+    (name, if slot == Slot::Recovery { "recovery partition" } else { "boot partition" })
 }
 
 struct Partition {
@@ -636,5 +655,24 @@ mod tests {
         // without a first one the second becomes it; out of range changes nothing
         assert_eq!(picked_wake_words(&known, &[], 1, 2), ids(&["hey_jarvis"]));
         assert_eq!(picked_wake_words(&known, &active, 0, 9), active);
+    }
+
+    #[test]
+    fn storage_names_the_slots_by_what_runs() {
+        use Slot::{Boot, Recovery};
+        // running from recovery (after an update): the boot partition holds the previous version
+        assert_eq!(slot_names(Recovery, Some(Recovery), false, false), ("Running version", "recovery partition"));
+        assert_eq!(slot_names(Boot, Some(Recovery), false, false), ("Previous version", "boot partition"));
+        // running from boot (after a roll back): the other version waits in recovery
+        assert_eq!(slot_names(Boot, Some(Boot), false, false), ("Running version", "boot partition"));
+        assert_eq!(slot_names(Recovery, Some(Boot), false, false), ("Previous version", "recovery partition"));
+        // the same image in both
+        assert_eq!(slot_names(Boot, Some(Recovery), false, true), ("Spare copy", "boot partition"));
+        // the stock Android kept: one PanelOS in its own partition, the boot partition is Android's
+        assert_eq!(slot_names(Recovery, Some(Recovery), true, false), ("PanelOS", "own partition"));
+        assert_eq!(slot_names(Boot, Some(Recovery), true, false), ("Android", "boot partition"));
+        // before the updater has said which runs
+        assert_eq!(slot_names(Recovery, None, false, false), ("PanelOS", "recovery partition"));
+        assert_eq!(slot_names(Boot, None, false, false), ("PanelOS", "boot partition"));
     }
 }

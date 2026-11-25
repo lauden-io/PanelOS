@@ -70,6 +70,12 @@ def is_newer(version: str, than: str | None) -> bool:
     return valid_version(version) and version_key(version) > version_key(than)
 
 
+def is_prerelease(version: str) -> bool:
+    """Whether a version is a pre-release: one with a suffix (0.1.0-rc.1)."""
+    m = _VERSION.match(version or "")
+    return m is not None and m[4] is not None
+
+
 def package_name(version: str, model: str = MODEL) -> str:
     return f"panelos-{version}-{model}.tar"
 

@@ -20,7 +20,7 @@ from . import PanelOSConfigEntry
 from .const import DOMAIN, SIGNAL_UPDATES
 from .panel import Panel
 from .update_package import is_newer
-from .updates import Updates
+from .updates import Updates, official_kind
 
 # Home Assistant shows at most this much of the summary
 _SUMMARY_MAX = 255
@@ -112,7 +112,9 @@ class PanelOSUpdate(UpdateEntity):
         elif candidate is None and blocked is not None:
             text = blocked[1]
         elif candidate is not None and candidate["source"] == "local":
-            text = "A package you built."
+            # by its signature, as the PanelOS page's tag: a release key's (uploaded or put into the folder) or your own
+            kind = official_kind(candidate)
+            text = f"An {kind}." if kind else "A package you built."
         else:
             return None
         return text if len(text) <= _SUMMARY_MAX else text[: _SUMMARY_MAX - 1] + "…"

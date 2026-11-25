@@ -2270,6 +2270,18 @@ pub fn report() -> Option<Value> {
     STATUS.lock().unwrap().clone()
 }
 
+/// The slot that runs and whether the stock Android is kept, as the updater found them (`Updater::slots`); None until
+/// it has started, or when it does not run.
+pub fn slots_seen() -> Option<(Option<Slot>, bool)> {
+    report().map(|r| slots_of(&r))
+}
+
+/// The same from a report's `update` object.
+pub fn slots_of(update: &Value) -> (Option<Slot>, bool) {
+    let running = [Slot::Recovery, Slot::Boot].into_iter().find(|s| update["slot"].as_str() == Some(s.name()));
+    (running, update["android_kept"].as_bool().unwrap_or(false))
+}
+
 /// The card the app is to show now (None: none).
 pub fn card() -> Option<CardWant> {
     CARD.lock().unwrap().clone()
@@ -2324,13 +2336,19 @@ pub fn take_notice() -> Option<(String, String)> {
     NOTICE.lock().unwrap().take()
 }
 
-/// The version of the running system (`/etc/panelos-version`, written by the build).
+/// The version of the running system (`/etc/panelos-version`, written by the build; read once). The panel shows and
+/// reports this one (About, the device in Home Assistant), as the updater does.
 pub fn running_version() -> String {
-    std::fs::read_to_string("/etc/panelos-version")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|v| update_pkg::version_ok(v))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            std::fs::read_to_string("/etc/panelos-version")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|v| update_pkg::version_ok(v))
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+        })
+        .clone()
 }
 
 /// Starts the updater's thread (on the panel).

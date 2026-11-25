@@ -57,7 +57,8 @@ pub fn device_info(mac: &str) -> Value {
         "name": crate::panel_id::label(NAME),
         "manufacturer": MANUFACTURER,
         "model": MODEL,
-        "sw_version": env!("CARGO_PKG_VERSION"),
+        // the running system's version, the one the updater reports (a development build's may carry a suffix)
+        "sw_version": crate::update::running_version(),
         "mac": mac,
         // what this panel can do (the integration offers only these)
         "caps": CAPS,
@@ -110,7 +111,7 @@ pub fn states(s: &DeviceState) -> Map<String, Value> {
     m.insert("soc_temperature".into(), s.soc_temp.into());
     m.insert("wifi_signal".into(), s.wifi_dbm.into());
     m.insert("ip_address".into(), text(&s.ip));
-    m.insert("app_version".into(), env!("CARGO_PKG_VERSION").into());
+    m.insert("app_version".into(), crate::update::running_version().into());
     m
 }
 
