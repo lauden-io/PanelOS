@@ -36,7 +36,7 @@ The system lives in the **recovery** partition; `boot`, `kernel` and U-Boot stay
 
 The vendor kernel keeps a `ramoops` area at physical `0x110000`, size `0xf0000` (record 128 KiB, console 512 KiB, pmsg 320 KiB, no ECC). The mainline DT reserves the same region with the same layout. After a **warm** reset (power cycling clears RAM) the stock Android exposes the previous console log in `/sys/fs/pstore`, readable over ADB with `su` (`tools/read_pstore_adb.sh`).
 
-A serial console (UART2, 1500000 baud; where its lines come out on the board is not known yet, see docs/hardware.md) remains the fallback when this is not enough.
+The SoC's serial console (UART2, 1500000 baud) is no fallback on this board: its TX lines reach no test pad or pin (see docs/hardware.md).
 
 ## Power
 
