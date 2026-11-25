@@ -5141,7 +5141,9 @@ class PanelOSPage extends HTMLElement {
     const working = this._ui.updBusy === p.entry_id;
     const off = !p.connected || working;
     const ready = rep.state === "ready_to_restart" && rep.target;
-    const other = rep.slots ? rep.slots[rep.slot === "boot" ? "recovery" : "boot"] : null;
+    // (while an update is written or waits for its restart, the other slot holds the new version, not a previous one)
+    const staged = ["writing", "ready_to_restart", "restarting"].includes(rep.state);
+    const other = rep.slots && !staged ? rep.slots[rep.slot === "boot" ? "recovery" : "boot"] : null;
     const { offer, blocked } = u;
     const notesBtn = (c) => (c && (c.notes || c.url)
       ? this._btn("Release notes", () => this._openSheet({ kind: "notes", panel: p.entry_id, version: c.version }), { cls: "small", icon: "text-box-outline" }) : null);
