@@ -5231,13 +5231,13 @@ class PanelOSPage extends HTMLElement {
     u.supported || history.length ? this._row("Update history", this._btn("Show", () => this._openSheet({ kind: "history", panel: p.entry_id }), { cls: "small", icon: "history" }),
       { sub: history.length ? `Last entry ${this._when(history[history.length - 1].at)}` : "Nothing yet" }) : null,
     u.supported ? this._row("Automatic updates", this._dropdown(AUTO_UPDATES, au.mode, (v) => setAuto({ mode: v }), { label: "Automatic updates" }),
-      { info: "Off: updates install only when you start them here; the panel counts down 15 seconds, then restarts (later: only with Restart now). At a time I pick: updates download by themselves, and the panel asks when to restart. In a time window: updates download by themselves, and the panel restarts in the window while nobody uses it (later: the next day)." }) : null,
+      { info: "Off: you start each update here. At a time I pick: updates download by themselves and the panel asks when to restart. In a time window: updates download by themselves and the panel restarts in the window while nobody uses it." }) : null,
     u.supported && au.mode === "window" ? this._row("Time window", this._times(au.from, au.to, (f, t) => setAuto({ from: f, to: t }))) : null,
     this._more(`upd:${p.entry_id}`,
       this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
         { sub: "Every panel", info: "Also offers the test versions published on GitHub as pre-releases." }),
       this._row("Your own package", h("span", null, file, this._btn("Upload a package", () => file.click(), { cls: "small", icon: "upload", disabled: Boolean(up) })),
-        { info: "A package you built (panelos-<version>-nspanel-pro-86.tar), uploaded here or put into panelos/updates in the configuration folder. Home Assistant keeps it in its cache folder, which backups leave out. A panel takes only packages signed with a key it trusts: install your own build on it with the command-line tools first." }),
+        { info: "A package you built: upload it here or put it into panelos/updates in the configuration folder. Only a panel running a system you built yourself takes it." }),
       up ? this._row(up.name, h("span", { class: "muted" }, icon("loading", "spin")), { sub: "Uploading…" }) : null,
       own.map((x) => this._row(`PanelOS ${x.version}`, null, { sub: [x.name, x.size ? this._mb(x.size) : null].filter(Boolean).join(" · ") }))));
   }
