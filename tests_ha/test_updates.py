@@ -426,6 +426,52 @@ async def test_folder_and_prune(hass, hass_ws_client, aioclient_mock, tmp_path):
     assert sorted(os.listdir(tmp_path / ".cache" / "panelos" / "updates")) == ["0.1.7-dev.2"]
 
 
+async def test_a_package_is_tagged_by_its_signature(hass, hass_ws_client, aioclient_mock, tmp_path):
+    """A package from the folder signed with a release key is an official build (a pre-release by its version), one
+    signed with a key a panel trusts is the user's own build: on the page's offer, the entity and the release notes."""
+    aioclient_mock.get(RELEASES, json=[])
+    release, release_public = new_key()
+    builder, builder_public = new_key()
+    entry = await setup(hass, tmp_path)
+    keys_before = dict(mod("updates").RELEASE_KEYS)
+    mod("updates").RELEASE_KEYS["release"] = release_public
+    try:
+        panel = Sim(await hass_ws_client(hass))
+        await panel.subscribe()
+        await panel.report(**report(keys=[{"name": "release", "ed25519": b64(release_public)}, {"name": "builder", "ed25519": b64(builder_public)}]))
+        page = Sim(await hass_ws_client(hass))
+        drop = tmp_path / "panelos" / "updates"
+        drop.mkdir(parents=True)
+        updates = hass.data["panelos"]["updates"]
+        eid = entity_id(hass)
+
+        async def offered(version: str, data: bytes) -> tuple[dict, dict]:
+            (drop / f"panelos-{version}-nspanel-pro-86.tar").write_bytes(data)
+            await updates.async_check(force=True)
+            await hass.async_block_till_done()
+            offer = updates.page_panel(entry.runtime_data)["offer"]
+            assert offer["version"] == version
+            return offer, hass.states.get(eid).attributes
+
+        offer, attrs = await offered("0.1.1", package(release, "0.1.1"))
+        assert (offer["signed"], offer["prerelease"]) == ("release", False)
+        assert attrs["release_summary"] == "An official build."
+        assert (await page.call(type="update/release_notes", entity_id=eid))["result"].startswith("An official build: PanelOS 0.1.1")
+        assert [p["signed"] for p in updates.page_global()["packages"]] == ["release"]
+
+        offer, attrs = await offered("0.1.2-rc.1", package(release, "0.1.2-rc.1"))
+        assert (offer["signed"], offer["prerelease"]) == ("release", True)
+        assert attrs["release_summary"] == "An official pre-release."
+
+        offer, attrs = await offered("0.1.3-dev.1", package(builder, "0.1.3-dev.1"))
+        assert (offer["signed"], offer["prerelease"]) == ("panel", False)
+        assert attrs["release_summary"] == "A package you built."
+        assert (await page.call(type="update/release_notes", entity_id=eid))["result"].startswith("A package you built: PanelOS 0.1.3-dev.1")
+    finally:
+        mod("updates").RELEASE_KEYS.clear()
+        mod("updates").RELEASE_KEYS.update(keys_before)
+
+
 async def test_auto_update_window(hass, hass_ws_client, hass_client, aioclient_mock, tmp_path):
     aioclient_mock.get(RELEASES, json=[])
     builder, _public = new_key()

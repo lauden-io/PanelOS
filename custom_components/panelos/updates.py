@@ -116,6 +116,23 @@ def _release_unsigned(version: str) -> str:
     return f"The package of PanelOS {version} on GitHub is not signed with a PanelOS release key."
 
 
+def signed_by(candidate: dict[str, Any]) -> str | None:
+    """Who signed a package: "release" (a PanelOS release key, as every release on GitHub), "panel" (a key a panel
+    trusts: a build of its user), None (not known yet)."""
+    if candidate.get("source") == "github":
+        return "release"
+    signer = candidate.get("signer")
+    return "release" if signer in RELEASE_KEYS else ("panel" if signer else None)
+
+
+def official_kind(candidate: dict[str, Any]) -> str | None:
+    """What a package signed with a release key is ("official build" or "official pre-release"), whether it came from
+    GitHub, an upload or the folder; None for a build of its user."""
+    if signed_by(candidate) != "release":
+        return None
+    return "official pre-release" if candidate.get("prerelease") else "official build"
+
+
 class UpdateCheckError(Exception):
     """GitHub could not be asked; the message says why."""
 
@@ -727,6 +744,7 @@ class Updates:
             }
         for version, meta in self.data["packages"].items():
             info = meta.get("manifest") or {}
+            release = out.get(version)
             out[version] = {
                 "version": version,
                 "source": meta.get("source", "local"),
@@ -735,7 +753,8 @@ class Updates:
                 "notes": meta.get("notes", ""),
                 "url": meta.get("url"),
                 "size": info.get("size"),
-                "prerelease": out.get(version, {}).get("prerelease", False),
+                # as GitHub says; an official package from elsewhere by its version (a suffix: a pre-release)
+                "prerelease": release.get("prerelease", False) if release else meta.get("signer") in RELEASE_KEYS and pkg.is_prerelease(version),
                 "stored": True,
                 "signer": meta.get("signer"),
                 "key": meta.get("key"),
@@ -1268,7 +1287,8 @@ class Updates:
             return None
         if candidate["source"] == "local":
             info = candidate.get("manifest") or {}
-            lines = [f"A package you built: PanelOS {candidate['version']}"]
+            kind = official_kind(candidate)
+            lines = [f"An {kind}: PanelOS {candidate['version']}" if kind else f"A package you built: PanelOS {candidate['version']}"]
             if info.get("released"):
                 lines.append(f"Built {info['released']}")
             if candidate.get("name"):
@@ -1289,6 +1309,8 @@ class Updates:
             return {
                 "version": c["version"],
                 "source": c["source"],
+                # the Software card's tag follows it: "release" an official build or pre-release, else your build
+                "signed": signed_by(c),
                 "prerelease": bool(c.get("prerelease")),
                 "notes": self.release_notes_of(c),
                 "url": c.get("url"),
@@ -1328,7 +1350,6 @@ class Updates:
         packages = []
         for version, meta in sorted(self.data["packages"].items(), key=lambda kv: pkg.version_key(kv[0]), reverse=True):
             info = meta.get("manifest") or {}
-            signer = meta.get("signer")
             packages.append(
                 {
                     "version": version,
@@ -1336,7 +1357,7 @@ class Updates:
                     "size": info.get("size"),
                     "released": info.get("released") or None,
                     "name": meta.get("name"),
-                    "signed": "release" if signer in RELEASE_KEYS else ("panel" if signer else None),
+                    "signed": signed_by(meta),
                 }
             )
         return {
