@@ -21,6 +21,7 @@ mod clock;
 mod config;
 mod connlog;
 mod cpuclock;
+mod dark;
 mod dev;
 mod device_options;
 mod devlog;
@@ -3719,6 +3720,8 @@ fn wake(ui: &AppWindow) {
         with_state(|s| {
             s.screensaver = false;
             s.screen_off = false;
+            // a dark screen draws again at once: its picture is current before the backlight comes up
+            dark::follow(ui, s);
         });
     }
 }
@@ -3998,7 +4001,8 @@ fn update_theme(ui: &AppWindow, s: &mut UiState) {
         ui.set_theme_slow(s.dark.is_some() && s.settings.theme == "auto" && s.theme_mode_seen.as_deref() == Some(seen.as_str()));
         let first = s.dark.is_none();
         s.dark = Some(dark);
-        if first {
+        // (on a dark screen nothing is drawn: no crossfade)
+        if first || dark::on() {
             ui.global::<Theme>().set_dark(dark);
         } else {
             // a picture of the screen first, then the switch under it: the picture fades out over the new look
@@ -4105,7 +4109,7 @@ fn tick(ui: &AppWindow) {
     let result = with_state(|s| {
         s.lux = s.light.lux();
         update_theme(ui, s);
-        cpuclock::follow(ui, s.screensaver && (s.settings.screensaver_style == "black" || s.screen_off));
+        cpuclock::follow(ui, dark::saver_keeps_dark(s));
         // A notification's strip: it goes when its time is up (a status strip keeps its own).
         if s.strip_until.is_some_and(|t| Instant::now() >= t) {
             s.strip_until = None;
@@ -4233,7 +4237,7 @@ fn tick(ui: &AppWindow) {
             ui.global::<Clock>().set_calm(calm);
         }
         // Backlight
-        let target = if s.screensaver && (s.settings.screensaver_style == "black" || s.screen_off) && !wake_now {
+        let target = if dark::saver_keeps_dark(s) && !wake_now {
             0.0
         } else {
             let normal = if s.settings.auto_brightness {
@@ -4244,6 +4248,8 @@ fn tick(ui: &AppWindow) {
             if s.screensaver && !wake_now { normal.min(150.0) } else { normal }
         };
         s.brightness_target = target;
+        // the backlight off: nothing drawn until the screen is to light again
+        dark::follow(ui, s);
         report_device(s);
         (wake_now || saver_ends, s.weather_refreshed.elapsed() > Duration::from_secs(60))
     });

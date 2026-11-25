@@ -1251,11 +1251,13 @@ export component ClockFace inherits Rectangle {
     // every refresh from a step before a bounce until 0.4 s after it (the squash runs 60 ms on each side of the hit, a
     // corner's sparks 400 ms); checked at each step, so no step lands inside a squash. (Set from a change handler: as a
     // binding it would depend on the clock it switches. Two properties, as with the sparks below: another face never
-    // reads the wander's clock.)
+    // reads the wander's clock, nor a wandering clock out of sight, whose change handler would otherwise read the
+    // animation clock at every turn of the loop and so ask for a frame at every refresh.)
     property <bool> wander-edge-near: min(root.wtx, root.wty) < 0.06 + wglide.slow-frames / 60 || min(root.wsx, root.wsy) < 0.4;
-    property <bool> wander-edge: root.style == 6 && root.wander-edge-near;
+    property <bool> wander-edge: root.style == 6 && root.live && root.wander-edge-near;
     property <bool> wander-near;
-    init => { root.wander-near = root.wander-edge; }
+    // (and a face just built shows the seconds of that moment in its first frame, not 0 until its first step)
+    init => { root.wander-near = root.wander-edge; root.s30 = root.seconds; }
     changed wander-edge => { root.wander-near = root.wander-edge; }
     property <float> sqx: root.style == 6 ? 0.04 * max(0, 1 - min(root.wsx, root.wtx) / 0.06) : 0;
     property <float> sqy: root.style == 6 ? 0.04 * max(0, 1 - min(root.wsy, root.wty) / 0.06) : 0;

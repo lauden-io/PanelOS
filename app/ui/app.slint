@@ -802,6 +802,8 @@ export component AppWindow inherits Window {
     // settings and the status screens hide the dots.
     in property <bool> dots-hidden;
     in property <bool> screensaver-on;
+    // the screensaver keeps the screen dark and its backlight is off (the app, `dark.rs`): black, its clock not built
+    in property <bool> screen-dark;
     in property <string> app-version;
     in property <int> saver-style;
     // the screensaver clock's own settings (the integration's Display page)
@@ -1697,8 +1699,10 @@ export component AppWindow inherits Window {
     animate saver-k { duration: root.screensaver-on ? 800ms : 200ms; easing: ease-in-out; }
     if root.saver-k > 0.001: Rectangle {
         opacity: root.saver-k;
-        background: Theme.background;
-        ClockFace {
+        // with its backlight off the screen is black and its clock is not built: none of its timers or animations feed
+        // a picture nobody sees, and on waking it is built again at the time of that moment
+        background: root.screen-dark ? #000000 : Theme.background;
+        if !root.screen-dark: ClockFace {
             data: root.clock;
             style: root.saver-style;
             accent: root.saver-accent;

@@ -28,13 +28,23 @@ impl Backlight {
     /// Development aid: `NSPANEL_DEV_DARK` keeps the backlight off (tests at night).
     pub fn set_permille(&mut self, permille: u32) {
         let permille = if crate::dev::flag("NSPANEL_DEV_DARK") { 0 } else { permille };
-        let level = (self.max * permille.min(1000) + 500) / 1000;
+        let level = backlight_level(self.max, permille);
         if level != self.current {
             if fs::write(format!("{BACKLIGHT}/brightness"), level.to_string()).is_ok() {
                 self.current = level;
             }
         }
     }
+
+    /// Whether the app's level `permille` leaves the backlight off (its lowest step, 0).
+    pub fn off_at(&self, permille: f64) -> bool {
+        backlight_level(self.max, permille.clamp(0.0, 1000.0).round() as u32) == 0
+    }
+}
+
+/// The backlight's step (0 = off … `max`) for a level in per mille.
+fn backlight_level(max: u32, permille: u32) -> u32 {
+    (max * permille.min(1000) + 500) / 1000
 }
 
 pub struct LightSensor {
@@ -447,6 +457,19 @@ pub fn soc_temperature() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backlight_is_off_only_at_its_lowest_step() {
+        let light = Backlight { max: 255, current: 255 };
+        assert!(light.off_at(0.0));
+        // below half a step (1.96 per mille of 255 steps) it is written as 0
+        assert!(light.off_at(1.4));
+        assert!(!light.off_at(1.6));
+        // the darkest level the panel uses is lit
+        assert!(!light.off_at(BACKLIGHT_MIN_PERMILLE));
+        assert_eq!(backlight_level(255, 1000), 255);
+        assert_eq!(backlight_level(255, 2000), 255);
+    }
 
     /// Readings around `rest` that change by `step` from one to the next.
     fn readings(rest: f64, step: f64) -> Vec<f64> {
