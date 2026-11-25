@@ -2336,13 +2336,19 @@ pub fn take_notice() -> Option<(String, String)> {
     NOTICE.lock().unwrap().take()
 }
 
-/// The version of the running system (`/etc/panelos-version`, written by the build).
+/// The version of the running system (`/etc/panelos-version`, written by the build; read once). The panel shows and
+/// reports this one (About, the device in Home Assistant), as the updater does.
 pub fn running_version() -> String {
-    std::fs::read_to_string("/etc/panelos-version")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|v| update_pkg::version_ok(v))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            std::fs::read_to_string("/etc/panelos-version")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|v| update_pkg::version_ok(v))
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+        })
+        .clone()
 }
 
 /// Starts the updater's thread (on the panel).

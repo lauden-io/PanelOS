@@ -85,7 +85,7 @@ pub fn fill(ui: &AppWindow) {
         let ip = crate::pairing::local_ip_towards(if host.is_empty() { "8.8.8.8:53" } else { &host }).map(|ip| ip.to_string());
         let ha = s.config.as_ref().map(|c| c.ha_url.trim_end_matches('/').to_string()).unwrap_or_default();
         let about = vec![
-            info_row("PanelOS", format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            info_row("PanelOS", format!("Version {}", crate::update::running_version())),
             info_row("Model", crate::panel_device::MODEL.to_string()),
             // the name the PanelOS integration knows the panel by (its Panel ID)
             info_row("Panel ID", crate::panel_id::get().to_string()),
@@ -222,7 +222,7 @@ fn rows(ui: &AppWindow, slow: &Slow) {
             row("\u{F057E}", "Sound", format!("Volume {} %", s.settings.volume), false),
             row("\u{F02CA}", "Storage", slow.free.map(|b| format!("{} free", size_text(b))).unwrap_or_else(|| "…".into()), false),
             row("\u{F0741}", "Touch", if s.settings.touch_offset == (0.0, 0.0) { "Calibrate".into() } else { "Calibrated".into() }, false),
-            row("\u{F02FD}", "About", format!("PanelOS {}", env!("CARGO_PKG_VERSION")), false),
+            row("\u{F02FD}", "About", format!("PanelOS {}", crate::update::running_version()), false),
             row("\u{F0709}", "Restart", String::new(), true),
         ]
     });
