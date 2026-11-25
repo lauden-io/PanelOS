@@ -285,6 +285,47 @@ fn a_dark_screen_draws_nothing_and_its_clock_comes_back_current() {
     assert!(lit > 20.0, "{lit}");
 }
 
+/// A wandering clock page out of sight (another page shown, under the screensaver, under the dark screen) keeps no
+/// animation running: on the panel the GPU window draws a frame at every refresh while one runs, even when nothing
+/// visible changes.
+#[test]
+fn a_wandering_clock_out_of_sight_runs_no_animation() {
+    let mut screen = Screen::new();
+    let slots = vec![
+        PageSlot { kind: "clock".into(), variant: 0, n: 0, ..Default::default() },
+        PageSlot { kind: "clock".into(), variant: 6, n: 1, ..Default::default() },
+    ];
+    let clock = ClockInst { weight: 600, width: 1.0, seconds: false, speed: 20.0, ..Default::default() };
+    screen.ui.set_pages(ModelRc::new(VecModel::from(slots)));
+    screen.ui.set_clock_inst(ModelRc::new(VecModel::from(vec![clock.clone(), clock])));
+    screen.ui.set_page(1);
+    let wandering = screen.rate(2, 5);
+    assert!(wandering > 55.0, "{wandering}");
+    assert!(screen.window.has_active_animations());
+    // the still clock page shown, the wandering one beside it
+    screen.ui.set_page(0);
+    let beside = screen.rate(3, 5);
+    eprintln!("still clock page, a wandering one beside it: {beside:.1} frames/s");
+    assert!(beside <= 1.5, "{beside}");
+    assert!(!screen.window.has_active_animations(), "the wandering clock beside the page keeps an animation running");
+    // a still screensaver face over it, then the dark screen
+    screen.ui.set_page(1);
+    screen.run(Duration::from_secs(1));
+    screen.ui.set_saver_style(0);
+    screen.ui.set_saver_seconds(false);
+    screen.ui.set_screensaver_on(true);
+    screen.run(Duration::from_secs(3));
+    assert!(!screen.window.has_active_animations(), "the wandering clock under the screensaver keeps an animation running");
+    screen.ui.set_screen_dark(true);
+    screen.run(Duration::from_secs(2));
+    assert!(!screen.window.has_active_animations(), "the wandering clock under the dark screen keeps an animation running");
+    // back on screen it wanders on
+    screen.ui.set_screen_dark(false);
+    screen.ui.set_screensaver_on(false);
+    let back = screen.rate(2, 5);
+    assert!(back > 55.0, "{back}");
+}
+
 #[test]
 fn nothing_under_the_dashboard_draws() {
     let mut screen = Screen::new();
