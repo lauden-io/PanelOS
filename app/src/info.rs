@@ -98,9 +98,15 @@ pub fn announced_by_own(id: &str) -> bool {
 }
 
 /// A notification's text as the panel shows it: a Markdown link reads as its text ("[Open PanelOS](/panelos/p/…)" →
-/// "Open PanelOS", an image's "![text](…)" → "text", an autolink "<https://…>" → its address). A link opens nothing on
-/// the panel. Anything else stays as it is (an escaped "\[" too).
+/// "Open PanelOS", an image's "![text](…)" → "text", an autolink "<https://…>" → its address), bold and italic text
+/// without its markers ("**bold**", "__bold__" → "bold", "*italic*", "_italic_" → "italic"). A link opens nothing on
+/// the panel. Anything else stays as it is (an escaped "\[" or "\*" too).
 pub fn plain_text(text: &str) -> String {
+    without_emphasis(&links_as_text(text))
+}
+
+/// The links of `plain_text`: each reads as its text.
+fn links_as_text(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -114,7 +120,7 @@ pub fn plain_text(text: &str) -> String {
         let open = if c[i] == '!' && c.get(i + 1) == Some(&'[') { i + 1 } else { i };
         if c[open] == '[' {
             if let Some((label_end, close)) = link_at(&c, open) {
-                out.push_str(&plain_text(&c[open + 1..label_end].iter().collect::<String>()));
+                out.push_str(&links_as_text(&c[open + 1..label_end].iter().collect::<String>()));
                 i = close + 1;
                 continue;
             }
@@ -175,6 +181,138 @@ fn link_at(c: &[char], open: usize) -> Option<(usize, usize)> {
         }
         j += 1;
     }
+}
+
+/// Bold and italic text without its markers (Markdown's emphasis). A run of "*" or "_" counts only at a word's edge:
+/// before a word it can open, after one it can close (Markdown's rule for "_", here for "*" too), so "snake_case",
+/// "2*3*4", "a * b" and "*.txt" keep their characters. An opening and a closing run of the same marker lose two each for
+/// bold, one for italic ("***both***" all three). An escaped character, a code span ("`a_b`") and a web address are no
+/// markers; emphasis does not reach over a blank line.
+fn without_emphasis(text: &str) -> String {
+    if !text.contains(['*', '_']) {
+        return text.to_string();
+    }
+    text.split("\n\n").map(emphasis_in_paragraph).collect::<Vec<_>>().join("\n\n")
+}
+
+/// A run of emphasis markers: where it starts, its marker and length, how many of its markers are left (not matched
+/// yet), and whether it can open or close.
+struct Run {
+    at: usize,
+    marker: char,
+    len: usize,
+    left: usize,
+    open: bool,
+    close: bool,
+}
+
+fn emphasis_in_paragraph(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let n = c.len();
+    // the characters that are no markers: escaped ones, code spans, web addresses (without the punctuation after them)
+    let mut literal = vec![false; n];
+    let mut i = 0;
+    while i < n {
+        if c[i] == '\\' && i + 1 < n {
+            literal[i] = true;
+            literal[i + 1] = true;
+            i += 2;
+            continue;
+        }
+        if c[i] == '`' {
+            let ticks = c[i..].iter().take_while(|&&x| x == '`').count();
+            let mut j = i + ticks;
+            let mut end = None;
+            while j < n {
+                let k = c[j..].iter().take_while(|&&x| x == '`').count();
+                if k == ticks {
+                    end = Some(j + k);
+                    break;
+                }
+                j += k.max(1);
+            }
+            if let Some(e) = end {
+                literal[i..e].fill(true);
+                i = e;
+            } else {
+                i += ticks;
+            }
+            continue;
+        }
+        let rest: String = c[i..n.min(i + 8)].iter().collect::<String>().to_ascii_lowercase();
+        if (i == 0 || !c[i - 1].is_alphanumeric()) && ["http://", "https://", "mailto:", "www."].iter().any(|p| rest.starts_with(p)) {
+            let mut e = i;
+            while e < n && !c[e].is_whitespace() {
+                e += 1;
+            }
+            while e > i && matches!(c[e - 1], '*' | '_' | '~' | '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '"' | ')') {
+                e -= 1;
+            }
+            literal[i..e].fill(true);
+            i = e.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    // the runs of markers and what they can do (no character before or after counts as a space)
+    let space = |x: Option<char>| x.is_none_or(char::is_whitespace);
+    let punct = |x: Option<char>| x.is_some_and(|x| !x.is_alphanumeric() && !x.is_whitespace());
+    let mut runs: Vec<Run> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if literal[i] || (c[i] != '*' && c[i] != '_') {
+            i += 1;
+            continue;
+        }
+        let marker = c[i];
+        let mut j = i;
+        while j < n && c[j] == marker && !literal[j] {
+            j += 1;
+        }
+        let (before, after) = (i.checked_sub(1).map(|k| c[k]), c.get(j).copied());
+        let left = !space(after) && (!punct(after) || space(before) || punct(before));
+        let right = !space(before) && (!punct(before) || space(after) || punct(after));
+        runs.push(Run { at: i, marker, len: j - i, left: j - i, open: left && (!right || punct(before)), close: right && (!left || punct(after)) });
+        i = j;
+    }
+    // each closing run takes the nearest opening run of its marker before it (the runs between them are left out)
+    let mut openers: Vec<usize> = Vec::new();
+    for k in 0..runs.len() {
+        if runs[k].close {
+            while runs[k].left > 0 {
+                let found = openers.iter().rposition(|&o| {
+                    let (a, b) = (&runs[o], &runs[k]);
+                    let both = a.close || b.open;
+                    a.marker == b.marker && a.left > 0 && !(both && (a.len + b.len) % 3 == 0 && !(a.len % 3 == 0 && b.len % 3 == 0))
+                });
+                let Some(p) = found else { break };
+                let o = openers[p];
+                let used = if runs[o].left >= 2 && runs[k].left >= 2 { 2 } else { 1 };
+                runs[o].left -= used;
+                runs[k].left -= used;
+                openers.truncate(p + 1);
+                if runs[o].left == 0 {
+                    openers.pop();
+                }
+            }
+        }
+        if runs[k].open && runs[k].left > 0 {
+            openers.push(k);
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut runs = runs.into_iter().peekable();
+    let mut i = 0;
+    while i < n {
+        if let Some(r) = runs.next_if(|r| r.at == i) {
+            out.extend(std::iter::repeat_n(r.marker, r.left));
+            i += r.len;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// A notification's content key (title and text): the same notification made again keeps its first time.
@@ -854,7 +992,8 @@ pub fn act(ui: &AppWindow, what: &str, value: &str) {
             }
             open_note(None);
         }
-        // the pager: in the list the arrows scroll and OK opens the top row; in a message they page and OK goes back
+        // the pager: in the list the arrows scroll and OK opens the top row; in a message they page and OK goes back (the
+        // page moves the cursor onto the message's DISMISS line itself, and OK on it comes as Dismiss, `info.action` 0)
         "info.up" | "info.down" => match open {
             Some(i) => {
                 let j = if what == "info.up" { i.saturating_sub(1) } else { (i + 1).min(list.len().saturating_sub(1)) };
@@ -952,6 +1091,66 @@ mod tests {
             assert_eq!(plain_text(t), t);
         }
         assert_eq!(plain_text("Café [menü](/m) — déjà vu"), "Café menü — déjà vu");
+    }
+
+    #[test]
+    fn bold_and_italic_read_without_their_markers() {
+        // on the list, in the window and in the opened notification: Home Assistant's are kept so
+        update("current", &json!({ "n2": { "title": "UAT", "message": "Markdown link check: [Open PanelOS](/panelos/p/x) and **bold** text.", "created_at": "2026-11-25T16:00:00+00:00" } }));
+        assert_eq!(note_text("n2").1, "Markdown link check: Open PanelOS and bold text.");
+        update("removed", &json!({ "n2": {} }));
+        for (t, want) in [
+            ("**bold**", "bold"),
+            ("__bold__", "bold"),
+            ("*italic*", "italic"),
+            ("_italic_", "italic"),
+            ("***both***", "both"),
+            ("___both___", "both"),
+            ("a **bold** and an *italic* word", "a bold and an italic word"),
+            ("**Warning:** the door is open.", "Warning: the door is open."),
+            ("(**bold**), **bold**. *it*!", "(bold), bold. it!"),
+            ("*a **b** c*", "a b c"),
+            ("**[Open PanelOS](/panelos/p/x)**", "Open PanelOS"),
+            ("[**Open** PanelOS](/x)", "Open PanelOS"),
+            ("**2*3*4 = 24**", "2*3*4 = 24"),
+            ("**bold\nover two lines**", "bold\nover two lines"),
+            ("Café **menü** — _déjà_ vu", "Café menü — déjà vu"),
+            ("🔥**hot**🔥", "🔥hot🔥"),
+            ("_https://example.com/a_b_", "https://example.com/a_b"),
+            ("**bold* text", "*bold text"),
+        ] {
+            assert_eq!(plain_text(t), want, "{t:?}");
+        }
+        // markers inside a word, between spaces or without a partner stay: snake_case, arithmetic, globs, lists
+        for t in [
+            "snake_case_name",
+            "my_var_2 = some_value_3",
+            "my__dunder__var",
+            "file_name_.txt",
+            "2*3*4",
+            "2*3*4 = 24",
+            "2 * 3 * 4",
+            "a*b + c*d",
+            "5 * 3 = 15",
+            "*.txt and *.log",
+            "* a list item\n* another",
+            "x **y**z",
+            "Hello *world",
+            "**",
+            "****",
+            "_",
+            "a _ b _ c",
+            // escaped markers, code spans and web addresses
+            "\\*not italic\\*",
+            "`a_b_` and `2*3*4` and `**code**`",
+            "https://example.com/_x_/y",
+            "see www.example.com/_a_ now",
+            "mailto:first_last_@example.com",
+            // a blank line ends emphasis
+            "**not\n\nbold**",
+        ] {
+            assert_eq!(plain_text(t), t, "{t:?}");
+        }
     }
 
     #[test]
