@@ -5231,7 +5231,7 @@ class PanelOSPage extends HTMLElement {
     u.supported || history.length ? this._row("Update history", this._btn("Show", () => this._openSheet({ kind: "history", panel: p.entry_id }), { cls: "small", icon: "history" }),
       { sub: history.length ? `Last entry ${this._when(history[history.length - 1].at)}` : "Nothing yet" }) : null,
     u.supported ? this._row("Automatic updates", this._dropdown(AUTO_UPDATES, au.mode, (v) => setAuto({ mode: v }), { label: "Automatic updates" }),
-      { info: "Off: you start each update here. At a time I pick: updates download by themselves and the panel asks when to restart. In a time window: updates download by themselves and the panel restarts in the window while nobody uses it." }) : null,
+      { info: "Off: you start each update here. At a time I pick: updates are downloaded automatically and the panel asks when to restart. In a time window: updates are downloaded automatically and the panel restarts in the window while nobody uses it." }) : null,
     u.supported && au.mode === "window" ? this._row("Time window", this._times(au.from, au.to, (f, t) => setAuto({ from: f, to: t }))) : null,
     this._more(`upd:${p.entry_id}`,
       this._row("Pre-releases", this._toggle(Boolean(g.prereleases), (v) => this._update(null, "prereleases", { value: v }), { label: "Pre-releases" }),
