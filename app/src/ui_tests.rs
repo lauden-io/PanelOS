@@ -448,6 +448,43 @@ fn after_a_ring_from_the_only_page_stop_goes_back_and_the_page_goes() {
     assert!(!ui.get_dots_hidden());
 }
 
+/// Screen off from the quick shade: drawn while the backlight fades out, dark (nothing drawn) once it is off, drawn
+/// again at once on waking, before the backlight comes up; the same for the screensaver's Screen off style, until a
+/// style that shows a clock is chosen.
+#[test]
+fn a_screen_is_dark_only_while_its_backlight_is_off() {
+    let ui = pager(&["clock"], 0);
+    crate::with_state(|s| {
+        s.screen_off = true;
+        crate::start_screensaver(&ui, s);
+        // the half-second tick: the backlight's target is 0, the backlight still on its way down
+        s.brightness_target = 0.0;
+        s.brightness = 300.0;
+        crate::dark::follow(&ui, s);
+    });
+    assert!(!ui.get_screen_dark(), "dark while the backlight still shows the screen");
+    crate::with_state(|s| {
+        s.brightness = 0.0;
+        crate::dark::follow(&ui, s);
+    });
+    assert!(ui.get_screen_dark() && crate::dark::on());
+    // a touch, an approach, a ring, the voice: drawn again at once (the backlight is still off)
+    crate::wake(&ui);
+    assert!(!ui.get_screen_dark() && !crate::dark::on());
+    assert!(!ui.get_screensaver_on());
+    crate::with_state(|s| {
+        s.settings.screensaver_style = "black".into();
+        crate::start_screensaver(&ui, s);
+        crate::dark::follow(&ui, s);
+    });
+    assert!(ui.get_screen_dark());
+    crate::with_state(|s| {
+        s.settings.screensaver_style = "clock".into();
+        crate::dark::follow(&ui, s);
+    });
+    assert!(!ui.get_screen_dark() && ui.get_screensaver_on());
+}
+
 #[test]
 fn a_page_swiped_to_during_a_ring_stays_after_stop() {
     let ui = pager(&["home", "music", "weather"], 0);

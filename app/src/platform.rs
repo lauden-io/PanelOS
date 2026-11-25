@@ -62,6 +62,49 @@ thread_local! {
     static PRESS: std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const { std::cell::RefCell::new(None) };
     /// Since the web view took the screen over: until when the UI still draws while no web frame came (see `draw`).
     static UI_UNTIL_WEB: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The backlight is off (see `set_dark`).
+    static DARK: std::cell::Cell<Dark> = const { std::cell::Cell::new(Dark::Lit) };
+}
+
+/// Whether the UI draws while the backlight is off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Dark {
+    /// The UI draws as usual.
+    Lit,
+    /// The backlight is off: one more frame (the UI's dark picture), asked for at this count of frames and time.
+    LastFrame(u64, Instant),
+    /// Nothing is drawn.
+    Dark,
+}
+
+/// How long the dark picture's frame may take before the loop stops drawing anyway.
+const LAST_FRAME_WAIT: Duration = Duration::from_millis(500);
+
+/// UI thread: the backlight is off (`true`): the UI's next frame is its last one (the dark picture it shows now), then
+/// nothing is drawn and its animations no longer turn the loop; a picture of the screen asked for meanwhile is drawn
+/// from the dark picture. `false`: it draws again from the next turn of the loop.
+pub fn set_dark(on: bool) {
+    let frames = FRAMES.load(Ordering::Relaxed);
+    DARK.with(|d| {
+        d.set(match (on, d.get()) {
+            (false, _) => Dark::Lit,
+            (true, Dark::Lit) => Dark::LastFrame(frames, Instant::now()),
+            (true, kept) => kept,
+        })
+    });
+}
+
+/// After a turn of the loop: the dark picture drawn (or not drawn within `LAST_FRAME_WAIT`), the drawing stops.
+fn dark_after(state: Dark, frames: u64, now: Instant) -> Dark {
+    match state {
+        Dark::LastFrame(asked, at) if frames > asked || now.duration_since(at) >= LAST_FRAME_WAIT => Dark::Dark,
+        kept => kept,
+    }
+}
+
+/// Whether the UI draws in this turn of the loop (`readback`: a picture of the next frame is waiting).
+fn ui_on(state: Dark, readback: bool) -> bool {
+    state != Dark::Dark || readback
 }
 
 /// How long the UI keeps drawing after the web view took the screen over, while the web view sends no frame: long
@@ -495,8 +538,15 @@ impl PanelPlatform {
     }
 
     /// Draws the UI, or shows the newest web frame straight from its buffer while
-    /// the web view is all there is on the screen.
-    fn draw(&self, direct: bool, freed: &mut Vec<usize>) -> Result<(), PlatformError> {
+    /// the web view is all there is on the screen; nothing while the backlight is off (`on` false).
+    fn draw(&self, direct: bool, on: bool, freed: &mut Vec<usize>) -> Result<(), PlatformError> {
+        if !on {
+            // (a web frame goes back to the helper: waiting, it would keep the loop turning)
+            if let Some((i, _)) = WEB_NEXT.lock().unwrap().take() {
+                freed.push(i);
+            }
+            return Ok(());
+        }
         let started = crate::webstats::now_us();
         let flip_pending = self.display.borrow().flip_pending();
         // A picture of the screen is asked for while the UI's own (GPU) frame is
@@ -634,6 +684,17 @@ fn glass_frames() -> bool {
     false
 }
 
+/// A picture of the next UI frame is waiting (GPU build; the software renderer's screen is read as it is).
+#[cfg(feature = "gpu")]
+fn readback_waiting() -> bool {
+    crate::gpu::readback_pending()
+}
+
+#[cfg(not(feature = "gpu"))]
+fn readback_waiting() -> bool {
+    false
+}
+
 /// JSON commands from the development input FIFO, handled by the UI timer.
 pub static DEV_COMMANDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -680,15 +741,21 @@ impl Platform for PanelPlatform {
 
             let direct = web_direct_now();
             let mut freed = std::mem::take(&mut *WEB_FREED.lock().unwrap());
-            self.draw(direct, &mut freed)?;
+            let dark = DARK.with(|d| d.get());
+            self.draw(direct, ui_on(dark, readback_waiting()), &mut freed)?;
             web_release(&freed);
+            let dark = DARK.with(|d| {
+                d.set(dark_after(d.get(), FRAMES.load(Ordering::Relaxed), Instant::now()));
+                d.get()
+            });
 
             let flip_pending = self.display.borrow().flip_pending();
             let web_waiting = WEB_NEXT.lock().unwrap().is_some() && !flip_pending;
             // while the web view's frames go straight to the screen the UI draws nothing, so what its last frame
             // animated (the pages under the dashboard, a fading strip) asks for no turn of the loop: the loop would
-            // only spin
-            let ui_draws = !direct || UI_UNTIL_WEB.with(|u| u.get()).is_some_and(|until| Instant::now() < until);
+            // only spin; the same while the backlight is off
+            let ui_draws =
+                dark != Dark::Dark && (!direct || UI_UNTIL_WEB.with(|u| u.get()).is_some_and(|until| Instant::now() < until));
             let mut timeout_ms: i32 = if web_waiting {
                 0
             } else if ui_draws && (self.window.has_active_animations() || glass_frames()) {
@@ -794,6 +861,39 @@ mod tests {
         assert_eq!(t.len(), 2 + 10 + 1);
         assert_eq!(t[11], (40_000 + 160_000, TouchEvent::TwoMove(240.0, 200.0, 240.0, 400.0)));
         assert_eq!(t[12].1, TouchEvent::TwoUp);
+    }
+
+    #[test]
+    fn a_dark_screen_draws_its_dark_picture_and_then_nothing() {
+        let t = Instant::now();
+        // the backlight goes off after 10 frames: the next frame is drawn, then none
+        let asked = Dark::LastFrame(10, t);
+        assert!(ui_on(asked, false));
+        assert_eq!(dark_after(asked, 10, t + Duration::from_millis(16)), asked);
+        let dark = dark_after(asked, 11, t + Duration::from_millis(32));
+        assert_eq!(dark, Dark::Dark);
+        assert!(!ui_on(dark, false));
+        // a picture of the screen asked for meanwhile is drawn (the dark picture)
+        assert!(ui_on(dark, true));
+        // a dark picture that never comes (the frame not needed) does not keep the drawing going
+        assert_eq!(dark_after(asked, 10, t + LAST_FRAME_WAIT), Dark::Dark);
+        assert!(ui_on(Dark::Lit, false));
+        assert_eq!(dark_after(Dark::Lit, 99, t + Duration::from_secs(9)), Dark::Lit);
+    }
+
+    #[test]
+    fn the_backlight_off_and_on_again() {
+        // (each test runs on its own thread: its own state)
+        set_dark(true);
+        assert!(matches!(DARK.with(|d| d.get()), Dark::LastFrame(..)));
+        // asked again while dark: the state stays (no second last frame)
+        DARK.with(|d| d.set(Dark::Dark));
+        set_dark(true);
+        assert_eq!(DARK.with(|d| d.get()), Dark::Dark);
+        // lit again: the UI draws from the next turn of the loop
+        set_dark(false);
+        assert_eq!(DARK.with(|d| d.get()), Dark::Lit);
+        assert!(ui_on(DARK.with(|d| d.get()), false));
     }
 
     #[test]

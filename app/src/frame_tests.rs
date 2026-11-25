@@ -233,6 +233,58 @@ fn the_screensaver_draws_only_its_clock() {
     assert!(fps <= 1.5, "{fps}");
 }
 
+/// Pixels that differ clearly (by more than a quarter of a channel's range) between two pictures of the screen.
+fn clearly_different(a: &[Rgb565Pixel], b: &[Rgb565Pixel]) -> usize {
+    let channels = |p: &Rgb565Pixel| [((p.0 >> 11) & 31) as i32 * 2, ((p.0 >> 5) & 63) as i32, (p.0 & 31) as i32 * 2];
+    a.iter().zip(b).filter(|(x, y)| channels(x).iter().zip(channels(y)).any(|(c, d)| (c - d).abs() > 16)).count()
+}
+
+/// The dark screen (the screensaver keeps the screen dark and the backlight is off, `dark.rs`): one black frame, then
+/// no frame, no timer and no animation, also with the wandering screensaver clock that draws 60 frames a second; lit
+/// again it draws at once, and the clock face built again shows the time of that moment from its first frame.
+#[test]
+fn a_dark_screen_draws_nothing_and_its_clock_comes_back_current() {
+    let mut screen = Screen::new();
+    // the wandering screensaver clock over a clock page with its seconds
+    screen.clock_page(0, 20.0, true);
+    screen.ui.set_saver_style(6);
+    screen.ui.set_saver_seconds(true);
+    screen.ui.set_screensaver_on(true);
+    let saver = screen.rate(3, 5);
+    eprintln!("wandering screensaver clock: {saver:.1} frames/s");
+    assert!(saver > 55.0, "{saver}");
+    screen.ui.set_screen_dark(true);
+    let last = screen.run(Duration::from_millis(100));
+    assert_eq!(last, 1, "the dark picture: one frame");
+    assert!(screen.pixels.iter().all(|p| p.0 == 0), "the dark picture is not black");
+    let dark = screen.run(Duration::from_secs(10));
+    eprintln!("dark screen: {dark} frames in 10 s");
+    assert_eq!(dark, 0);
+    assert!(!screen.window.has_active_animations(), "an animation runs on the dark screen");
+    assert!(slint::platform::duration_until_next_timer_update().is_none(), "a timer runs on the dark screen");
+    // meanwhile a face with its seconds line is chosen; lit again (the screensaver stays: a style that shows a clock)
+    screen.ui.set_saver_style(1);
+    screen.run(Duration::from_secs(1));
+    screen.ui.set_screen_dark(false);
+    slint::platform::update_timers_and_animations();
+    let pixels = &mut screen.pixels;
+    let drawn = screen.window.draw_if_needed(|renderer| {
+        renderer.render(pixels.as_mut_slice(), 480);
+    });
+    assert!(drawn, "lit again: no frame at once");
+    let first = screen.pixels.clone();
+    assert!(first.iter().any(|p| p.0 != 0), "lit again: still black");
+    // a breath later (the seconds have moved 1/20 s, the line by a third of a pixel): the same picture, or the first
+    // frame showed the seconds as 0 (the line empty and the minute's full line over it)
+    screen.run(Duration::from_millis(50));
+    let moved = clearly_different(&first, &screen.pixels);
+    eprintln!("lit again: {moved} pixels clearly changed in the first 50 ms");
+    assert!(moved < 40, "{moved}");
+    let lit = screen.rate(0, 5);
+    eprintln!("lit again, face 1 with seconds: {lit:.1} frames/s");
+    assert!(lit > 20.0, "{lit}");
+}
+
 #[test]
 fn nothing_under_the_dashboard_draws() {
     let mut screen = Screen::new();

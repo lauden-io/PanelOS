@@ -51,6 +51,7 @@ From 0.1.0 on the panel updates from Home Assistant; it gets 0.1.0 itself from t
 - The pages under the dashboard are no longer drawn and nothing on them runs: an animated page, a clock or a cameras page kept working behind the web view, and a still dashboard kept the app's main thread turning.
 - The renderer no longer draws at every refresh while something moves, only to snap it once it stops: one frame 0.22 s after the last move. The wandering clock asks for a frame only once it has moved 1/8 px (from 7.5 px/s up, its default 20 included, that is still every refresh), and steps with the breathing colon.
 - The app caps the CPU's top clock while nothing needs it (pages 816 MHz, dashboard and screensaver 1008 MHz, dark screen 600 MHz) and lifts it at once for a touch, voice, sound, music, a ring, a loading dashboard or an update; a guard raises a cap the load outgrows. Development: `/tmp/nspanel-cpu-free` turns it off.
+- A dark screen (Screen off) draws nothing once its backlight is off: the screensaver's clock no longer runs behind it.
 - A microphone buffer that runs over is logged.
 - The nixie tube clock (screensaver face and home widget) with its seconds no longer builds all its tubes again 30 times a second: the tubes stay and change their digits, and a changed digit dies away over 120 ms as on the stopwatch's nixie tubes. The timer chips over the pages no longer build their two places again every second while timers count.
 
