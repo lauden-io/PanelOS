@@ -455,3 +455,85 @@ fn a_long_warm_up_runs_the_waiting_light_and_lets_it_fade_before_the_opening() {
     assert!(dimmest * 10 < full * 9, "the name did not dim under the light: {dimmest} of {full}");
     eprintln!("long warm-up: light on at {} ms, off at {} ms; name brightness {dimmest} of {full} while it ran", on.as_millis(), off_at.unwrap().as_millis());
 }
+
+/// A long next event, as a calendar gives it.
+const LONG_EVENT: &str = "Last days to hand in the photos for the yearbook [Family]";
+
+impl Screen {
+    /// The screensaver with `next` as the next event, weather and the date on.
+    fn saver_with_next(&self, next: &str) {
+        let weather = WeatherData {
+            icon: "\u{F0599}".into(),
+            temperature: "12°".into(),
+            condition: "Sunny".into(),
+            high_low: "H 15° · L 7°".into(),
+            ..Default::default()
+        };
+        let (clock, _) = crate::pages::clock_data(&weather, next, &Default::default(), 1.0);
+        self.ui.set_clock(clock);
+        self.ui.set_saver_next(true);
+        self.ui.set_saver_date(true);
+        self.ui.set_saver_weather(true);
+        self.ui.set_screensaver_on(true);
+    }
+
+    /// Every text element showing `text`: its left and right edge in the window.
+    fn text_spans(&self, text: &str) -> Vec<(f32, f32)> {
+        use i_slint_core::items::{ComplexText, SimpleText};
+        fn walk(item: ItemRc, text: &str, out: &mut Vec<(f32, f32)>) {
+            let shown = item
+                .downcast::<SimpleText>()
+                .map(|t| t.as_pin_ref().text())
+                .or_else(|| item.downcast::<ComplexText>().map(|t| t.as_pin_ref().text()));
+            if shown.as_deref() == Some(text) {
+                let g = item.geometry();
+                let at = item.map_to_window(g.origin);
+                out.push((at.x, at.x + g.width()));
+            }
+            let mut child = item.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                walk(c, text, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(ItemRc::new_root(i_slint_core::window::WindowInner::from_pub(self.ui.window()).component()), text, &mut out);
+        out
+    }
+}
+
+/// The next event's line stays on the screen in every screensaver face, also a long one and wherever the wandering
+/// clock is: it ends in "…" 12 px from the edge instead of running past it (on the wandering clock the date and weather
+/// line too).
+#[test]
+fn the_next_event_line_stays_on_the_screen() {
+    let mut screen = Screen::new();
+    screen.clock_page(0, 20.0, false);
+    screen.saver_with_next(LONG_EVENT);
+    let date = screen.ui.get_clock().date.to_string();
+    for style in 0..=10 {
+        screen.ui.set_saver_style(style);
+        // the wandering clock: across the screen and back (220 px each way at 20 px/s)
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for _ in 0..if style == 6 { 60 } else { 1 } {
+            screen.run(Duration::from_millis(400));
+            let spans = screen.text_spans(LONG_EVENT);
+            assert_eq!(spans.len(), 1, "face {style}: {spans:?}");
+            let (from, to) = spans[0];
+            assert!(from >= 0.0 && to <= 468.5, "face {style}: the line runs from {from} to {to}");
+            left = left.min(from);
+            right = right.max(from);
+            if style == 6 {
+                for (what, text) in [("date", date.as_str()), ("temperature", "12°")] {
+                    for (from, to) in screen.text_spans(text) {
+                        assert!(from >= 0.0 && to <= 480.0, "the wandering clock's {what} runs from {from} to {to}");
+                    }
+                }
+            }
+        }
+        if style == 6 {
+            // (the text starts after the icon)
+            assert!(left < 40.0 && right > 220.0, "the wandering clock's line went from {left} to {right}");
+        }
+    }
+}
