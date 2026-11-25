@@ -551,10 +551,54 @@ fn a_long_warm_up_runs_the_waiting_light_and_lets_it_fade_before_the_opening() {
 
 /// A long next event, as a calendar gives it.
 const LONG_EVENT: &str = "Last days to hand in the photos for the yearbook [Family]";
+/// A next event wider than the screen.
+const ENDLESS_EVENT: &str = "Last days to hand in the photos for the yearbook, the class list and the signed forms for the trip [Family]";
+/// The longest date the panel writes (the longest weekday and month).
+const LONG_DATE: &str = "Wednesday, 30 September";
+/// A short date.
+const SHORT_DATE: &str = "Sunday, 8 May";
+/// The next event's icon.
+const NEXT_ICON: &str = "\u{F00ED}";
+/// The faces with the date · weather line and the next event line centred under the clock.
+const CENTRED_FACES: [i32; 7] = [1, 2, 4, 7, 8, 9, 10];
+
+/// A text element on the screen: its edges in the window, its font size and the width its whole text needs.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    from: f32,
+    to: f32,
+    top: f32,
+    size: f32,
+    needs: f32,
+}
+
+impl Span {
+    fn mid(&self) -> f32 {
+        (self.from + self.to) / 2.0
+    }
+
+    /// Shown whole, not cut short with "…" (the layout rounds the width it needs up to a whole pixel).
+    fn whole(&self) -> bool {
+        self.to - self.from >= self.needs - 1.0
+    }
+}
+
+/// The wandering clock as the screen shows it: the clock's middle (its colon's, at 12:34), its top, and its lines from
+/// edge to edge: the next event from its icon, the date · weather line from the date to the temperature.
+#[derive(Clone, Copy, Debug)]
+struct Wander {
+    clock: f32,
+    top: f32,
+    next: (f32, f32),
+    next_whole: bool,
+    info: (f32, f32),
+    info_whole: bool,
+}
 
 impl Screen {
-    /// The screensaver with `next` as the next event, weather and the date on.
-    fn saver_with_next(&self, next: &str) {
+    /// The screensaver face `style` (wandering at 20 px/s) with the clock at 12:34, `date`, the weather (12°) and `next`,
+    /// all of them shown.
+    fn saver_with(&self, style: i32, date: &str, next: &str) {
         let weather = WeatherData {
             icon: "\u{F0599}".into(),
             temperature: "12°".into(),
@@ -562,71 +606,207 @@ impl Screen {
             high_low: "H 15° · L 7°".into(),
             ..Default::default()
         };
-        let (clock, _) = crate::pages::clock_data(&weather, next, &Default::default(), 1.0);
+        let (mut clock, _) = crate::pages::clock_data(&weather, next, &Default::default(), 1.0);
+        clock.hh = "12".into();
+        clock.th = "12".into();
+        clock.mm = "34".into();
+        clock.ampm = "".into();
+        clock.date = date.into();
         self.ui.set_clock(clock);
+        self.ui.set_saver_style(style);
+        self.ui.set_saver_speed(20.0);
+        self.ui.set_saver_seconds(false);
         self.ui.set_saver_next(true);
         self.ui.set_saver_date(true);
         self.ui.set_saver_weather(true);
         self.ui.set_screensaver_on(true);
     }
 
-    /// Every text element showing `text`: its left and right edge in the window.
-    fn text_spans(&self, text: &str) -> Vec<(f32, f32)> {
-        use i_slint_core::items::{ComplexText, SimpleText};
-        fn walk(item: ItemRc, text: &str, out: &mut Vec<(f32, f32)>) {
+    /// Another next event, the rest of the clock's data as it is.
+    fn next_event(&self, next: &str) {
+        let mut clock = self.ui.get_clock();
+        clock.next = next.into();
+        self.ui.set_clock(clock);
+    }
+
+    /// Every text element on the screen showing `text` (none inside an element switched invisible).
+    fn text_spans(&self, text: &str) -> Vec<Span> {
+        use i_slint_core::items::{Clip, ComplexText, Item, SimpleText};
+        use i_slint_core::layout::Orientation;
+        use i_slint_core::window::{WindowAdapterRc, WindowInner};
+        fn walk(item: ItemRc, text: &str, adapter: &WindowAdapterRc, out: &mut Vec<Span>) {
+            if item.downcast::<Clip>().is_some_and(|c| c.as_pin_ref().is_visibility_clip() && c.as_pin_ref().clip()) {
+                return;
+            }
             let shown = item
                 .downcast::<SimpleText>()
-                .map(|t| t.as_pin_ref().text())
-                .or_else(|| item.downcast::<ComplexText>().map(|t| t.as_pin_ref().text()));
-            if shown.as_deref() == Some(text) {
-                let g = item.geometry();
-                let at = item.map_to_window(g.origin);
-                out.push((at.x, at.x + g.width()));
+                .map(|t| {
+                    let t = t.as_pin_ref();
+                    (t.text(), t.font_size().get(), t.layout_info(Orientation::Horizontal, -1.0, adapter, &item).preferred)
+                })
+                .or_else(|| {
+                    item.downcast::<ComplexText>().map(|t| {
+                        let t = t.as_pin_ref();
+                        (t.text(), t.font_size().get(), t.layout_info(Orientation::Horizontal, -1.0, adapter, &item).preferred)
+                    })
+                });
+            if let Some((shown, size, needs)) = shown {
+                if shown.as_str() == text {
+                    let g = item.geometry();
+                    let at = item.map_to_window(g.origin);
+                    out.push(Span { from: at.x, to: at.x + g.width(), top: at.y, size, needs });
+                }
             }
             let mut child = item.first_child();
             while let Some(c) = child {
                 child = c.next_sibling();
-                walk(c, text, out);
+                walk(c, text, adapter, out);
             }
         }
+        let window = WindowInner::from_pub(self.ui.window());
+        let adapter = window.window_adapter();
         let mut out = Vec::new();
-        walk(ItemRc::new_root(i_slint_core::window::WindowInner::from_pub(self.ui.window()).component()), text, &mut out);
+        walk(ItemRc::new_root(window.component()), text, &adapter, &mut out);
         out
+    }
+
+    /// The one element on the screen showing `text`.
+    fn span(&self, text: &str) -> Span {
+        let spans = self.text_spans(text);
+        assert_eq!(spans.len(), 1, "{text}: {spans:?}");
+        spans[0]
+    }
+
+    /// The wandering clock with `next` and `date` (see `saver_with`).
+    fn wander(&self, next: &str, date: &str) -> Wander {
+        let colons: Vec<Span> = self.text_spans(":").into_iter().filter(|s| s.size == 84.0).collect();
+        assert_eq!(colons.len(), 1, "the wandering clock's colon: {colons:?}");
+        let (icon, event) = (self.span(NEXT_ICON), self.span(next));
+        let (date, temperature) = (self.span(date), self.span("12°"));
+        Wander {
+            clock: colons[0].mid(),
+            top: colons[0].top,
+            next: (icon.from, event.to),
+            next_whole: event.whole(),
+            info: (date.from, temperature.to),
+            info_whole: date.whole(),
+        }
     }
 }
 
-/// The next event's line stays on the screen in every screensaver face, also a long one and wherever the wandering
-/// clock is: it ends in "…" 12 px from the edge instead of running past it (on the wandering clock the date and weather
-/// line too).
+/// The next event's line stays on the screen in every screensaver face, also a long one: whole and centred under the
+/// clock on the faces with the lines under it, whole and centred on the wandering clock wherever it is (the date and
+/// weather line too), 12 px from the edges at most.
 #[test]
 fn the_next_event_line_stays_on_the_screen() {
     let mut screen = Screen::new();
-    screen.clock_page(0, 20.0, false);
-    screen.saver_with_next(LONG_EVENT);
-    let date = screen.ui.get_clock().date.to_string();
     for style in 0..=10 {
-        screen.ui.set_saver_style(style);
-        // the wandering clock: across the screen and back (220 px each way at 20 px/s)
-        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        screen.saver_with(style, LONG_DATE, LONG_EVENT);
+        // the wandering clock: across the screen and back
         for _ in 0..if style == 6 { 60 } else { 1 } {
             screen.run(Duration::from_millis(400));
-            let spans = screen.text_spans(LONG_EVENT);
-            assert_eq!(spans.len(), 1, "face {style}: {spans:?}");
-            let (from, to) = spans[0];
-            assert!(from >= 0.0 && to <= 468.5, "face {style}: the line runs from {from} to {to}");
-            left = left.min(from);
-            right = right.max(from);
+            let (icon, event) = (screen.span(NEXT_ICON), screen.span(LONG_EVENT));
+            assert!(icon.from >= 0.0 && event.to <= 468.5, "face {style}: the line runs from {} to {}", icon.from, event.to);
+            if CENTRED_FACES.contains(&style) {
+                assert!(event.whole(), "face {style}: the line is cut: {event:?}");
+                let mid = (icon.from + event.to) / 2.0;
+                assert!((mid - 240.0).abs() < 1.0, "face {style}: the line's middle is at {mid}");
+            }
             if style == 6 {
-                for (what, text) in [("date", date.as_str()), ("temperature", "12°")] {
-                    for (from, to) in screen.text_spans(text) {
-                        assert!(from >= 0.0 && to <= 480.0, "the wandering clock's {what} runs from {from} to {to}");
-                    }
+                let w = screen.wander(LONG_EVENT, LONG_DATE);
+                assert!(w.next_whole && w.info_whole, "the wandering clock's lines are cut: {w:?}");
+                for (what, (from, to)) in [("next event", w.next), ("date and weather", w.info)] {
+                    assert!(from >= 11.5 && to <= 468.5, "the wandering clock's {what} line runs from {from} to {to}");
+                    assert!(((from + to) / 2.0 - w.clock).abs() < 1.5, "the wandering clock's {what} line is not centred on it: {w:?}");
                 }
             }
         }
-        if style == 6 {
-            // (the text starts after the icon)
-            assert!(left < 40.0 && right > 220.0, "the wandering clock's line went from {left} to {right}");
+    }
+}
+
+/// The wandering clock's block is the clock (260 px) or its widest line with 12 px on each side, whichever is wider: it
+/// turns where that meets the screen's edge, and no line is cut on the way. A line wider than the screen between those
+/// margins is cut there; the clock then wanders only up and down, in the middle.
+#[test]
+fn the_wandering_clock_turns_where_its_widest_part_meets_the_edge() {
+    let mut screen = Screen::new();
+    // the clock widest, the next event widest, the date and weather line widest
+    for (next, date) in [("Dentist", SHORT_DATE), (LONG_EVENT, LONG_DATE), ("Dentist", "Wednesday, 30 September, week 40 of 52")] {
+        screen.saver_with(6, date, next);
+        screen.run(Duration::from_millis(400));
+        let first = screen.wander(next, date);
+        let widest = (first.next.1 - first.next.0).max(first.info.1 - first.info.0);
+        let block = widest.max(260.0 - 24.0) + 24.0;
+        // over its whole way and back (at most 220 px each way at 20 px/s)
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for _ in 0..500 {
+            screen.run(Duration::from_millis(50));
+            let w = screen.wander(next, date);
+            assert!(w.next_whole && w.info_whole, "{next} / {date}: a line is cut: {w:?}");
+            for (from, to) in [w.next, w.info] {
+                assert!(from >= 11.5 && to <= 468.5, "{next} / {date}: a line runs from {from} to {to}");
+                assert!(((from + to) / 2.0 - w.clock).abs() < 1.5, "{next} / {date}: a line is not centred on the clock: {w:?}");
+            }
+            left = left.min(w.clock);
+            right = right.max(w.clock);
         }
+        eprintln!("{next} / {date}: widest line {widest} px, block {block} px; the clock's middle went from {left} to {right}");
+        assert!((left - block / 2.0).abs() < 1.5 && (right - (480.0 - block / 2.0)).abs() < 1.5, "{next} / {date}: block {block}, from {left} to {right}");
+    }
+    // wider than the screen: cut 12 px from the edges, the clock in the middle (once it has glided there), wandering up
+    // and down
+    screen.saver_with(6, SHORT_DATE, ENDLESS_EVENT);
+    screen.run(Duration::from_secs(1));
+    let (mut high, mut low) = (f32::MAX, f32::MIN);
+    for _ in 0..100 {
+        screen.run(Duration::from_millis(100));
+        let (icon, event) = (screen.span(NEXT_ICON), screen.span(ENDLESS_EVENT));
+        assert!(!event.whole() && (icon.from - 12.0).abs() < 1.0 && (event.to - 468.0).abs() < 1.0, "the long line: {icon:?} {event:?}");
+        let w = screen.wander(ENDLESS_EVENT, SHORT_DATE);
+        assert!((w.clock - 240.0).abs() < 0.5, "the clock left the middle: {w:?}");
+        high = high.min(w.top);
+        low = low.max(w.top);
+    }
+    assert!(low - high > 100.0, "the clock went only from {high} to {low}");
+}
+
+/// A next event of another width: the clock stays where it is when its block still fits there; else it glides to where
+/// it does, without a jump, its lines on the screen meanwhile; and it wanders on.
+#[test]
+fn a_line_of_another_width_moves_the_wandering_clock_without_a_jump() {
+    let mut screen = Screen::new();
+    screen.saver_with(6, SHORT_DATE, "Dentist");
+    screen.run(Duration::from_millis(400));
+    // on the right, moving right (the clock's block reaches 480 at 350)
+    let mut last = screen.wander("Dentist", SHORT_DATE).clock;
+    for _ in 0..2000 {
+        screen.run(REFRESH);
+        let now = screen.wander("Dentist", SHORT_DATE).clock;
+        let going_right = now > last;
+        last = now;
+        if now > 335.0 && going_right {
+            break;
+        }
+    }
+    assert!(last > 335.0, "the clock never came to the right: {last}");
+    screen.next_event(LONG_EVENT);
+    for frame in 0..60 {
+        screen.run(REFRESH);
+        let w = screen.wander(LONG_EVENT, SHORT_DATE);
+        assert!((w.clock - last).abs() < 8.0, "frame {frame}: the clock jumped from {last} to {}", w.clock);
+        assert!(w.next.0 >= 11.5 && w.next.1 <= 468.5 && w.next_whole, "frame {frame}: the line {w:?}");
+        last = w.clock;
+    }
+    let w = screen.wander(LONG_EVENT, SHORT_DATE);
+    assert!(((w.next.0 + w.next.1) / 2.0 - w.clock).abs() < 1.5, "after the glide the line is not centred on the clock: {w:?}");
+    // a short one while the long one's block fits where it is: the clock goes on as it went (1/3 px a refresh)
+    screen.run(Duration::from_millis(700));
+    screen.next_event("Dentist");
+    let mut last = screen.wander("Dentist", SHORT_DATE).clock;
+    for frame in 0..30 {
+        screen.run(REFRESH);
+        let now = screen.wander("Dentist", SHORT_DATE).clock;
+        assert!((now - last).abs() < 0.6, "frame {frame}: the clock moved from {last} to {now}");
+        last = now;
     }
 }

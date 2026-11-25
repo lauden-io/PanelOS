@@ -705,7 +705,8 @@ component InfoLine inherits HorizontalLayout {
     in property <color> color: Theme.muted;
     alignment: center;
     spacing: 10px;
-    // (a line longer than its room: the date ends in "…")
+    // (date and weather keep their places; only a line wider than its room is cut: the date ends in "…", the weather
+    // stays whole)
     if root.show-date: Text { text: root.data.date; font-size: root.size; color: root.color; vertical-alignment: center; overflow: elide; }
     if root.show-date && root.show-weather: Text { text: "·"; font-size: root.size; color: Theme.faint; vertical-alignment: center; }
     if root.show-weather: Icon { text: root.data.weather-icon; font-size: root.size * 1.2; color: root.color; }
@@ -739,7 +740,7 @@ export component AmPm inherits Rectangle {
     }
 }
 
-// The next event: a line longer than its room ends in "…".
+// The next event: only a line wider than its room is cut, and ends in "…".
 component NextLine inherits HorizontalLayout {
     in property <ClockData> data;
     in property <color> accent;
@@ -1003,6 +1004,10 @@ export component ClockFace inherits Rectangle {
     // Content area between the top line and the bottom row (heads, dots).
     property <length> top: 40px;
     property <length> bottom: 44px;
+    // The date · weather line and the next event line under a clock: centred under it at their own width; only a line
+    // wider than the screen between line-margin on each side (line-max) is cut, and ends in "…" there.
+    property <length> line-margin: 12px;
+    property <length> line-max: root.width - 2 * root.line-margin;
     background: style == 6 && Theme.dark ? #000000 : Theme.background;
 
     // 0: big clock with date, weather and next event under it (left), all
@@ -1097,10 +1102,10 @@ export component ClockFace inherits Rectangle {
             }
         }
         if root.show-date || root.show-weather: InfoLine {
-            padding-top: 18px;
+            padding-top: 18px; padding-left: root.line-margin; padding-right: root.line-margin;
             data: root.data; show-date: root.show-date; show-weather: root.show-weather; size: 20px;
         }
-        if root.has-next: NextLine { padding-top: 10px; padding-left: 12px; padding-right: 12px; data: root.data; accent: root.accent; }
+        if root.has-next: NextLine { padding-top: 10px; padding-left: root.line-margin; padding-right: root.line-margin; data: root.data; accent: root.accent; }
     }
 
     // 2: round analog; date · weather and next event under it
@@ -1118,8 +1123,11 @@ export component ClockFace inherits Rectangle {
                 accent: root.accent; weight: root.weight;
             }
         }
-        if root.show-date || root.show-weather: InfoLine { data: root.data; show-date: root.show-date; show-weather: root.show-weather; }
-        if root.has-next: NextLine { padding-left: 12px; padding-right: 12px; data: root.data; accent: root.accent; }
+        if root.show-date || root.show-weather: InfoLine {
+            padding-left: root.line-margin; padding-right: root.line-margin;
+            data: root.data; show-date: root.show-date; show-weather: root.show-weather;
+        }
+        if root.has-next: NextLine { padding-left: root.line-margin; padding-right: root.line-margin; data: root.data; accent: root.accent; }
     }
 
     // 3: square analog filling the panel; date window, weather, next event inside
@@ -1152,9 +1160,15 @@ export component ClockFace inherits Rectangle {
                 accent: root.accent; weight: root.weight;
             }
         }
-        if root.show-date: Text { text: root.data.date; font-size: 26px; font-weight: root.weight; color: Theme.text; horizontal-alignment: center; }
-        if root.show-weather: InfoLine { data: root.data; show-date: false; show-weather: true; condition: true; }
-        if root.has-next: NextLine { padding-left: 12px; padding-right: 12px; data: root.data; accent: root.accent; }
+        if root.show-date: HorizontalLayout {
+            padding-left: root.line-margin; padding-right: root.line-margin;
+            Text { text: root.data.date; font-size: 26px; font-weight: root.weight; color: Theme.text; horizontal-alignment: center; overflow: elide; }
+        }
+        if root.show-weather: InfoLine {
+            padding-left: root.line-margin; padding-right: root.line-margin;
+            data: root.data; show-date: false; show-weather: true; condition: true;
+        }
+        if root.has-next: NextLine { padding-left: root.line-margin; padding-right: root.line-margin; data: root.data; accent: root.accent; }
     }
 
     // 5: square analog with big numerals; date under the 12, weather and next inside
@@ -1187,8 +1201,11 @@ export component ClockFace inherits Rectangle {
                 card-height: root.clock-only ? 170px : 150px;
             }
         }
-        if root.show-date || root.show-weather: InfoLine { data: root.data; show-date: root.show-date; show-weather: root.show-weather; size: 19px; }
-        if root.has-next: NextLine { padding-left: 12px; padding-right: 12px; data: root.data; accent: root.accent; }
+        if root.show-date || root.show-weather: InfoLine {
+            padding-left: root.line-margin; padding-right: root.line-margin;
+            data: root.data; show-date: root.show-date; show-weather: root.show-weather; size: 19px;
+        }
+        if root.has-next: NextLine { padding-left: root.line-margin; padding-right: root.line-margin; data: root.data; accent: root.accent; }
     }
 
     // 8: nixie tubes on the walnut plinth, 9: the LCD quartz watch, 10: the twin-bell clock (spec 24.9): each fills the
@@ -1214,19 +1231,30 @@ export component ClockFace inherits Rectangle {
             height: root.clock-only ? 320px : 252px;
             hours: root.hours; minutes: root.minutes; seconds: root.s30; show-seconds: root.show-seconds;
         }
-        if (root.show-date && root.style != 9) || root.show-weather: InfoLine {
-            data: root.data; show-date: root.show-date && root.style != 9; show-weather: root.show-weather; size: 19px;
+        // the lines reach into the margins as far as on the other faces (line-margin from the screen's edges)
+        if (root.show-date && root.style != 9) || root.show-weather: Rectangle {
+            height: info8.preferred-height;
+            info8 := InfoLine {
+                x: root.line-margin - 24px; y: 0; width: parent.width + 2 * (24px - root.line-margin); height: parent.height;
+                data: root.data; show-date: root.show-date && root.style != 9; show-weather: root.show-weather; size: 19px;
+            }
         }
-        // the next event reaches 12 px into the margins, as on the other faces
         if root.has-next: Rectangle {
             height: next8.preferred-height;
-            next8 := NextLine { x: -12px; y: 0; width: parent.width + 24px; height: parent.height; data: root.data; accent: root.accent; }
+            next8 := NextLine {
+                x: root.line-margin - 24px; y: 0; width: parent.width + 2 * (24px - root.line-margin); height: parent.height;
+                data: root.data; accent: root.accent;
+            }
         }
     }
 
     // 6: smaller clock bouncing slowly around the screen
     property <length> wander-w: 260px;
     property <length> wander-h: 150px;
+    // Its lines are centred on the clock at their own width. The block that turns at the screen's edges is the clock
+    // (wander-w) or a line with line-margin on each side, whichever is wider, so no edge squeezes a line. (The wandering
+    // face sets it from its lines: wander-fit.)
+    property <length> wblock-w: root.wander-w;
     // its own clock: a frame only once it has gone Glide.step px (with the breathing colon's frames while it breathes),
     // at every refresh around a bounce
     wglide := GlideClock {
@@ -1254,14 +1282,16 @@ export component ClockFace inherits Rectangle {
         range - abs(Math.mod(dist, 2 * range) - range)
     }
     // C7: the distance since the last turn on each axis (the triangle wave turns at 0 and at its range), as time
-    property <float> wrx: (root.width - root.wander-w) / 1px;
+    property <float> wrx: max(0, (root.width - root.wblock-w) / 1px);
     property <float> wry: (root.height - root.wander-h) / 1px;
-    property <float> wux: Math.mod(root.wander-d + 37, 2 * root.wrx);
+    // a block (nearly) as wide as the screen has no way to and fro: it stays in the middle (no turns, no squash)
+    property <bool> wx-still: root.wrx < 8;
+    property <float> wux: Math.mod(root.wander-d + 37 + root.wox, 2 * max(1, root.wrx));
     property <float> wuy: Math.mod(root.wander-d + 113, 2 * root.wry);
-    property <float> wsx: (root.wux < root.wrx ? root.wux : root.wux - root.wrx) / max(1, root.wander-v);
+    property <float> wsx: root.wx-still ? 1000 : (root.wux < root.wrx ? root.wux : root.wux - root.wrx) / max(1, root.wander-v);
     property <float> wsy: (root.wuy < root.wry ? root.wuy : root.wuy - root.wry) / max(1, root.wander-v);
     // … and until the next one: a squash runs 60 ms on each side of the hit
-    property <float> wtx: (root.wux < root.wrx ? root.wrx - root.wux : 2 * root.wrx - root.wux) / max(1, root.wander-v);
+    property <float> wtx: root.wx-still ? 1000 : (root.wux < root.wrx ? root.wrx - root.wux : 2 * root.wrx - root.wux) / max(1, root.wander-v);
     property <float> wty: (root.wuy < root.wry ? root.wry - root.wuy : 2 * root.wry - root.wuy) / max(1, root.wander-v);
     // every refresh from a step before a bounce until 0.4 s after it (the squash runs 60 ms on each side of the hit, a
     // corner's sparks 400 ms); checked at each step, so no step lands inside a squash. (Set from a change handler: as a
@@ -1293,8 +1323,44 @@ export component ClockFace inherits Rectangle {
             width: 4px; height: 4px; border-radius: 2px; background: root.accent.mix(#ffffff, 0.6); opacity: 1 - parent.k;
         }
     }
+    // the block's left edge on its way (px) and the clock's middle, on which its lines are centred
+    property <float> wbx: root.wx-still ? root.wrx / 2 : root.bounce(root.wander-d + 37 + root.wox, root.wrx);
+    property <length> wcx: root.wbx * 1px + root.wblock-w / 2 + root.wshift * (1 - root.wshift-e);
+    // When the block's width changes (another event, another temperature), the clock stays where it is if the block fits
+    // there; else it glides in 0.6 s to the nearest place where it does. It goes on in the same direction.
+    property <float> wox;
+    property <length> wshift;
+    property <duration> wshift-t0;
+    property <bool> wshifting;
+    property <float> wshift-k: root.wshifting ? clamp((animation-tick() - root.wshift-t0) / 600ms, 0, 1) : 1;
+    property <float> wshift-e: root.wshift-k * root.wshift-k * (3 - 2 * root.wshift-k);
+    Timer {
+        interval: 650ms;
+        running: root.wshifting;
+        triggered => { if animation-tick() - root.wshift-t0 >= 600ms { root.wshifting = false; } }
+    }
+    function wander-fit(w: length) {
+        let c = root.wcx / 1px;
+        let r = max(0, (root.width - w) / 1px);
+        let b = r < 8 ? r / 2 : clamp(c - w / 2px, 0, r);
+        root.wox = (root.wux < root.wrx ? b : 2 * r - b) - Math.mod(root.wander-d + 37, 2 * max(1, r));
+        root.wblock-w = w;
+        root.wshift = (c - b) * 1px - w / 2;
+        root.wshift-t0 = animation-tick();
+        root.wshifting = root.live && abs(root.wshift) > 0.1px;
+    }
+    // a line's place in the clock's box: centred on the clock, and never past the margins (also while the clock glides)
+    function wline-x(w: length) -> length {
+        clamp(root.wcx - w / 2, root.line-margin, root.width - root.line-margin - w) - (root.wcx - root.wander-w / 2)
+    }
     if root.style == 6: wbox := VerticalLayout {
-        x: root.bounce(root.wander-d + 37, (root.width - root.wander-w) / 1px) * 1px;
+        // the lines at their own width (at most line-max) and the block they make with the clock
+        property <length> info-w: root.show-date || root.show-weather ? min(winfo.preferred-width, root.line-max) : 0;
+        property <length> next-w: root.has-next ? min(wnext.preferred-width, root.line-max) : 0;
+        property <length> block-w: max(root.wander-w, max(self.info-w, self.next-w) + 2 * root.line-margin);
+        init => { root.wblock-w = self.block-w; root.wshifting = false; }
+        changed block-w => { root.wander-fit(self.block-w); }
+        x: root.wcx - root.wander-w / 2;
         y: root.bounce(root.wander-d + 113, (root.height - root.wander-h) / 1px) * 1px;
         width: root.wander-w;
         height: root.wander-h;
@@ -1312,21 +1378,20 @@ export component ClockFace inherits Rectangle {
                 AmPm { text: root.data.ampm; size: 84px; font-weight: root.weight; ink: Theme.dark ? #c8c8cf : Theme.text; }
             }
         }
-        // the date and weather and the next event, centred under the clock; a line wider than the clock runs on from its
-        // left edge as far as the screen allows (to 12 px from its edge) and ends in "…" there
-        if root.show-date || root.show-weather: Rectangle {
-            height: winfo.preferred-height;
+        // the date and weather, then the next event, each at its own width
+        Rectangle {
+            visible: root.show-date || root.show-weather;
+            height: root.show-date || root.show-weather ? winfo.preferred-height : 0;
             winfo := InfoLine {
-                x: 0; y: 0; height: parent.height;
-                width: self.preferred-width <= root.wander-w ? root.wander-w : min(self.preferred-width, root.width - wbox.x - 12px);
+                x: root.wline-x(wbox.info-w); y: 0; width: wbox.info-w; height: parent.height;
                 data: root.data; show-date: root.show-date; show-weather: root.show-weather; size: 16px; color: Theme.faint;
             }
         }
-        if root.has-next: Rectangle {
-            height: wnext.preferred-height;
+        Rectangle {
+            visible: root.has-next;
+            height: root.has-next ? wnext.preferred-height : 0;
             wnext := NextLine {
-                x: 0; y: 0; height: parent.height;
-                width: self.preferred-width <= root.wander-w ? root.wander-w : min(self.preferred-width, root.width - wbox.x - 12px);
+                x: root.wline-x(wbox.next-w); y: 0; width: wbox.next-w; height: parent.height;
                 padding-top: 4px; data: root.data; accent: root.accent.with-alpha(0.8); size: 14px;
             }
         }
