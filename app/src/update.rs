@@ -2270,6 +2270,18 @@ pub fn report() -> Option<Value> {
     STATUS.lock().unwrap().clone()
 }
 
+/// The slot that runs and whether the stock Android is kept, as the updater found them (`Updater::slots`); None until
+/// it has started, or when it does not run.
+pub fn slots_seen() -> Option<(Option<Slot>, bool)> {
+    report().map(|r| slots_of(&r))
+}
+
+/// The same from a report's `update` object.
+pub fn slots_of(update: &Value) -> (Option<Slot>, bool) {
+    let running = [Slot::Recovery, Slot::Boot].into_iter().find(|s| update["slot"].as_str() == Some(s.name()));
+    (running, update["android_kept"].as_bool().unwrap_or(false))
+}
+
 /// The card the app is to show now (None: none).
 pub fn card() -> Option<CardWant> {
     CARD.lock().unwrap().clone()

@@ -313,6 +313,7 @@ fn update_test_boot_and_commit() {
     u.startup();
     assert_eq!(u.status.state, State::Idle);
     assert_eq!(u.status.slot, Some(Slot::Recovery));
+    assert_eq!(slots_of(&u.status.to_json()), (Some(Slot::Recovery), false), "the storage page reads the report");
     assert_eq!(u.status.slots, Some((Some("0.1.0".into()), None)));
     assert!(!u.status.rollback_available, "the boot partition holds no version to go back to");
 
@@ -367,6 +368,7 @@ fn update_test_boot_and_commit() {
     assert_eq!(again.sys.restarts, vec![false]);
     let back = after_restart(again, &v0, "boot-3");
     assert_eq!(back.status.slot, Some(Slot::Boot));
+    assert_eq!(slots_of(&back.status.to_json()), (Some(Slot::Boot), false));
     assert_eq!(back.status.state, State::Idle);
     assert!(!back.status.rollback_available);
 }
@@ -775,6 +777,7 @@ fn with_the_stock_android_kept() {
     std::fs::write(&old_web, b"web from the command-line install").unwrap();
     u.startup();
     assert!(u.status.android_kept);
+    assert_eq!(slots_of(&u.status.to_json()), (Some(Slot::Recovery), true));
     assert_eq!(u.status.slots, None);
     assert!(!u.status.rollback_available);
     let android = u.sys.boot.clone();
