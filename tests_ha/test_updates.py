@@ -424,6 +424,12 @@ async def test_folder_and_prune(hass, hass_ws_client, aioclient_mock, tmp_path):
     # the panel needs 0.1.0 and 0.0.9 (not here) and the newest offered: dev.1 goes
     assert sorted(updates.data["packages"]) == ["0.1.7-dev.2"]
     assert sorted(os.listdir(tmp_path / ".cache" / "panelos" / "updates")) == ["0.1.7-dev.2"]
+    # an older package than the newest added would go at once: refused with the reason, not taken in quietly
+    (drop / "panelos-0.1.7-dev.1-nspanel-pro-86.tar").write_bytes(package(builder, "0.1.7-dev.1"))
+    await updates.async_check(force=True)
+    assert sorted(updates.data["packages"]) == ["0.1.7-dev.2"]
+    refused = {r["name"]: r["reason"] for r in updates.page_global()["refused"]}
+    assert "0.1.7-dev.2, added before, is newer" in refused["panelos-0.1.7-dev.1-nspanel-pro-86.tar"]
 
 
 async def test_a_package_is_tagged_by_its_signature(hass, hass_ws_client, aioclient_mock, tmp_path):

@@ -603,6 +603,11 @@ class Updates:
             existing = self.data["packages"].get(manifest.version)
             if (existing and existing.get("source") == "github") or self._release(manifest.version):
                 raise pkg.PackageError(f"PanelOS {manifest.version} is a release on GitHub; a package you build needs a version of its own.")
+            # only the newest package added is kept (besides what a panel runs or holds): an older one would go at once
+            newer = [v for v, meta in self.data["packages"].items() if meta.get("source") == "local" and pkg.version_key(v) > pkg.version_key(manifest.version)]
+            if newer and manifest.version not in self._on_panels():
+                newest = max(newer, key=pkg.version_key)
+                raise pkg.PackageError(f"PanelOS {newest}, added before, is newer than PanelOS {manifest.version}; only the newest package you add is kept.")
             found["signer"] = pkg.signer(manifest.raw, signature, keys)
 
         def unpack() -> pkg.Manifest:
@@ -1232,12 +1237,18 @@ class Updates:
         self._prune_later = None
         self.hass.async_create_background_task(self.async_prune(), "panelos prune")
 
-    def _needed(self) -> set[str]:
-        keep = set(self.fetching) | set(self._installing.values())
+    def _on_panels(self) -> set[str]:
+        """The versions on their way to a panel, or that a panel runs, installs or holds in a slot."""
+        found = set(self.fetching) | set(self._installing.values())
         for panel in self._panels():
             rep = panel.update
             if rep:
-                keep |= {v for v in (rep.get("installed"), rep.get("target"), *(rep.get("slots") or {}).values()) if v}
+                found |= {v for v in (rep.get("installed"), rep.get("target"), *(rep.get("slots") or {}).values()) if v}
+        return found
+
+    def _needed(self) -> set[str]:
+        keep = self._on_panels()
+        for panel in self._panels():
             candidate, _blocked = self.offer(panel)
             if candidate is not None:
                 keep.add(candidate["version"])
