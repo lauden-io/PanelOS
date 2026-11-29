@@ -567,7 +567,6 @@ const CENTRED_FACES: [i32; 7] = [1, 2, 4, 7, 8, 9, 10];
 struct Span {
     from: f32,
     to: f32,
-    top: f32,
     size: f32,
     needs: f32,
 }
@@ -583,16 +582,40 @@ impl Span {
     }
 }
 
-/// The wandering clock as the screen shows it: the clock's middle (its colon's, at 12:34), its top, and its lines from
-/// edge to edge: the next event from its icon, the date · weather line from the date to the temperature.
+/// The wandering clock's box (260 px): its lines are at most as wide, centred on it.
+const WANDER_BOX: f32 = 260.0;
+
+/// The wandering clock as the screen shows it: the clock's middle (its colon's, at 12:34), its digits from the first to
+/// the last, and its lines from edge to edge: the next event from its icon, the date · weather line from the date to
+/// the temperature.
 #[derive(Clone, Copy, Debug)]
 struct Wander {
     clock: f32,
-    top: f32,
+    digits: (f32, f32),
     next: (f32, f32),
     next_whole: bool,
     info: (f32, f32),
     info_whole: bool,
+    weather_whole: bool,
+}
+
+impl Wander {
+    /// Each line at most as wide as the clock's box, centred on the clock and on the screen; whole when it is not wider
+    /// than the box (at its own width), else as wide as the box and cut (on the date · weather line only the date; the
+    /// weather stays whole).
+    fn check(&self, what: &str, next_needs: f32, info_needs: f32) {
+        for (line, (from, to), whole, needs) in [("next event", self.next, self.next_whole, next_needs), ("date and weather", self.info, self.info_whole, info_needs)] {
+            let w = to - from;
+            assert!(from >= -0.5 && to <= 480.5, "{what}: the {line} line runs from {from} to {to}");
+            assert!(((from + to) / 2.0 - self.clock).abs() < 1.5, "{what}: the {line} line is not centred on the clock: {self:?}");
+            if needs <= WANDER_BOX {
+                assert!(whole && (w - needs).abs() < 1.5, "{what}: the {line} line ({needs} px) is not whole at its width: {self:?}");
+            } else {
+                assert!(!whole && (w - WANDER_BOX).abs() < 1.0, "{what}: the {line} line ({needs} px) is not cut at the clock's box: {self:?}");
+            }
+        }
+        assert!(self.weather_whole, "{what}: the weather is cut: {self:?}");
+    }
 }
 
 impl Screen {
@@ -654,7 +677,7 @@ impl Screen {
                 if shown.as_str() == text {
                     let g = item.geometry();
                     let at = item.map_to_window(g.origin);
-                    out.push(Span { from: at.x, to: at.x + g.width(), top: at.y, size, needs });
+                    out.push(Span { from: at.x, to: at.x + g.width(), size, needs });
                 }
             }
             let mut child = item.first_child();
@@ -681,22 +704,32 @@ impl Screen {
     fn wander(&self, next: &str, date: &str) -> Wander {
         let colons: Vec<Span> = self.text_spans(":").into_iter().filter(|s| s.size == 84.0).collect();
         assert_eq!(colons.len(), 1, "the wandering clock's colon: {colons:?}");
+        let digit = |d: &str| self.text_spans(d).into_iter().filter(|s| s.size == 84.0).fold((f32::MAX, f32::MIN), |(a, b), s| (a.min(s.from), b.max(s.to)));
         let (icon, event) = (self.span(NEXT_ICON), self.span(next));
         let (date, temperature) = (self.span(date), self.span("12°"));
         Wander {
             clock: colons[0].mid(),
-            top: colons[0].top,
+            digits: (digit("1").0, digit("4").1),
             next: (icon.from, event.to),
             next_whole: event.whole(),
             info: (date.from, temperature.to),
             info_whole: date.whole(),
+            weather_whole: temperature.whole(),
         }
+    }
+
+    /// The widths the whole lines of the wandering clock need: the next event (its icon, the gap and the text) and the
+    /// date · weather line.
+    fn wander_needs(&self, next: &str, date: &str) -> (f32, f32) {
+        let (icon, event) = (self.span(NEXT_ICON), self.span(next));
+        let (date, temperature) = (self.span(date), self.span("12°"));
+        (event.from - icon.from + event.needs, temperature.to - date.to + date.needs)
     }
 }
 
 /// The next event's line stays on the screen in every screensaver face, also a long one: whole and centred under the
-/// clock on the faces with the lines under it, whole and centred on the wandering clock wherever it is (the date and
-/// weather line too), 12 px from the edges at most.
+/// clock on the faces with the lines under it (12 px from the edges at most); on the wandering clock, wherever it is,
+/// centred on it and at most as wide as its box, a longer one cut there (the date and weather line too).
 #[test]
 fn the_next_event_line_stays_on_the_screen() {
     let mut screen = Screen::new();
@@ -706,78 +739,65 @@ fn the_next_event_line_stays_on_the_screen() {
         for _ in 0..if style == 6 { 60 } else { 1 } {
             screen.run(Duration::from_millis(400));
             let (icon, event) = (screen.span(NEXT_ICON), screen.span(LONG_EVENT));
-            assert!(icon.from >= 0.0 && event.to <= 468.5, "face {style}: the line runs from {} to {}", icon.from, event.to);
+            let right = if style == 6 { 480.5 } else { 468.5 };
+            assert!(icon.from >= -0.5 && event.to <= right, "face {style}: the line runs from {} to {}", icon.from, event.to);
             if CENTRED_FACES.contains(&style) {
                 assert!(event.whole(), "face {style}: the line is cut: {event:?}");
                 let mid = (icon.from + event.to) / 2.0;
                 assert!((mid - 240.0).abs() < 1.0, "face {style}: the line's middle is at {mid}");
             }
             if style == 6 {
-                let w = screen.wander(LONG_EVENT, LONG_DATE);
-                assert!(w.next_whole && w.info_whole, "the wandering clock's lines are cut: {w:?}");
-                for (what, (from, to)) in [("next event", w.next), ("date and weather", w.info)] {
-                    assert!(from >= 11.5 && to <= 468.5, "the wandering clock's {what} line runs from {from} to {to}");
-                    assert!(((from + to) / 2.0 - w.clock).abs() < 1.5, "the wandering clock's {what} line is not centred on it: {w:?}");
-                }
+                let (next_needs, info_needs) = screen.wander_needs(LONG_EVENT, LONG_DATE);
+                assert!(next_needs > WANDER_BOX, "the long event fits the clock's box: {next_needs}");
+                screen.wander(LONG_EVENT, LONG_DATE).check("long event", next_needs, info_needs);
             }
         }
     }
 }
 
-/// The wandering clock's block is the clock (260 px) or its widest line with 12 px on each side, whichever is wider: it
-/// turns where that meets the screen's edge, and no line is cut on the way. A line wider than the screen between those
-/// margins is cut there; the clock then wanders only up and down, in the middle.
+/// The wandering clock turns where its box meets the screen's edge, whatever its lines: they are never wider than the
+/// box (a shorter one at its own width, a longer one cut at the box's width, the date before the weather), so the clock
+/// wanders the whole way. The box reaches about 20 px past the digits on each side.
 #[test]
-fn the_wandering_clock_turns_where_its_widest_part_meets_the_edge() {
+fn the_wandering_clock_turns_where_its_box_meets_the_edge() {
     let mut screen = Screen::new();
-    // the clock widest, the next event widest, the date and weather line widest
-    for (next, date) in [("Dentist", SHORT_DATE), (LONG_EVENT, LONG_DATE), ("Dentist", "Wednesday, 30 September, week 40 of 52")] {
+    // short lines; a next event a bit wider than the clock; a long one; one wider than the screen; a date line wider
+    // than the clock's box
+    for (next, date) in [
+        ("Dentist", SHORT_DATE),
+        ("Dentist check-up for both of the children [Family]", SHORT_DATE),
+        (LONG_EVENT, LONG_DATE),
+        (ENDLESS_EVENT, SHORT_DATE),
+        ("Dentist", "Wednesday, 30 September, week 40 of 52"),
+    ] {
         screen.saver_with(6, date, next);
         screen.run(Duration::from_millis(400));
-        let first = screen.wander(next, date);
-        let widest = (first.next.1 - first.next.0).max(first.info.1 - first.info.0);
-        let block = widest.max(260.0 - 24.0) + 24.0;
-        // over its whole way and back (at most 220 px each way at 20 px/s)
+        let (next_needs, info_needs) = screen.wander_needs(next, date);
+        // over its whole way and back (220 px each way at 20 px/s)
         let (mut left, mut right) = (f32::MAX, f32::MIN);
         for _ in 0..500 {
             screen.run(Duration::from_millis(50));
             let w = screen.wander(next, date);
-            assert!(w.next_whole && w.info_whole, "{next} / {date}: a line is cut: {w:?}");
-            for (from, to) in [w.next, w.info] {
-                assert!(from >= 11.5 && to <= 468.5, "{next} / {date}: a line runs from {from} to {to}");
-                assert!(((from + to) / 2.0 - w.clock).abs() < 1.5, "{next} / {date}: a line is not centred on the clock: {w:?}");
-            }
+            w.check(&format!("{next} / {date}"), next_needs, info_needs);
             left = left.min(w.clock);
             right = right.max(w.clock);
         }
-        eprintln!("{next} / {date}: widest line {widest} px, block {block} px; the clock's middle went from {left} to {right}");
-        assert!((left - block / 2.0).abs() < 1.5 && (right - (480.0 - block / 2.0)).abs() < 1.5, "{next} / {date}: block {block}, from {left} to {right}");
+        let w = screen.wander(next, date);
+        let (past, off) = ((WANDER_BOX - (w.digits.1 - w.digits.0)) / 2.0, (w.digits.0 + w.digits.1) / 2.0 - w.clock);
+        eprintln!("{next} / {date}: lines {next_needs} / {info_needs} px; the clock's middle went from {left} to {right}; the box reaches {past} px past the digits");
+        assert!((left - WANDER_BOX / 2.0).abs() < 1.5 && (right - (480.0 - WANDER_BOX / 2.0)).abs() < 1.5, "{next} / {date}: from {left} to {right}");
+        assert!(past > 16.0 && past < 28.0 && off.abs() < 6.0, "{next} / {date}: the digits {:?} in the box around {}", w.digits, w.clock);
     }
-    // wider than the screen: cut 12 px from the edges, the clock in the middle (once it has glided there), wandering up
-    // and down
-    screen.saver_with(6, SHORT_DATE, ENDLESS_EVENT);
-    screen.run(Duration::from_secs(1));
-    let (mut high, mut low) = (f32::MAX, f32::MIN);
-    for _ in 0..100 {
-        screen.run(Duration::from_millis(100));
-        let (icon, event) = (screen.span(NEXT_ICON), screen.span(ENDLESS_EVENT));
-        assert!(!event.whole() && (icon.from - 12.0).abs() < 1.0 && (event.to - 468.0).abs() < 1.0, "the long line: {icon:?} {event:?}");
-        let w = screen.wander(ENDLESS_EVENT, SHORT_DATE);
-        assert!((w.clock - 240.0).abs() < 0.5, "the clock left the middle: {w:?}");
-        high = high.min(w.top);
-        low = low.max(w.top);
-    }
-    assert!(low - high > 100.0, "the clock went only from {high} to {low}");
 }
 
-/// A next event of another width: the clock stays where it is when its block still fits there; else it glides to where
-/// it does, without a jump, its lines on the screen meanwhile; and it wanders on.
+/// A next event of another width never moves the wandering clock (its block stays its box): it goes on as it went,
+/// without a jump, near an edge too, its lines centred on it.
 #[test]
-fn a_line_of_another_width_moves_the_wandering_clock_without_a_jump() {
+fn a_line_of_another_width_leaves_the_wandering_clock_on_its_way() {
     let mut screen = Screen::new();
     screen.saver_with(6, SHORT_DATE, "Dentist");
     screen.run(Duration::from_millis(400));
-    // on the right, moving right (the clock's block reaches 480 at 350)
+    // on the right, moving right (the clock's box reaches 480 at 350)
     let mut last = screen.wander("Dentist", SHORT_DATE).clock;
     for _ in 0..2000 {
         screen.run(REFRESH);
@@ -789,24 +809,15 @@ fn a_line_of_another_width_moves_the_wandering_clock_without_a_jump() {
         }
     }
     assert!(last > 335.0, "the clock never came to the right: {last}");
-    screen.next_event(LONG_EVENT);
-    for frame in 0..60 {
-        screen.run(REFRESH);
-        let w = screen.wander(LONG_EVENT, SHORT_DATE);
-        assert!((w.clock - last).abs() < 8.0, "frame {frame}: the clock jumped from {last} to {}", w.clock);
-        assert!(w.next.0 >= 11.5 && w.next.1 <= 468.5 && w.next_whole, "frame {frame}: the line {w:?}");
-        last = w.clock;
-    }
-    let w = screen.wander(LONG_EVENT, SHORT_DATE);
-    assert!(((w.next.0 + w.next.1) / 2.0 - w.clock).abs() < 1.5, "after the glide the line is not centred on the clock: {w:?}");
-    // a short one while the long one's block fits where it is: the clock goes on as it went (1/3 px a refresh)
-    screen.run(Duration::from_millis(700));
-    screen.next_event("Dentist");
-    let mut last = screen.wander("Dentist", SHORT_DATE).clock;
-    for frame in 0..30 {
-        screen.run(REFRESH);
-        let now = screen.wander("Dentist", SHORT_DATE).clock;
-        assert!((now - last).abs() < 0.6, "frame {frame}: the clock moved from {last} to {now}");
-        last = now;
+    for next in [LONG_EVENT, ENDLESS_EVENT, "Dentist"] {
+        screen.next_event(next);
+        for frame in 0..30 {
+            screen.run(REFRESH);
+            let w = screen.wander(next, SHORT_DATE);
+            // (1/3 px a refresh at 20 px/s; two steps when a refresh drew nothing)
+            assert!((w.clock - last).abs() < 1.0, "{next}, frame {frame}: the clock moved from {last} to {}", w.clock);
+            assert!(((w.next.0 + w.next.1) / 2.0 - w.clock).abs() < 1.5 && w.next.0 >= -0.5 && w.next.1 <= 480.5, "{next}, frame {frame}: the line {w:?}");
+            last = w.clock;
+        }
     }
 }

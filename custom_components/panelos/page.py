@@ -333,6 +333,9 @@ SCREENSAVER_SCHEMA = vol.Schema(
         vol.Optional("width"): vol.All(vol.Coerce(int), vol.Range(min=70, max=130)),
         vol.Optional("speed"): vol.All(vol.Coerce(int), vol.Range(min=5, max=60)),
         vol.Optional("colour"): vol.Any("", vol.Match(r"^#[0-9a-fA-F]{6}$")),
+        # its next event: the calendars chosen for it (none: the first custom page's), whether all-day events show
+        vol.Optional("calendars"): vol.All([cv.entity_domain("calendar")], vol.Length(max=_OPTION_LIST_MAX)),
+        vol.Optional("all_day"): bool,
     }
 )
 

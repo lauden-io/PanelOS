@@ -367,6 +367,55 @@ pub fn event_calendars(config: Option<&Value>, home: Option<&Value>) -> (Vec<Str
     entities.iter().enumerate().filter(|(i, _)| on.get(*i).copied().unwrap_or(false)).map(|(i, id)| (id.clone(), colour_of(config, id, i))).unzip()
 }
 
+/// The calendars chosen in the integration for the screensaver's next event (`screensaver.calendars`; none: it takes
+/// the first custom page's). The panel follows their states.
+pub fn saver_own(config: Option<&Value>) -> Vec<String> {
+    let list = config.and_then(|c| c.get("screensaver")).and_then(|s| s.get("calendars")).and_then(Value::as_array);
+    let mut out: Vec<String> = Vec::new();
+    for id in list.into_iter().flatten().filter_map(Value::as_str).filter(|e| e.starts_with("calendar.")) {
+        if !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+/// Whether the screensaver's next event may be an all-day one (`screensaver.all_day`; on when missing).
+pub fn saver_all_day(config: Option<&Value>) -> bool {
+    config.and_then(|c| c.get("screensaver")).and_then(|s| s.get("all_day")).and_then(Value::as_bool) != Some(false)
+}
+
+/// The calendars of the screensaver's next event (the clock pages show the same) with their colours: the ones chosen
+/// for it, else the first custom page's (`home`, as `event_calendars` gives them).
+pub fn saver_calendars(config: Option<&Value>, home: Option<&Value>) -> (Vec<String>, Vec<Color>) {
+    let own = saver_own(config);
+    if own.is_empty() {
+        return event_calendars(config, home);
+    }
+    let tints = own.iter().enumerate().map(|(i, id)| colour_of(config, id, i)).collect();
+    (own, tints)
+}
+
+/// The screensaver's next event (the clock pages show the same): the next (or current) one of its calendars
+/// (`saver_calendars`); without its all-day events when its All-day events is off: then from the events read, and until
+/// they are, the calendars' states' next event unless that is an all-day one.
+pub fn saver_event(
+    states: &std::collections::HashMap<String, crate::ha::EntityState>,
+    config: Option<&Value>,
+    home: Option<&Value>,
+    t: i64,
+) -> crate::HomeEvent {
+    let (calendars, tints) = saver_calendars(config, home);
+    if saver_all_day(config) {
+        return next_event(states, &calendars, &tints, t);
+    }
+    match coming_events(&calendars, &tints, t, false) {
+        Some(list) => list.into_iter().next().unwrap_or_default(),
+        None if next_is_all_day(states, &calendars, t) => crate::HomeEvent::default(),
+        None => next_event(states, &calendars, &tints, t),
+    }
+}
+
 /// The next (or current) event of the given calendars for the home widgets, from the calendars' own states
 /// (Home Assistant puts each calendar's next event in its attributes), each calendar in its colour (`tints`, as
 /// `event_calendars` gives them).
@@ -460,12 +509,16 @@ pub fn next_is_all_day(states: &std::collections::HashMap<String, crate::ha::Ent
     best.is_some_and(|b| b.1)
 }
 
-/// The calendars of every custom page that has a next event widget (they are read like a calendar page's).
+/// The calendars of every custom page that has a next event widget, and the screensaver's while it leaves out the
+/// all-day events (they are read like a calendar page's).
 fn widget_calendars(config: Option<&Value>) -> Vec<String> {
     let Some(c) = config else { return Vec::new() };
     let has_widget = |items: Option<&Value>| items.and_then(Value::as_array).is_some_and(|a| a.iter().any(|i| i.get("kind").and_then(Value::as_i64) == Some(3)));
     let homes: Vec<Value> = crate::pages::kind_pages(config, "home").into_iter().map(|(_, p)| p.clone()).collect();
     let mut out = Vec::new();
+    if !saver_all_day(config) {
+        out.extend(saver_calendars(config, homes.first()).0);
+    }
     if homes.is_empty() {
         if has_widget(c.get("home_items")) {
             out.extend(event_calendars(config, None).0);
@@ -1743,6 +1796,56 @@ mod tests {
         let (cals, tints) = event_calendars(Some(&bare), Some(&bare["pages"][0]));
         assert!(cals.is_empty() && tints.is_empty());
         assert_eq!(next_event(&states, &cals, &tints, t).title.as_str(), "");
+    }
+
+    #[test]
+    fn the_screensavers_next_event_has_its_own_calendars_and_all_day_switch() {
+        let t = local_epoch("2026-11-24 20:00:00").unwrap();
+        let mut states = HashMap::new();
+        states.insert("calendar.work".to_string(), cal_state("Standup", "2026-11-25 09:00:00", "2026-11-25 09:15:00"));
+        states.insert("calendar.club".to_string(), cal_state("Match", "2026-11-24 21:00:00", "2026-11-24 22:00:00"));
+        let mut holiday = cal_state("Holiday", "2026-11-25 00:00:00", "2026-11-26 00:00:00");
+        holiday.attrs.insert("all_day".into(), json!(true));
+        states.insert("calendar.home".to_string(), holiday);
+        let pages = json!([
+            { "kind": "home", "entities": ["calendar.work"] },
+            { "kind": "calendar", "entities": ["calendar.club", "calendar.home", "calendar.work"] } ]);
+        let event = |config: &Value| saver_event(&states, Some(config), Some(&config["pages"][0]), t).title.to_string();
+        // settings from before (no choice, no switch): the first custom page's, all-day events too, as before
+        let before = json!({ "pages": pages, "screensaver": { "face": 6, "next": true } });
+        assert_eq!(saver_calendars(Some(&before), Some(&before["pages"][0])).0, ["calendar.work"]);
+        assert!(saver_all_day(Some(&before)) && saver_own(Some(&before)).is_empty());
+        assert_eq!(event(&before), "Standup");
+        assert_eq!(event(&before), next_event(&states, &["calendar.work".to_string()], &[tint(0)], t).title.as_str());
+        // its own calendars (duplicates and other entities left out), each in its colour by its place among them
+        let own = json!({ "pages": pages, "screensaver": { "calendars": ["calendar.home", "sensor.x", "calendar.home", "calendar.work"] } });
+        let (cals, tints) = saver_calendars(Some(&own), Some(&own["pages"][0]));
+        assert_eq!((cals.clone(), tints), (vec!["calendar.home".to_string(), "calendar.work".to_string()], vec![tint(0), tint(1)]));
+        assert_eq!(saver_own(Some(&own)), cals, "the panel follows the states of the chosen calendars");
+        assert_eq!(event(&own), "Holiday", "the all-day event comes first");
+        // without the all-day events: the next timed one, from the events read; until they are read, nothing while
+        // the states' next event is an all-day one
+        let timed = json!({ "pages": pages, "screensaver": { "calendars": ["calendar.home", "calendar.work"], "all_day": false } });
+        assert!(!saver_all_day(Some(&timed)));
+        assert!(widget_calendars(Some(&timed)).contains(&"calendar.home".to_string()), "its calendars are read");
+        assert!(!widget_calendars(Some(&own)).contains(&"calendar.home".to_string()), "with all-day events the states are enough");
+        READ.with(|r| r.borrow_mut().clear());
+        assert_eq!(event(&timed), "");
+        EVENTS.with(|e| {
+            *e.borrow_mut() = vec![
+                Ev { all_day: true, ..ev("calendar.home", "Holiday", local_epoch("2026-11-25 00:00:00").unwrap()) },
+                ev("calendar.work", "Standup", local_epoch("2026-11-25 09:00:00").unwrap()),
+                ev("calendar.club", "Match", local_epoch("2026-11-24 21:00:00").unwrap()),
+            ]
+        });
+        READ.with(|r| *r.borrow_mut() = vec!["calendar.home".to_string(), "calendar.work".to_string()]);
+        assert_eq!(event(&timed), "Standup");
+        // the first custom page's calendars without the all-day ones: a timed event of the states counts until the
+        // events are read
+        let first = json!({ "pages": [{ "kind": "home", "entities": ["calendar.club"] }], "screensaver": { "all_day": false } });
+        assert_eq!(saver_event(&states, Some(&first), Some(&first["pages"][0]), t).title.as_str(), "Match");
+        READ.with(|r| r.borrow_mut().clear());
+        EVENTS.with(|e| e.borrow_mut().clear());
     }
 
     #[test]
