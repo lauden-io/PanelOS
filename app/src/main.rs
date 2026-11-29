@@ -266,6 +266,9 @@ pub struct UiState {
     /// When a show request's view goes by itself: the display mode comes back (the dashboard shown over the pages, or
     /// the pages shown over the dashboard); a shown page's way back is its visit's.
     show_until: Option<Instant>,
+    /// A shown dashboard's seconds wait for its page: they start once the page is ready (at most `SHOW_WAIT_MAX` after
+    /// the request), so a short show is not all loading screen. (the seconds, when the request came)
+    show_wait: Option<(Duration, Instant)>,
     /// A view shown until someone touches the screen: the touch count when it came (`visit::held`).
     show_held: Option<u64>,
     /// That view was touched while it showed another display mode than the panel's: the display mode comes back once
@@ -3123,6 +3126,9 @@ fn wake_phrase(ids: &[String]) -> String {
     voice::available_wake_words().into_iter().find(|w| w.id == *id).map(|w| w.phrase).unwrap_or_default()
 }
 
+/// The longest a shown dashboard's seconds wait for its page (a cold start is ready in about half a minute).
+const SHOW_WAIT_MAX: Duration = Duration::from_secs(90);
+
 /// show_view and the other requests of the PanelOS integration (alarms, status screens, critical alerts, notifications).
 fn handle_show(ui: &AppWindow, v: &Value) {
     if v["type"].as_str() == Some("touch_test") {
@@ -3191,8 +3197,12 @@ fn handle_show(ui: &AppWindow, v: &Value) {
         true
     };
     if shown {
+        // a dashboard still loading: its seconds count from the page being ready
+        let wait = (view == "dashboard" && seconds > 0 && !web::page_ready())
+            .then(|| (Duration::from_secs(seconds), Instant::now()));
         with_state(|s| {
-            s.show_until = until;
+            s.show_until = if wait.is_some() { None } else { until };
+            s.show_wait = wait;
             s.show_held = until.is_none().then(platform::touches);
             s.show_back = false;
         });
@@ -4154,6 +4164,13 @@ fn tick(ui: &AppWindow) {
                 ui.set_strip_on(false);
             }
         }
+        // A shown dashboard's page is ready (or waited for long enough): its seconds start now.
+        if let Some((secs, came)) = s.show_wait {
+            if web::page_ready() || came.elapsed() >= SHOW_WAIT_MAX {
+                s.show_wait = None;
+                s.show_until = Some(Instant::now() + secs);
+            }
+        }
         // A show request's view: back to the display mode when its time is up.
         if s.show_until.is_some_and(|t| Instant::now() >= t) {
             s.show_until = None;
@@ -4226,6 +4243,7 @@ fn tick(ui: &AppWindow) {
         let timeout = s.settings.screensaver_seconds;
         // (and not while a timer runs: its chips stay in view)
         let showing = s.show_until.is_some()
+            || s.show_wait.is_some()
             || s.show_held.is_some()
             || s.strip_until.is_some()
             || VISIT.with(|v| v.get()).is_some_and(|v| v.show.is_some())
@@ -5134,6 +5152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             arts: HashMap::new(),
             art_tx: None,
             show_until: None,
+            show_wait: None,
             show_held: None,
             show_back: false,
             strip_until: None,

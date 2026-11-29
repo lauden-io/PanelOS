@@ -368,6 +368,7 @@ fn test_state() -> crate::UiState {
         arts: Default::default(),
         art_tx: None,
         show_until: None,
+        show_wait: None,
         show_held: None,
         show_back: false,
         strip_until: None,
