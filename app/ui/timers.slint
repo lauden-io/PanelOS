@@ -10,7 +10,7 @@
 // white mask (colorize = the colour) with a grey + alpha shading layer on top.
 import { Theme, Act, Clock, Words } from "theme.slint";
 import { Icon, Glyph, PlayGlyph, GlowText, RollDigit, Dropdown, MenuHost, PageMenu, TapArea } from "widgets.slint";
-import { AlarmClock, AlarmEditor, AlarmSettings, AlarmRing } from "alarm_menus.slint";
+import { AlarmClock, AlarmEditor, AlarmSettings, AlarmRing, DialNight } from "alarm_menus.slint";
 import { WatchSettings } from "watch_menus.slint";
 import { FlapCard } from "panels.slint";
 import { NewTimerMenu, TimerSettingsMenu, LookFrame, TimerLooks, RollTime, ArcKey } from "timer_menus.slint";
@@ -1364,9 +1364,9 @@ export component TimersPage inherits Rectangle {
         property <color> night: Theme.dark ? #0e1424 : #c9c4b8;
         property <color> faint: TFg.c.with-alpha(0.55);
         Rectangle { x: 240px - 112px - 9px; y: 216px - 112px - 9px; width: 242px; height: 242px; border-radius: 121px; border-width: 18px; border-color: parent.day; }
-        Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke: parent.night; stroke-width: 18px;
-            commands: root.darc(root.sunset-h, root.sunrise-h); }
-        if root.arc-shown * dial.k > 0.02: Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke: #FF4A1C; stroke-width: 18px;
+        DialNight { x: 0; y: 0; width: 480px; height: 480px; cx: 240; cy: 216; sunrise-h: root.sunrise-h; sunset-h: root.sunset-h; day: parent.day; night: parent.night; }
+        // (drawn as it is, on the ring: see DialNight)
+        if root.arc-shown * dial.k > 0.02: Path { x: 0; y: 0; width: 480px; height: 480px; fit: preserve; stroke: #FF4A1C; stroke-width: 18px;
             stroke-line-cap: round; opacity: 0.9; commands: root.darc(root.now-h, root.now-h + root.arc-shown * dial.k); }
         for k in 24: Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke-line-cap: round;
             stroke: Math.mod(k, 6) == 0 ? TFg.c : parent.faint; stroke-width: Math.mod(k, 6) == 0 ? 2.4px : 1.2px;

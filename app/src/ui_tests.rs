@@ -720,6 +720,45 @@ fn the_plain_alarm_line_moves_up_into_the_label_place_when_there_is_no_label() {
     crate::stop_ringing(&ui, "tap");
 }
 
+/// The pixel on the 24-hour dial's ring (centre 240, `cy`) at hour `h` (0 at the bottom, 6 on the left), `r` px out.
+fn on_dial(buffer: &[Rgb8Pixel], cy: f32, h: f32, r: f32) -> Rgb8Pixel {
+    let a = (h / 24.0 * 360.0 + 180.0).to_radians();
+    let (x, y) = (240.0 + r * a.sin(), cy - r * a.cos());
+    buffer[y.round() as usize * 480 + x.round() as usize]
+}
+
+fn near(p: Rgb8Pixel, c: (u8, u8, u8)) -> bool {
+    (p.r as i32 - c.0 as i32).abs() <= 3 && (p.g as i32 - c.1 as i32).abs() <= 3 && (p.b as i32 - c.2 as i32).abs() <= 3
+}
+
+#[test]
+fn the_24_hour_dial_night_lies_on_its_ring_and_fades_in_at_its_ends() {
+    // the dark theme's day and night on the ring; the sun 7:00 to 16:30 (the app's defaults)
+    const DAY: (u8, u8, u8) = (0x1d, 0x1e, 0x22);
+    const NIGHT: (u8, u8, u8) = (0x0e, 0x14, 0x24);
+    let (ui, window) = ring_page(4);
+    ring_an_alarm(&ui, "");
+    frame(&window);
+    run(1500);
+    let f = frame(&window);
+    keep(&f, "ring-dial-night");
+    // the whole width of the ring: night at midnight (bottom) and 3 o'clock, day at noon (top)
+    for r in [104.0, 112.0, 120.0] {
+        for h in [0.0, 3.0] {
+            let p = on_dial(&f, 200.0, h, r);
+            assert!(near(p, NIGHT), "{h} h, {r} px out: {p:?} is not the night");
+        }
+        let p = on_dial(&f, 200.0, 12.0, r);
+        assert!(near(p, DAY), "noon, {r} px out: {p:?} is not the day");
+    }
+    // after sunset: day, then between the two, then night half an hour later
+    assert!(near(on_dial(&f, 200.0, 16.3, 112.0), DAY));
+    let p = on_dial(&f, 200.0, 16.75, 112.0);
+    assert!(p.r < DAY.0 - 3 && p.r > NIGHT.0 + 3, "no soft step a quarter of an hour after sunset: {p:?}");
+    assert!(near(on_dial(&f, 200.0, 17.2, 112.0), NIGHT));
+    crate::stop_ringing(&ui, "tap");
+}
+
 // ---------------------------------------------------------------- an alarm with music from Music Assistant
 
 const MUSIC_TONE: &str = "ma:library://playlist/198";
