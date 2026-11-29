@@ -281,13 +281,16 @@ export component SettingsLayer inherits Rectangle {
     if root.view == 1 || root.view == 2: Rectangle {
         // the page under the shade dims to 0.45 with the shown part; a tap there closes it
         background: #000000.with-alpha(0.45 * Math.min(1, root.shade-pos));
-        // a vertical drag that starts on the shade scrolls while the content can; at its top a pull down is the next step,
-        // at its end a push up the step before (then closing). It covers the whole layer, so it keeps the finger while the
-        // shade moves under it; the directions stay on while a drag runs.
+        // a vertical drag on the content scrolls it; at its top a pull down is the next step. The handle band moves the
+        // shade both ways: a push up there is the step before (then closing). It covers the whole layer, so it keeps the
+        // finger while the shade moves under it; the directions stay on while a drag runs.
         sw := SwipeGestureHandler {
         property <bool> on-shade: self.pressed-position.y < root.slide + root.bottom;
-        handle-swipe-down: root.moving || (self.on-shade && fl.content-y >= -0.5px);
-        handle-swipe-up: root.moving || (self.on-shade && fl.content-y <= fl.height - fl.content-height + 0.5px);
+        // the handle band with a finger's margin: from just above the band to 20 px under the shade's edge
+        property <bool> on-handle: self.pressed-position.y >= root.slide + root.bottom - 24px
+            && self.pressed-position.y < root.slide + root.bottom + 20px;
+        handle-swipe-down: root.moving || self.on-handle || (self.on-shade && fl.content-y >= -0.5px);
+        handle-swipe-up: root.moving || self.on-handle;
         moved => { root.shade-move(self.current-position.y - self.pressed-position.y, false); }
         swiped => { root.shade-move(self.current-position.y - self.pressed-position.y, true); }
         cancelled => { root.shade-move(0px, true); }

@@ -2375,3 +2375,158 @@ fn a_next_event_widget_lists_as_many_events_as_fit() {
     let one = frame(&window);
     assert_eq!(lit_rows(&one, 150, 225), 0, "a one row widget is one row high");
 }
+
+// ---------------------------------------------------------------- the quick shade, pushed back up by its handle
+
+/// The app on a clock page; the shade's open and close reach the window as the app's handler sets them.
+fn shade_screen() -> (AppWindow, Rc<MinimalSoftwareWindow>) {
+    let (ui, window) = start();
+    let slots = vec![crate::pages::plain_slot("clock", 0)];
+    ui.set_pages(ModelRc::new(VecModel::from(slots)));
+    ui.set_page(0);
+    let weak = ui.as_weak();
+    ui.on_act(move |what, _| {
+        let Some(ui) = weak.upgrade() else { return };
+        match what.as_str() {
+            "shade.open" => ui.set_set_view(1),
+            "shade.close" => ui.set_set_view(0),
+            _ => {}
+        }
+    });
+    let weak = ui.as_weak();
+    ui.global::<crate::Act>().on_act(move |what, _| {
+        let Some(ui) = weak.upgrade() else { return };
+        if what.as_str() == "shade.close" {
+            ui.set_set_view(0);
+        }
+    });
+    run(50);
+    (ui, window)
+}
+
+/// A finger on the shade, the press told as the panel's touch screen tells it (a drag without a finger settles).
+fn press(ui: &AppWindow, x: f32, y: f32) {
+    ui.set_finger_down(true);
+    down(ui, x, y);
+}
+
+fn lift(ui: &AppWindow, x: f32, y: f32) {
+    up(ui, x, y);
+    ui.set_finger_down(false);
+}
+
+/// A finger from (x, y0) to (x, y1) in `steps` moves 16 ms apart, then it lifts.
+fn drag(ui: &AppWindow, x: f32, y0: f32, y1: f32, steps: u32) {
+    press(ui, x, y0);
+    run(16);
+    for i in 1..=steps {
+        slide(ui, x, y0 + (y1 - y0) * i as f32 / steps as f32);
+        run(16);
+    }
+    lift(ui, x, y1);
+}
+
+/// The shade's handle line: 12 px above its bottom edge (202 px tall on its first step without timers or
+/// notifications, 338 px on the second, 472 px with a full list on both).
+const HANDLE_1: f32 = 190.0;
+const HANDLE_2: f32 = 326.0;
+
+/// Pulled down from the status bar and let go: the shade on its first step.
+fn shade_open(ui: &AppWindow) {
+    drag(ui, 240.0, 20.0, 260.0, 30);
+    run(900);
+    assert_eq!(ui.get_set_view(), 1, "the shade did not open");
+    assert!((ui.get_shade_pos() - 1.0).abs() < 0.01, "not on the first step: {}", ui.get_shade_pos());
+}
+
+/// Open on the second step: the handle pulled on down from the first.
+fn shade_open_second(ui: &AppWindow) {
+    shade_open(ui);
+    drag(ui, 240.0, HANDLE_1, HANDLE_1 + 150.0, 30);
+    run(900);
+    assert!((ui.get_shade_pos() - 2.0).abs() < 0.01, "not on the second step: {}", ui.get_shade_pos());
+}
+
+fn shade_closed(ui: &AppWindow) -> bool {
+    ui.get_set_view() == 0 && ui.get_shade_pos() < 0.002
+}
+
+#[test]
+fn a_flick_up_on_the_handle_folds_the_second_step_to_the_first() {
+    let (ui, _window) = shade_screen();
+    shade_open_second(&ui);
+    // 60 px in 64 ms
+    drag(&ui, 240.0, HANDLE_2, HANDLE_2 - 60.0, 4);
+    run(900);
+    assert_eq!(ui.get_set_view(), 1);
+    assert!((ui.get_shade_pos() - 1.0).abs() < 0.01, "not on the first step: {}", ui.get_shade_pos());
+    // a flick up from the first step closes it
+    drag(&ui, 240.0, HANDLE_1, HANDLE_1 - 60.0, 4);
+    run(900);
+    assert!(shade_closed(&ui), "still open: view {} at {}", ui.get_set_view(), ui.get_shade_pos());
+}
+
+#[test]
+fn a_full_push_up_on_the_handle_closes_the_shade() {
+    let (ui, _window) = shade_screen();
+    shade_open_second(&ui);
+    // slowly, all the way up; the shade follows the finger meanwhile
+    press(&ui, 240.0, HANDLE_2);
+    run(16);
+    let mut last = 2.0;
+    for i in 1..=60 {
+        slide(&ui, 240.0, HANDLE_2 - (HANDLE_2 - 10.0) * i as f32 / 60.0);
+        run(16);
+        let p = ui.get_shade_pos();
+        assert!(p <= last + 0.001, "the shade went down while pushed up ({last} → {p})");
+        last = p;
+    }
+    assert!(last < 0.3, "the shade did not follow the finger up: {last}");
+    run(200);
+    lift(&ui, 240.0, 10.0);
+    run(900);
+    assert!(shade_closed(&ui), "still open: view {} at {}", ui.get_set_view(), ui.get_shade_pos());
+    // from the first step too
+    shade_open(&ui);
+    drag(&ui, 240.0, HANDLE_1, 10.0, 60);
+    run(900);
+    assert!(shade_closed(&ui), "still open: view {} at {}", ui.get_set_view(), ui.get_shade_pos());
+}
+
+#[test]
+fn a_flick_up_past_the_first_step_closes_the_shade() {
+    let (ui, _window) = shade_screen();
+    shade_open_second(&ui);
+    // 176 px in 128 ms: past the first step's height
+    drag(&ui, 240.0, HANDLE_2, HANDLE_2 - 176.0, 8);
+    run(900);
+    assert!(shade_closed(&ui), "still open: view {} at {}", ui.get_set_view(), ui.get_shade_pos());
+}
+
+#[test]
+fn a_drag_in_the_notification_list_scrolls_it_and_leaves_the_shade_open() {
+    let (ui, window) = shade_screen();
+    let notes: Vec<crate::InfoNote> = (0..6)
+        .map(|i| crate::InfoNote { title: format!("Note {i}").into(), message: "Message".into(), when: "now".into(), ..Default::default() })
+        .collect();
+    ui.set_info_notes(ModelRc::new(VecModel::from(notes)));
+    run(50);
+    shade_open(&ui);
+    let before = frame(&window);
+    // up and down in the list (126 px more than it shows), slowly and as a flick
+    for (from, to, steps) in [(420.0, 160.0, 40), (160.0, 260.0, 20), (420.0, 300.0, 4), (380.0, 160.0, 6)] {
+        drag(&ui, 240.0, from, to, steps);
+        run(900);
+        assert_eq!(ui.get_set_view(), 1, "a drag from {from} to {to} closed the shade");
+        assert!((ui.get_shade_pos() - 1.0).abs() < 0.01, "a drag from {from} to {to} moved the shade: {}", ui.get_shade_pos());
+        if from == 420.0 && to == 160.0 {
+            let scrolled = frame(&window);
+            keep(&scrolled, "shade-list-scrolled");
+            assert!(before[60 * 480..440 * 480] != scrolled[60 * 480..440 * 480], "the list did not scroll");
+        }
+    }
+    // the handle still closes it (472 px tall with the full list)
+    drag(&ui, 240.0, 460.0, 10.0, 60);
+    run(900);
+    assert!(shade_closed(&ui), "still open: view {} at {}", ui.get_set_view(), ui.get_shade_pos());
+}
