@@ -161,23 +161,27 @@ component LcdText inherits Rectangle {
 }
 
 // A line of the pager's LCD menu (39.3): its label and value in LCD ink with the ink's shadow; the chosen line inverted
-// (lit ink on the dark bar, no shadow) with the ▶ cursor. A tap on it chooses it.
-component LcdMenuLine inherits Rectangle {
+// (lit ink on the dark bar, no shadow) with the ▶ cursor. A tap on it chooses it. `size` is the LCD's letter size (the
+// page's pager 16 px; the window's smaller pager draws it in its own scale, the cursor and margins with it).
+export component LcdMenuLine inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <bool> selected;
+    in property <length> size: 16px;
     callback tapped;
     property <color> ink: #1e2a17;
+    property <length> tx: root.size * 1.625;
+    property <length> tw: root.width - root.size * 2;
     background: root.selected ? root.ink : transparent;
-    if !root.selected: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.label; size: 16px; }
-    if !root.selected: LcdText { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; size: 16px; text: root.value;
+    if !root.selected: LcdText { x: root.tx; y: 0; width: root.tw; height: parent.height; text: root.label; size: root.size; }
+    if !root.selected: LcdText { x: root.tx; y: 0; width: root.tw; height: parent.height; size: root.size; text: root.value;
         align: TextHorizontalAlignment.right; }
-    if root.selected: Text { x: 6px; y: 0; width: 14px; height: parent.height; text: "▶"; font-family: "DejaVu Sans Mono"; font-size: 16px;
+    if root.selected: Text { x: root.size * 0.375; y: 0; width: root.size * 0.875; height: parent.height; text: "▶"; font-family: "DejaVu Sans Mono";
+        font-size: root.size; font-weight: 700; color: #9aa77f; vertical-alignment: center; }
+    if root.selected: Text { x: root.tx; y: 0; width: root.tw; height: parent.height; text: root.label; font-family: "DejaVu Sans Mono"; font-size: root.size;
         font-weight: 700; color: #9aa77f; vertical-alignment: center; }
-    if root.selected: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.label; font-family: "DejaVu Sans Mono"; font-size: 16px;
-        font-weight: 700; color: #9aa77f; vertical-alignment: center; }
-    if root.selected: Text { x: 26px; y: 0; width: parent.width - 32px; height: parent.height; text: root.value;
-        font-family: "DejaVu Sans Mono"; font-size: 16px; font-weight: 700; color: #9aa77f; horizontal-alignment: right; vertical-alignment: center; }
+    if root.selected: Text { x: root.tx; y: 0; width: root.tw; height: parent.height; text: root.value;
+        font-family: "DejaVu Sans Mono"; font-size: root.size; font-weight: 700; color: #9aa77f; horizontal-alignment: right; vertical-alignment: center; }
     TapArea { tapped => { root.tapped(); } }
 }
 

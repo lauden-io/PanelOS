@@ -4,7 +4,7 @@
 
 import { Theme, Act } from "theme.slint";
 import { Icon, Crawl, Jelly } from "widgets.slint";
-import { InfoNote, PlainCard, NoteTime } from "info.slint";
+import { InfoNote, PlainCard, NoteTime, LcdMenuLine } from "info.slint";
 
 export component NotifWindow inherits Rectangle {
     in property <bool> on;
@@ -25,7 +25,7 @@ export component NotifWindow inherits Rectangle {
     property <bool> opening;
     property <bool> closing;
     changed on => {
-        if root.on { root.op-t0 = animation-tick(); root.opening = true; root.closing = false; root.el = 0; root.last-index = root.index; }
+        if root.on { root.op-t0 = animation-tick(); root.opening = true; root.closing = false; root.el = 0; root.last-index = root.index; root.dz-on = false; }
         else { root.op-t0 = animation-tick(); root.closing = true; root.opening = false; }
     }
     Timer { interval: 1000ms; running: root.opening; triggered => { root.opening = false; } }
@@ -83,7 +83,7 @@ export component NotifWindow inherits Rectangle {
     }
     // ------------------------------------------------------------------ the window (its box: the look's own size)
     property <length> win-w: root.look == 2 ? 375px : root.look == 1 ? 360px : 416px;
-    property <length> win-h: root.look == 0 ? plain-h.preferred-height : root.look == 1 ? 300px + 18px + 44px + 14px : root.look == 2 ? 320px + 10px + 44px : news-h.preferred-height;
+    property <length> win-h: root.look == 0 ? plain-h.preferred-height : root.look == 1 ? 300px + 18px + 44px + 14px : root.look == 2 ? 320px : news-h.preferred-height;
     property <length> wx: (root.width - root.win-w) / 2 + root.dx + root.nudge;
     property <length> wy: root.cy - root.win-h / 2;
     // hidden copies that give the plain card's and the news window's heights
@@ -185,6 +185,20 @@ export component NotifWindow inherits Rectangle {
     property <duration> key-t0;
     Timer { interval: 100ms; running: root.key-down >= 0; triggered => { root.key-down = -1; } }
     property <color> lcd-ink: #1e2a17;
+    // The message ends in DISMISS, a line of the pager's LCD menu (as on the notifications page): ▼ moves the cursor onto
+    // it and OK (or a tap on it) dismisses the message (gone here and in Home Assistant); ▲ takes the cursor off. Without
+    // the cursor on it the keys do what they did: ▲ steps back, OK, and ▼ from DISMISS steps on. The cursor starts off on
+    // every message (a step, a dismissed one or a new one in front takes it off).
+    property <bool> dz-on;
+    property <string> dz-key: root.index + "|" + root.count + "|" + root.n.title + "|" + root.n.message;
+    changed dz-key => { root.dz-on = false; }
+    // the message's lines: up to four, as before (a longer one ends in "…"), DISMISS right under them; the line's height
+    // from ten lines
+    property <length> msg-line: msg-lh.preferred-height / 10;
+    property <length> msg-h: min(msg-th.preferred-height, 4 * root.msg-line);
+    msg-lh := Text { visible: false; text: "M\nM\nM\nM\nM\nM\nM\nM\nM\nM"; font-family: "DejaVu Sans Mono"; font-size: 12.3px; }
+    msg-th := Text { visible: false; width: 288px; text: root.n.message.to-uppercase(); font-family: "DejaVu Sans Mono"; font-size: 12.3px;
+        font-weight: 400; wrap: word-wrap; }
     if root.shown && root.look == 2: Rectangle {
         x: root.wx + root.buzz; y: root.wy + root.g-y; width: 375px; height: root.win-h; opacity: root.g-o;
         Image { x: 0; y: 0; width: 375px; height: 320px; source: root.pager; }
@@ -198,30 +212,33 @@ export component NotifWindow inherits Rectangle {
                 Text { x: 10.5px; y: 5px; width: 288px; height: 17px; text: l.t; font-family: "DejaVu Sans Mono"; font-size: 12.3px; font-weight: 700;
                     color: root.lcd-ink; horizontal-alignment: l.a == 1 ? TextHorizontalAlignment.right : TextHorizontalAlignment.left; } }
             Rectangle { x: 10.5px; y: 25px; width: 289px; height: 2px; background: root.lcd-ink.with-alpha(0.6); }
-            for l in [{ t: root.n.title.to-uppercase(), s: 14px, w: 700, y: 30px, h: 20px }, { t: root.n.message.to-uppercase(), s: 12.3px, w: 400, y: 53px, h: 66px }]: Rectangle {
+            for l in [{ t: root.n.title.to-uppercase(), s: 14px, w: 700, y: 30px, h: 20px, wr: false },
+                    { t: root.n.message.to-uppercase(), s: 12.3px, w: 400, y: 53px, h: root.msg-h, wr: true }]: Rectangle {
                 Text { x: 11.5px; y: l.y + 2px; width: 288px; height: l.h; text: l.t; font-family: "DejaVu Sans Mono"; font-size: l.s; font-weight: l.w;
-                    color: root.lcd-ink.with-alpha(0.17); wrap: l.h > 30px ? TextWrap.word-wrap : TextWrap.no-wrap; overflow: elide; vertical-alignment: top; }
+                    color: root.lcd-ink.with-alpha(0.17); wrap: l.wr ? TextWrap.word-wrap : TextWrap.no-wrap; overflow: elide; vertical-alignment: top; }
                 Text { x: 10.5px; y: l.y; width: 288px; height: l.h; text: l.t; font-family: "DejaVu Sans Mono"; font-size: l.s; font-weight: l.w;
-                    color: root.lcd-ink; wrap: l.h > 30px ? TextWrap.word-wrap : TextWrap.no-wrap; overflow: elide; vertical-alignment: top; } }
+                    color: root.lcd-ink; wrap: l.wr ? TextWrap.word-wrap : TextWrap.no-wrap; overflow: elide; vertical-alignment: top; } }
+            // DISMISS: the page's menu line in this LCD's scale (its letters as the title's)
+            LcdMenuLine { x: 10.5px; y: 53px + root.msg-h + 2px; width: 289px; height: 26.25px; size: 14px; label: "DISMISS"; selected: root.dz-on;
+                tapped => { root.dz-on = true; Act.act("pop.dismiss", ""); } }
             // the time as 12 LCD blocks
             if !root.until: Text { x: 10.5px; y: 162px - 6px - 17px; width: 288px; height: 17px; font-family: "DejaVu Sans Mono"; font-size: 12.3px; letter-spacing: 1px;
                 color: root.lcd-ink;
                 text: root.blocks(Math.ceil(root.left * 12)); }
         }
-        // the keys: ▲ steps back, OK, ▼ steps on; a key sinks for 100 ms
+        // the keys: ▲ steps back (off DISMISS first), OK (Dismiss on DISMISS), ▼ onto DISMISS, from there steps on; a key
+        // sinks for 100 ms
         for k[i] in [{ x: 46px }, { x: 144px }, { x: 243px }]: Rectangle {
             x: k.x; y: 241px + (root.key-down == i ? 1.5px : 0px); width: 88px; height: 49px; border-radius: 24px;
             background: root.key-down == i ? #00000047 : transparent;
             TouchArea { clicked => {
                 root.key-down = i; root.key-t0 = animation-tick();
-                if i == 1 { Act.act("pop.ok", ""); }
+                if i == 1 { Act.act(root.dz-on ? "pop.dismiss" : "pop.ok", ""); }
+                else if i == 0 && root.dz-on { root.dz-on = false; }
+                else if i == 2 && !root.dz-on { root.dz-on = true; }
                 else if (i == 0 && root.index == 0) || (i == 2 && root.index + 1 >= root.count) { root.bz-t0 = animation-tick(); root.bz-one = true; }
                 else { Act.act("pop.step", i == 0 ? "-1" : "1"); }
             } } }
-        // Dismiss under it
-        Rectangle { x: (375px - dz.preferred-width - 36px) / 2; y: 330px; width: dz.preferred-width + 36px; height: 44px; border-radius: 22px; background: #ffffff2e;
-            TouchArea { clicked => { Act.act("pop.dismiss", ""); } }
-            dz := Text { x: 18px; width: self.preferred-width; height: parent.height; text: "Dismiss"; font-size: 15px; font-weight: 600; color: #ffffff; vertical-alignment: center; } }
     }
     pure function blocks(k: int) -> string {
         (k > 0 ? "▮" : "▯") + (k > 1 ? "▮" : "▯") + (k > 2 ? "▮" : "▯") + (k > 3 ? "▮" : "▯") + (k > 4 ? "▮" : "▯") + (k > 5 ? "▮" : "▯")
