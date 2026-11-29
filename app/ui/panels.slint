@@ -1005,7 +1005,8 @@ export component ClockFace inherits Rectangle {
     property <length> top: 40px;
     property <length> bottom: 44px;
     // The date · weather line and the next event line under a clock: centred under it at their own width; only a line
-    // wider than the screen between line-margin on each side (line-max) is cut, and ends in "…" there.
+    // wider than the screen between line-margin on each side (line-max) is cut, and ends in "…" there. (The wandering
+    // clock's lines: at most its box, see wander-w.)
     property <length> line-margin: 12px;
     property <length> line-max: root.width - 2 * root.line-margin;
     background: style == 6 && Theme.dark ? #000000 : Theme.background;
@@ -1251,9 +1252,9 @@ export component ClockFace inherits Rectangle {
     // 6: smaller clock bouncing slowly around the screen
     property <length> wander-w: 260px;
     property <length> wander-h: 150px;
-    // Its lines are centred on the clock at their own width. The block that turns at the screen's edges is the clock
-    // (wander-w) or a line with line-margin on each side, whichever is wider, so no edge squeezes a line. (The wandering
-    // face sets it from its lines: wander-fit.)
+    // Its lines are centred on the clock at their own width, at most as wide as the clock's box (wander-w, the digits
+    // about 20 px inside it); a longer one is cut there and ends in "…". The block that turns at the screen's edges is the
+    // clock's box or a line, whichever is wider. (The wandering face sets it from its lines: wander-fit.)
     property <length> wblock-w: root.wander-w;
     // its own clock: a frame only once it has gone Glide.step px (with the breathing colon's frames while it breathes),
     // at every refresh around a bounce
@@ -1349,15 +1350,15 @@ export component ClockFace inherits Rectangle {
         root.wshift-t0 = animation-tick();
         root.wshifting = root.live && abs(root.wshift) > 0.1px;
     }
-    // a line's place in the clock's box: centred on the clock, and never past the margins (also while the clock glides)
+    // a line's place in the clock's box: centred on the clock
     function wline-x(w: length) -> length {
-        clamp(root.wcx - w / 2, root.line-margin, root.width - root.line-margin - w) - (root.wcx - root.wander-w / 2)
+        (root.wander-w - w) / 2
     }
     if root.style == 6: wbox := VerticalLayout {
-        // the lines at their own width (at most line-max) and the block they make with the clock
-        property <length> info-w: root.show-date || root.show-weather ? min(winfo.preferred-width, root.line-max) : 0;
-        property <length> next-w: root.has-next ? min(wnext.preferred-width, root.line-max) : 0;
-        property <length> block-w: max(root.wander-w, max(self.info-w, self.next-w) + 2 * root.line-margin);
+        // the lines at their own width (at most the clock's box) and the block they make with the clock
+        property <length> info-w: root.show-date || root.show-weather ? min(winfo.preferred-width, root.wander-w) : 0;
+        property <length> next-w: root.has-next ? min(wnext.preferred-width, root.wander-w) : 0;
+        property <length> block-w: max(root.wander-w, max(self.info-w, self.next-w));
         init => { root.wblock-w = self.block-w; root.wshifting = false; }
         changed block-w => { root.wander-fit(self.block-w); }
         x: root.wcx - root.wander-w / 2;
