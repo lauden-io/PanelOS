@@ -70,3 +70,25 @@ async def test_alarms_sent_again_in_the_machines_first_20_s(hass, hass_ws_client
     # the panel reports exactly them: done
     assert await report(hass, panel, 8, [{**ALARM, "days": [True] * 5 + [False] * 2, "sound": 2}]) == []
     assert entry.runtime_data.pending_alarms is None
+
+
+async def test_the_editors_sound_is_kept_when_the_page_saves_alarms(hass, hass_ws_client):
+    entry = MockConfigEntry(domain="panelos", data={"panel_id": PANEL}, options={"pages": PAGES}, unique_id=PANEL, title="PanelOS (nspanel-pro)")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    page = await hass_ws_client(hass)
+    # the alarm as the panel reports it (with the sound picked in its editor) goes back with it
+    reported = {**ALARM, "days": [True] * 5 + [False] * 2, "tone": "own:rooster", "tone_name": "Rooster", "sound": 4}
+    await page.send_json({"id": 1, "type": "panelos/page/alarms", "entry_id": entry.entry_id, "alarms": [reported]})
+    answer = await page.receive_json()
+    assert answer["success"], answer
+    assert entry.runtime_data.pending_alarms == [reported]
+    # without it: as before; a sound the editor does not have: refused like the other keys
+    await page.send_json({"id": 2, "type": "panelos/page/alarms", "entry_id": entry.entry_id, "alarms": [ALARM]})
+    assert (await page.receive_json())["success"]
+    assert "sound" not in entry.runtime_data.pending_alarms[0]
+    for n, bad in ((3, 6), (4, -1), (5, "loud")):
+        await page.send_json({"id": n, "type": "panelos/page/alarms", "entry_id": entry.entry_id, "alarms": [{**ALARM, "sound": bad}]})
+        answer = await page.receive_json()
+        assert not answer["success"] and answer["error"]["code"] == "invalid_format", answer

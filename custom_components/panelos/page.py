@@ -692,6 +692,8 @@ _ALARM = vol.Schema(
         vol.Optional("on", default=True): bool,
         vol.Optional("tone", default="auto"): vol.Any(vol.All(str, vol.Match(r"^ma:\S{1,110}$")), _tone),
         vol.Optional("tone_name", default=""): vol.All(str, vol.Length(max=60)),
+        # the sound picked in the panel's editor (as the panel reports it), kept with the alarm
+        vol.Optional("sound"): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
     }
 )
 
