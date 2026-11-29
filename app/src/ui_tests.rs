@@ -1835,6 +1835,48 @@ fn the_pager_window_frames() {
     assert!(!got.borrow().is_empty() && got.borrow().iter().all(|(w, _)| w == "pop.close"), "{:?}", got.borrow().iter().find(|(w, _)| w != "pop.close"));
 }
 
+/// The ink of the window pager's time blocks (more blocks lit, more ink).
+fn window_blocks_ink(f: &[Rgb8Pixel]) -> usize {
+    (PW_BLOCKS..PW_BLOCKS + 17).map(|y| (96..200).filter(|&x| f[y * 480 + x].r < 90 && f[y * 480 + x].g < 100).count()).sum()
+}
+
+/// Every press of the window pager's keys starts its time again: ▲ and ▼ that step, ▼ onto DISMISS and ▲ off it, and a
+/// press at the first or the last that only buzzes. The time does not run out while one steps to DISMISS; left alone,
+/// the window closes when its time is over.
+#[test]
+fn the_pager_window_keys_start_the_time_again() {
+    let (ui, window, _rx, acts) = pager_window(&[("n_one", "First message", "Short text."), ("n_two", "Second message", "Short too.")], false);
+    let keys = |ui: &AppWindow, k: usize| tap(ui, PW_X + [90.0, 188.0, 287.0][k], PW_Y + 241.0 + 24.5);
+    let (up, down) = (0, 2);
+    ui.set_pop_seconds(4.0);
+    // ▲ at the first (a buzz), ▼ onto DISMISS, ▲ off it, ▼ onto it again, ▼ on to the second, ▼ onto its DISMISS, ▼ at the
+    // last (a buzz): 3 s after each, the window is still there, its blocks lit again by each press
+    let presses = [(up, "First message"), (down, "First message"), (up, "First message"), (down, "First message"), (down, "Second message"),
+        (down, "Second message"), (down, "Second message")];
+    keys(&ui, up);
+    run(3000);
+    for (i, (k, title)) in presses.into_iter().enumerate().skip(1) {
+        let before = window_blocks_ink(&frame(&window));
+        keys(&ui, k);
+        run(100);
+        let f = frame(&window);
+        if i == 1 {
+            keep(&f, "pager-window-time-again");
+        }
+        let after = window_blocks_ink(&f);
+        assert!(after > before, "press {i}: the blocks' ink {before} → {after}, the time not started again");
+        run(2900);
+        assert!(ui.get_pop_on(), "press {i}: the time ran out");
+        assert_eq!(ui.get_pop_note().title.as_str(), title, "press {i}");
+    }
+    assert!(!take(&acts).iter().any(|a| a.starts_with("pop.timeout")));
+    // left alone: closed when the 4 s are over, the notification left unread (the test's clock moves in 16 ms steps, so
+    // the window's 50 ms time steps come every 64 ms: its 4 s take about 5 s here)
+    run(4000);
+    assert!(!ui.get_pop_on(), "the window stayed");
+    assert!(take(&acts).iter().any(|a| a.starts_with("pop.timeout")));
+}
+
 /// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
 fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
     let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;

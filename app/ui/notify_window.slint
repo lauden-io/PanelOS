@@ -222,19 +222,19 @@ export component NotifWindow inherits Rectangle {
                     color: root.lcd-ink; wrap: l.wr ? TextWrap.word-wrap : TextWrap.no-wrap; overflow: elide; vertical-alignment: top; } }
             // DISMISS: the page's menu line in this LCD's scale (its letters as the title's)
             LcdMenuLine { x: 10.5px; y: 53px + root.msg-h + 2px; width: 289px; height: 26.25px; size: 14px; label: "DISMISS"; selected: root.dz-on;
-                tapped => { root.dz-on = true; Act.act("pop.dismiss", ""); } }
+                tapped => { root.el = 0; root.dz-on = true; Act.act("pop.dismiss", ""); } }
             // the time as 12 LCD blocks
             if !root.until: Text { x: 10.5px; y: 162px - 6px - 17px; width: 288px; height: 17px; font-family: "DejaVu Sans Mono"; font-size: 12.3px; letter-spacing: 1px;
                 color: root.lcd-ink;
                 text: root.blocks(Math.ceil(root.left * 12)); }
         }
         // the keys: ▲ steps back (off DISMISS first), OK (Dismiss on DISMISS), ▼ onto DISMISS, from there steps on; a key
-        // sinks for 100 ms
+        // sinks for 100 ms, and every press starts the time again (it does not run out while one steps to DISMISS)
         for k[i] in [{ x: 46px }, { x: 144px }, { x: 243px }]: Rectangle {
             x: k.x; y: 241px + (root.key-down == i ? 1.5px : 0px); width: 88px; height: 49px; border-radius: 24px;
             background: root.key-down == i ? #00000047 : transparent;
             TouchArea { clicked => {
-                root.key-down = i; root.key-t0 = animation-tick();
+                root.key-down = i; root.key-t0 = animation-tick(); root.el = 0;
                 if i == 1 { Act.act(root.dz-on ? "pop.dismiss" : "pop.ok", ""); }
                 else if i == 0 && root.dz-on { root.dz-on = false; }
                 else if i == 2 && !root.dz-on { root.dz-on = true; }
