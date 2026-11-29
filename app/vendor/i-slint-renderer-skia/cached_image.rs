@@ -139,7 +139,8 @@ fn skia_cached_image(storage: &vtable::VRc<OpaqueImageVTable>) -> Option<skia_sa
 }
 
 // PanelOS: Skia images made from pixels (a picture not in the image cache: converted here and uploaded to the GPU again
-// when drawn) and tinted copies drawn (`colorize`), counted for the app's development frame statistics.
+// when drawn) and tinted copies made (`colorize`; a copy used again, panelos_tint.rs, does not count), counted for the
+// app's development frame statistics.
 pub(crate) static PANELOS_MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static PANELOS_TINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 

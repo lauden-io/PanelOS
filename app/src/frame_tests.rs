@@ -48,6 +48,8 @@ struct Screen {
     pixels: Vec<Rgb565Pixel>,
     /// What the app changes every second (at the test clock's whole seconds).
     each_second: Option<Box<dyn Fn(&AppWindow, u64)>>,
+    /// The tinted copies the GPU renderer would make, counted at each frame drawn (`tints`).
+    tints: Option<Rc<tints::TintCounts>>,
 }
 
 impl Screen {
@@ -61,7 +63,7 @@ impl Screen {
         ui.show().unwrap();
         ui.set_intro_visible(false);
         ui.set_paired(true);
-        Self { ui, window, pixels: vec![Rgb565Pixel::default(); 480 * 480], each_second: None }
+        Self { ui, window, pixels: vec![Rgb565Pixel::default(); 480 * 480], each_second: None, tints: None }
     }
 
     /// A clock page of `style` (6: the wandering clock) as the only page.
@@ -83,6 +85,9 @@ impl Screen {
                 renderer.render(pixels.as_mut_slice(), 480);
             });
             frames += drawn as u32;
+            if let (true, Some(t)) = (drawn, &self.tints) {
+                tints::count(&self.ui, t);
+            }
             let refresh = if drawn || self.window.has_active_animations() { REFRESH } else { Duration::MAX };
             let timer = slint::platform::duration_until_next_timer_update().unwrap_or(Duration::MAX).max(Duration::from_millis(1));
             let mut step = refresh.min(timer).min(end - now());
@@ -819,5 +824,390 @@ fn a_line_of_another_width_leaves_the_wandering_clock_on_its_way() {
             assert!(((w.next.0 + w.next.1) / 2.0 - w.clock).abs() < 1.5 && w.next.0 >= -0.5 && w.next.1 <= 480.5, "{next}, frame {frame}: the line {w:?}");
             last = w.clock;
         }
+    }
+}
+
+/// The GPU renderer's cache of tinted copies (vendor/i-slint-renderer-skia), compiled here for its tests.
+#[path = "../vendor/i-slint-renderer-skia/panelos_tint.rs"]
+mod panelos_tint;
+
+/// Tinted pictures (`colorize`) on the GPU: the Skia renderer makes an image element's picture again whenever a
+/// property it reads (source, fit, colour) is marked changed, and a tinted one used to be a new copy each time. The
+/// Skia renderer does not run on the PC, so a probe walks the window as it does (i-slint-core's own traversal, with its
+/// clips, opacity groups and cached layers) at every frame drawn, keeps its per-element picture cache and its cache of
+/// tinted copies (`panelos_tint.rs`, the very code the GPU build uses) and counts: `remade` the pictures made again with
+/// a colour (upstream's renderer makes a new tinted copy for each), `made` the copies made.
+mod tints {
+    use super::*;
+    use super::panelos_tint::{TintCache, TintSource, MAX_BYTES, MAX_ENTRIES};
+    use i_slint_core::graphics::euclid::{Point2D, Size2D};
+    use i_slint_core::graphics::{ImageCacheKey, ImageInner};
+    use i_slint_core::item_rendering::{
+        render_component_items, render_item_children, render_layer, CachedRenderingData, ItemCache, ItemRenderer, LayerRenderer,
+        RenderBorderRectangle, RenderImage, RenderRectangle, RenderText,
+    };
+    use i_slint_core::items::{BoxShadow, Layer, Opacity, Path, RenderingResult, TextInput};
+    use i_slint_core::lengths::{LogicalBorderRadius, LogicalPoint, LogicalRect, LogicalSize, LogicalVector, PhysicalPx, ScaleFactor};
+    use i_slint_core::window::WindowInner;
+    use i_slint_core::Brush;
+    use std::pin::Pin;
+
+    /// What the renderer keeps from frame to frame, and the counts.
+    #[derive(Default)]
+    pub(super) struct TintCounts {
+        images: ItemCache<()>,
+        layers: ItemCache<Option<(Point2D<f32, PhysicalPx>, ())>>,
+        copies: TintCache<Pic, ()>,
+        remade: Cell<u32>,
+        made: Cell<u32>,
+    }
+
+    impl TintCounts {
+        /// The counts since the last call.
+        fn take(&self) -> (u32, u32) {
+            (self.remade.take(), self.made.take())
+        }
+    }
+
+    /// A picture as the renderer finds it again: one with an image cache key is the same Skia image while the cache
+    /// holds it; one without (made from pixels, an SVG) is a new Skia image each time.
+    #[derive(Clone)]
+    struct Pic(Option<ImageCacheKey>);
+
+    impl TintSource for Pic {
+        fn same(&self, other: &Self) -> bool {
+            self.0.is_some() && self.0 == other.0
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct State {
+        /// Where the item's origin is on the target.
+        offset: LogicalVector,
+        /// The clip on the target.
+        clip: LogicalRect,
+        alpha: f32,
+        /// Under a rotation or a scale (nothing is taken as clipped there).
+        free: bool,
+    }
+
+    struct Probe<'a> {
+        counts: &'a TintCounts,
+        window: &'a WindowInner,
+        state: State,
+        stack: Vec<State>,
+    }
+
+    /// One frame of the renderer over the window.
+    pub(super) fn count(ui: &AppWindow, counts: &TintCounts) {
+        let window = WindowInner::from_pub(ui.window());
+        let screen = LogicalRect::from_size(LogicalSize::new(480.0, 480.0));
+        let state = State { offset: LogicalVector::zero(), clip: screen, alpha: 1.0, free: false };
+        let mut probe = Probe { counts, window, state, stack: Vec::new() };
+        render_component_items(&window.component(), &mut probe, LogicalPoint::default(), &window.window_adapter());
+    }
+
+    impl<'a> ItemRenderer for Probe<'a> {
+        fn draw_rectangle(&mut self, _: Pin<&dyn RenderRectangle>, _: &ItemRc, _: LogicalSize, _: &CachedRenderingData) {}
+        fn draw_border_rectangle(&mut self, _: Pin<&dyn RenderBorderRectangle>, _: &ItemRc, _: LogicalSize, _: &CachedRenderingData) {}
+        fn draw_window_background(&mut self, _: Pin<&dyn RenderRectangle>, _: &ItemRc, _: LogicalSize, _: &CachedRenderingData) {}
+        /// As the Skia renderer's `draw_image_impl`: the element's picture is made again only when what it read changed.
+        fn draw_image(&mut self, image: Pin<&dyn RenderImage>, item: &ItemRc, size: LogicalSize, _: &CachedRenderingData) {
+            if size.is_empty() {
+                return;
+            }
+            let counts = self.counts;
+            counts.images.get_or_update_cache_entry(item, || {
+                let source = image.source();
+                let _ = image.image_fit();
+                let inner: &ImageInner = (&source).into();
+                if matches!(inner, ImageInner::None) {
+                    return;
+                }
+                let brush = image.colorize();
+                if brush.is_transparent() {
+                    return;
+                }
+                counts.remade.set(counts.remade.get() + 1);
+                let px = source.size();
+                let bytes = 2 * 4 * px.width as usize * px.height as usize;
+                counts.copies.get_or_make(&Pic(ImageCacheKey::new(inner)), &brush, 1.0, 0, bytes, || {
+                    counts.made.set(counts.made.get() + 1);
+                    Some(())
+                });
+            });
+        }
+        fn draw_text(&mut self, _: Pin<&dyn RenderText>, _: &ItemRc, _: LogicalSize, _: &CachedRenderingData) {}
+        fn draw_text_input(&mut self, _: Pin<&TextInput>, _: &ItemRc, _: LogicalSize) {}
+        fn draw_path(&mut self, _: Pin<&Path>, _: &ItemRc, _: LogicalSize) {}
+        fn draw_box_shadow(&mut self, _: Pin<&BoxShadow>, _: &ItemRc, _: LogicalSize) {}
+        /// As the Skia renderer: a faded group of several children is drawn whole (into a layer), then faded.
+        fn visit_opacity(&mut self, opacity: Pin<&Opacity>, item: &ItemRc, _: LogicalSize) -> RenderingResult {
+            if Opacity::need_layer(item, opacity.opacity()) {
+                self.stack.push(self.state);
+                self.state.alpha = 1.0;
+                let adapter = self.window.window_adapter();
+                render_item_children(self, item.item_tree(), item.index() as isize, &adapter);
+                self.state = self.stack.pop().unwrap();
+                RenderingResult::ContinueRenderingWithoutChildren
+            } else {
+                self.apply_opacity(opacity.opacity());
+                RenderingResult::ContinueRenderingChildren
+            }
+        }
+        /// As the Skia renderer: a cached layer draws its children again only when what they read changed.
+        fn visit_layer(&mut self, layer: Pin<&Layer>, item: &ItemRc, _: LogicalSize) -> RenderingResult {
+            if layer.cache_rendering_hint() && !layer.wraps_backdrop_blur() {
+                render_layer(self, item);
+                RenderingResult::ContinueRenderingWithoutChildren
+            } else {
+                self.counts.layers.release(item);
+                RenderingResult::ContinueRenderingChildren
+            }
+        }
+        fn combine_clip(&mut self, rect: LogicalRect, _: LogicalBorderRadius) -> bool {
+            if self.state.free {
+                return true;
+            }
+            self.state.clip = self.state.clip.intersection(&rect.translate(self.state.offset)).unwrap_or_default();
+            !self.state.clip.is_empty()
+        }
+        fn get_current_clip(&self) -> LogicalRect {
+            if self.state.free {
+                return LogicalRect::new(LogicalPoint::new(-1e6, -1e6), LogicalSize::new(2e6, 2e6));
+            }
+            self.state.clip.translate(-self.state.offset)
+        }
+        fn translate(&mut self, distance: LogicalVector) {
+            self.state.offset += distance;
+        }
+        fn rotate(&mut self, _: f32) {
+            self.state.free = true;
+        }
+        fn scale(&mut self, _: f32, _: f32) {
+            self.state.free = true;
+        }
+        fn apply_opacity(&mut self, opacity: f32) {
+            self.state.alpha *= opacity;
+        }
+        fn global_alpha_transparent(&self) -> bool {
+            self.state.alpha == 0.0
+        }
+        fn save_state(&mut self) {
+            self.stack.push(self.state);
+        }
+        fn restore_state(&mut self) {
+            self.state = self.stack.pop().unwrap();
+        }
+        fn scale_factor(&self) -> ScaleFactor {
+            ScaleFactor::new(1.0)
+        }
+        fn draw_cached_pixmap(&mut self, _: &ItemRc, _: &dyn Fn(&mut dyn FnMut(u32, u32, &[u8]))) {}
+        fn draw_string(&mut self, _: &str, _: slint::Color) {}
+        fn draw_image_direct(&mut self, _: slint::Image) {}
+        fn window(&self) -> &WindowInner {
+            self.window
+        }
+        fn as_any(&mut self) -> Option<&mut dyn std::any::Any> {
+            None
+        }
+    }
+
+    impl<'a> LayerRenderer<'a> for Probe<'a> {
+        type LayerTarget = ();
+        type Image = ();
+        fn layer_cache(&self) -> &'a ItemCache<Option<(Point2D<f32, PhysicalPx>, ())>> {
+            &self.counts.layers
+        }
+        fn create_layer_target(&mut self, _: &ItemRc, size: Size2D<f32, PhysicalPx>) -> Option<()> {
+            (!size.ceil().is_empty()).then_some(())
+        }
+        /// As the Skia renderer's sub-renderer: the layer's own target, at full opacity.
+        fn render_into_layer(&mut self, _: (), item: &ItemRc, bounds: LogicalRect) {
+            self.stack.push(self.state);
+            self.state = State { offset: -bounds.origin.to_vector(), clip: LogicalRect::from_size(bounds.size), alpha: 1.0, free: false };
+            let adapter = self.window.window_adapter();
+            render_item_children(self, item.item_tree(), item.index() as isize, &adapter);
+            self.state = self.stack.pop().unwrap();
+        }
+    }
+
+    impl Screen {
+        /// The synthwave home by day in snow: the default widgets and a weather now widget (its living icon), all
+        /// in neon letters or all with their rim.
+        fn snowy_home(&self, neon: bool) {
+            self.home(8);
+            let ui = &self.ui;
+            let mut weather = ui.get_weather();
+            weather.condition = "Snowy".into();
+            weather.temperature = "-2°".into();
+            ui.set_weather(weather);
+            crate::set_wx_frames(ui, "snowy");
+            ui.set_home_fl_neon(neon);
+            let accent = slint::Color::from_rgb_u8(0xe5, 0x39, 0x35);
+            let mut items = crate::pages::home_items(None, accent);
+            items.push(HomeItem { kind: 2, col: 0, row: 2, w: 4, h: 1, style: 0, accent, weight: 600, tap: true, neon, opts: 1, card: 0 });
+            for it in &mut items {
+                it.neon = neon;
+            }
+            ui.set_home_items(ModelRc::new(VecModel::from(items)));
+        }
+
+        /// Pictures made again with a colour and tinted copies made, a second, over `secs` seconds after `settle`; and
+        /// the frames a second.
+        fn tint_rate(&mut self, settle: u64, secs: u64) -> (f32, f32, f32) {
+            let counts = self.tints.get_or_insert_with(Default::default).clone();
+            self.run(Duration::from_secs(settle));
+            counts.take();
+            let frames = self.run(Duration::from_secs(secs));
+            let (remade, made) = counts.take();
+            let per_s = |n: u32| n as f32 / secs as f32;
+            (per_s(remade), per_s(made), per_s(frames))
+        }
+    }
+
+    /// The synthwave home in snow: the weather now widget's living icon makes its pictures again at every frame (its
+    /// frame binding reads the animation clock), and each picture is tinted once per colour, then used again.
+    #[test]
+    fn the_snowy_weather_icon_tints_each_picture_once() {
+        let mut screen = Screen::new();
+        for neon in [true, false] {
+            screen.snowy_home(neon);
+            let (remade, made, fps) = screen.tint_rate(3, 10);
+            eprintln!(
+                "synthwave home in snow, weather now widget, neon {neon}: {fps:.1} frames/s; pictures made again with a colour \
+                 {remade:.1}/s (upstream: each a new tinted copy); tinted copies made {made:.1}/s"
+            );
+            assert!(remade >= fps, "the icon's pictures are made again at every frame (this test counts nothing): {remade} at {fps} fps");
+            assert_eq!(made, 0.0, "neon {neon}");
+        }
+        // a colour change shows at once (the scene's glow colour, neon letters): a new copy in the next frame, then none
+        screen.snowy_home(true);
+        let counts = screen.tints.clone().unwrap();
+        screen.run(Duration::from_secs(3));
+        counts.take();
+        screen.ui.set_home_fl_grid(slint::Color::from_rgb_u8(0x22, 0xd3, 0xee));
+        screen.run(REFRESH * 2);
+        let (remade, made) = counts.take();
+        eprintln!("glow colour changed: {remade} pictures made again, {made} tinted copies made in the next two frames");
+        assert!(made > 0, "a new colour made no copy");
+        let (remade, made, fps) = screen.tint_rate(3, 10);
+        eprintln!("after the change: {fps:.1} frames/s; made again {remade:.1}/s; tinted copies made {made:.1}/s");
+        assert_eq!(made, 0.0);
+        // without the weather now widget nothing is tinted again
+        screen.home(8);
+        let (remade, made, fps) = screen.tint_rate(3, 10);
+        eprintln!("synthwave home without the weather now widget: {fps:.1} frames/s; made again {remade:.1}/s; made {made:.1}/s");
+        assert!(made <= remade);
+    }
+
+    /// A picture drawn in many frames is tinted once; each new colour (or picture, scale, GPU context) makes a new copy,
+    /// and a colour used again is found again while it is kept.
+    #[test]
+    fn a_tinted_picture_is_made_once_per_colour() {
+        #[derive(Clone)]
+        struct P(u32);
+        impl TintSource for P {
+            fn same(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+        let cache = TintCache::<P, u32>::default();
+        let made = Cell::new(0u32);
+        let tint = |pic: u32, brush: &Brush, scale: f32, context: usize| {
+            cache.get_or_make(&P(pic), brush, scale, context, 1000, || {
+                made.set(made.get() + 1);
+                Some(made.get())
+            })
+        };
+        let red = Brush::SolidColor(slint::Color::from_argb_u8(255, 229, 57, 53));
+        let white = Brush::SolidColor(slint::Color::from_argb_u8(0x73, 255, 255, 255));
+        // 600 frames of the same picture and colour: one copy, the same one every time
+        for _ in 0..600 {
+            assert_eq!(tint(1, &red, 1.0, 7), Some(1));
+        }
+        assert_eq!(made.get(), 1);
+        // another colour (alpha included), picture, scale or context: a new copy each
+        assert_eq!(tint(1, &white, 1.0, 7), Some(2));
+        assert_eq!(tint(1, &Brush::SolidColor(slint::Color::from_argb_u8(254, 229, 57, 53)), 1.0, 7), Some(3));
+        assert_eq!(tint(2, &red, 1.0, 7), Some(4));
+        assert_eq!(tint(1, &red, 2.0, 7), Some(5));
+        assert_eq!(tint(1, &red, 1.0, 0), Some(6));
+        // the colours used before are found again
+        assert_eq!(tint(1, &red, 1.0, 7), Some(1));
+        assert_eq!(tint(1, &white, 1.0, 7), Some(2));
+        assert_eq!(made.get(), 6);
+        // a gradient is a brush like a colour: equal stops find the copy, other stops make one
+        let gradient = |end: slint::Color| {
+            Brush::LinearGradient(i_slint_core::graphics::LinearGradientBrush::new(
+                90.0,
+                [
+                    i_slint_core::graphics::GradientStop { color: slint::Color::from_rgb_u8(0, 0, 0), position: 0.0 },
+                    i_slint_core::graphics::GradientStop { color: end, position: 1.0 },
+                ],
+            ))
+        };
+        assert_eq!(tint(1, &gradient(slint::Color::from_rgb_u8(255, 0, 0)), 1.0, 7), Some(7));
+        assert_eq!(tint(1, &gradient(slint::Color::from_rgb_u8(255, 0, 0)), 1.0, 7), Some(7));
+        assert_eq!(tint(1, &gradient(slint::Color::from_rgb_u8(0, 255, 0)), 1.0, 7), Some(8));
+        // a copy that could not be made is not kept
+        assert_eq!(cache.get_or_make(&P(3), &red, 1.0, 7, 1000, || None), None);
+        assert_eq!(cache.kept().0, 8);
+        cache.clear();
+        assert_eq!(cache.kept(), (0, 0));
+        assert_eq!(tint(1, &red, 1.0, 7), Some(9));
+    }
+
+    /// The cache keeps at most MAX_ENTRIES copies and MAX_BYTES; the least recently used go first, and a copy bigger
+    /// than the whole budget is made each time.
+    #[test]
+    fn the_tint_cache_stays_within_its_limits() {
+        #[derive(Clone)]
+        struct P(u32);
+        impl TintSource for P {
+            fn same(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+        let red = Brush::SolidColor(slint::Color::from_rgb_u8(229, 57, 53));
+        let cache = TintCache::<P, u32>::default();
+        let made = Cell::new(0u32);
+        let tint = |pic: u32, bytes: usize| {
+            cache.get_or_make(&P(pic), &red, 1.0, 0, bytes, || {
+                made.set(made.get() + 1);
+                Some(pic)
+            })
+        };
+        // small copies: never more than MAX_ENTRIES
+        for pic in 0..200 {
+            tint(pic, 2 * 4 * 64 * 64);
+            // a picture drawn all along stays
+            tint(1000, 2 * 4 * 64 * 64);
+            assert!(cache.kept().0 <= MAX_ENTRIES, "{:?}", cache.kept());
+        }
+        assert_eq!(cache.kept().0, MAX_ENTRIES);
+        let before = made.get();
+        tint(1000, 2 * 4 * 64 * 64);
+        tint(199, 2 * 4 * 64 * 64);
+        assert_eq!(made.get(), before, "the most recently used were dropped");
+        tint(0, 2 * 4 * 64 * 64);
+        assert_eq!(made.get(), before + 1, "the least recently used was kept");
+        // big copies: never more than MAX_BYTES
+        cache.clear();
+        let big = 2 * 4 * 300 * 300;
+        for pic in 0..50 {
+            tint(pic, big);
+            let (n, bytes) = cache.kept();
+            assert!(bytes <= MAX_BYTES && n * big == bytes, "{n} copies, {bytes} bytes");
+        }
+        assert_eq!(cache.kept().0, MAX_BYTES / big);
+        // bigger than the whole budget: made every time, nothing dropped for it
+        let kept = cache.kept();
+        let before = made.get();
+        for _ in 0..3 {
+            assert_eq!(tint(5000, MAX_BYTES + 1), Some(5000));
+        }
+        assert_eq!(made.get(), before + 3);
+        assert_eq!(cache.kept(), kept);
     }
 }

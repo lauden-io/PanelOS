@@ -57,6 +57,7 @@ From 0.1.0 on the panel updates from Home Assistant; it gets 0.1.0 itself from t
 - A dark screen (Screen off) draws nothing once its backlight is off: the screensaver's clock no longer runs behind it.
 - A microphone buffer that runs over is logged.
 - The nixie tube clock (screensaver face and home widget) with its seconds no longer builds all its tubes again 30 times a second: the tubes stay and change their digits, and a changed digit dies away over 120 ms as on the stopwatch's nixie tubes. The timer chips over the pages no longer build their two places again every second while timers count.
+- The home page's moving weather icon (rain, snow, thunder) no longer makes new tinted copies of its pictures at every frame: a tinted picture is made once per colour and used again.
 
 ### Connection
 - The Wi-Fi list's header stays at the top while the first scan runs; it stood in the middle of the screen over the empty list and jumped up when the networks came.
