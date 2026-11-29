@@ -643,6 +643,33 @@ async def test_rollback_cancel(hass, hass_ws_client, tmp_path):
     assert answer["success"]
 
 
+async def test_the_same_version_installed_again_after_a_roll_back_is_in_the_history(hass, hass_ws_client, tmp_path):
+    """Install, roll back, install the same version again: the second round has its own history entries and result."""
+    entry = await setup(hass, tmp_path)
+    panel = Sim(await hass_ws_client(hass))
+    await panel.subscribe()
+    page = Sim(await hass_ws_client(hass))
+    updates = hass.data["panelos"]["updates"]
+
+    async def install_round() -> None:
+        await panel.report(**report(installed="0.0.9", slot="boot", slots={"recovery": "0.1.0", "boot": "0.0.9"}))
+        await panel.report(**report(installed="0.0.9", slot="boot", state="ready_to_restart", target="0.1.0"))
+        await panel.report(**report(state="installed"))
+
+    await install_round()
+    first = updates.page_panel(entry.runtime_data)["result"]["at"]
+    assert (await page.call(type="panelos/page/update", action="rollback", entry_id=entry.entry_id))["success"]
+    assert (await panel.show())["action"] == "rollback"
+    await panel.report(**report(installed="0.0.9", slot="boot", slots={"recovery": "0.1.0", "boot": "0.0.9"}))
+    assert updates.page_panel(entry.runtime_data)["result"] is None
+    await install_round()
+    texts = [e["text"] for e in updates.page_panel(entry.runtime_data)["history"]]
+    assert texts.count("Ready, waiting for the restart.") == 2
+    assert texts.count("Installed; it started properly.") == 2
+    assert "Rolled back to PanelOS 0.0.9." in texts
+    assert updates.page_panel(entry.runtime_data)["result"]["at"] >= first
+
+
 async def test_android_kept_no_rollback_no_cancel_once_written(hass, hass_ws_client, tmp_path):
     entry = await setup(hass, tmp_path)
     panel = Sim(await hass_ws_client(hass))

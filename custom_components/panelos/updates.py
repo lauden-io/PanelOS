@@ -1029,7 +1029,8 @@ class Updates:
                 pdata.pop(key, None)
             self._save()
         elif state == "ready_to_restart" and (was != "ready_to_restart" or (old or {}).get("target") != new.get("target")):
-            self._log(panel, "Ready, waiting for the restart.", new.get("target"), once=True)
+            # (once only for the first report after Home Assistant's start: the same state again, not a new update)
+            self._log(panel, "Ready, waiting for the restart.", new.get("target"), once=old is None)
             self._ready(panel)
         # the update history: the choices on the panel's card (and what it did by itself)
         self._log_choice(panel, new)
@@ -1040,6 +1041,9 @@ class Updates:
         back = pdata.get("rollback")
         if back and new.get("installed") == back and (old or {}).get("installed") != back:
             pdata.pop("rollback", None)
+            # the last update's result belongs to the version left: installing it again is a new update
+            pdata.pop("result", None)
+            self._save()
             self._log(panel, f"Rolled back to PanelOS {back}.", back)
         if old is None or old.get("keys") != new.get("keys"):
             if new.get("keys"):
