@@ -52,6 +52,20 @@ pub struct SkiaItemRenderer<'a> {
     frame_time: std::cell::OnceCell<std::time::Instant>,
     redraw_asked: std::cell::Cell<bool>,
     free_baseline: bool,
+    // PanelOS: the tinted copies made before (panelos_tint.rs).
+    tint_cache: &'a SkiaTintCache,
+}
+
+/// PanelOS: tinted copies by the picture they were made from (panelos_tint.rs).
+pub type SkiaTintCache = crate::panelos_tint::TintCache<skia_safe::Image, skia_safe::Image>;
+
+/// PanelOS: the same picture is the same Skia object; the cache entry holds it,
+/// so its address cannot be taken by another image while the entry is kept.
+impl crate::panelos_tint::TintSource for skia_safe::Image {
+    fn same(&self, other: &Self) -> bool {
+        use skia_safe::wrapper::PointerWrapper;
+        std::ptr::eq(self.inner(), other.inner())
+    }
 }
 
 impl<'a> SkiaItemRenderer<'a> {
@@ -71,6 +85,7 @@ impl<'a> SkiaItemRenderer<'a> {
         text_layout_cache: &'a sharedparley::TextLayoutCache,
         box_shadow_cache: &'a SkiaBoxShadowCache,
         motion_cache: &'a crate::panelos_motion::MotionCache, // PanelOS
+        tint_cache: &'a SkiaTintCache,                        // PanelOS
     ) -> Self {
         Self {
             canvas,
@@ -91,6 +106,7 @@ impl<'a> SkiaItemRenderer<'a> {
             frame_time: Default::default(),
             redraw_asked: Default::default(),
             free_baseline: false,
+            tint_cache, // PanelOS
         }
     }
 
@@ -383,6 +399,29 @@ impl<'a> SkiaItemRenderer<'a> {
         .map(|shader| (paint, shader))
     }
 
+    // PanelOS: a copy made before from the same picture with the same brush is
+    // used again (panelos_tint.rs) instead of a new one each time the element's
+    // picture is made again. Only a picture in memory is looked up (its pixels
+    // cannot change; a texture's could). `colorize_image` makes a copy.
+    fn panelos_colorize_image(
+        &mut self,
+        image: skia_safe::Image,
+        colorize_brush: Brush,
+    ) -> Option<skia_safe::Image> {
+        use skia_safe::wrapper::PointerWrapper;
+        if image.is_texture_backed() {
+            return self.colorize_image(image, colorize_brush);
+        }
+        let context =
+            self.canvas.recording_context().map_or(0, |c| std::ptr::from_ref(c.inner()) as usize);
+        // the copy (RGBA8888) and the picture the entry holds
+        let bytes = 2 * 4 * image.width() as usize * image.height() as usize;
+        let tint_cache = self.tint_cache;
+        tint_cache.get_or_make(&image, &colorize_brush, self.scale_factor.get(), context, bytes, || {
+            self.colorize_image(image.clone(), colorize_brush.clone())
+        })
+    }
+
     fn colorize_image(
         &mut self,
         image: skia_safe::Image,
@@ -447,7 +486,7 @@ impl<'a> SkiaItemRenderer<'a> {
                 .and_then(|skia_image| {
                     let brush = item.colorize();
                     if !brush.is_transparent() {
-                        self.colorize_image(skia_image, brush)
+                        self.panelos_colorize_image(skia_image, brush) // PanelOS: used again
                     } else {
                         Some(skia_image)
                     }
@@ -1322,6 +1361,7 @@ impl<'a> LayerRenderer<'a> for SkiaItemRenderer<'a> {
             self.text_layout_cache,
             self.box_shadow_cache,
             self.motion_cache, // PanelOS
+            self.tint_cache,   // PanelOS
         );
         sub_renderer.translate(-bounding_rect.origin.to_vector());
 

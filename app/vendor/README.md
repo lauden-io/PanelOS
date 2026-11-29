@@ -36,8 +36,22 @@ used by the GPU build. Changes:
 - `cached_image.rs` (`panelos_image_counts`, exported from `lib.rs`) and
   `itemrenderer.rs` (`colorize_image`): two counters for the app's development
   frame statistics, the Skia images made from pixels (a picture not in the image
-  cache, uploaded to the GPU again when drawn) and the tinted copies drawn. One
+  cache, uploaded to the GPU again when drawn) and the tinted copies made. One
   atomic add each, nothing else changes.
+- `panelos_tint.rs` (new), used from `itemrenderer.rs` (`panelos_colorize_image`,
+  called by `draw_image_impl` instead of `colorize_image`, and the `tint_cache`
+  next to the other caches) and `lib.rs` (the cache in `SkiaRenderer`, cleared with
+  the other graphics caches): a tinted copy (`colorize`) is made once and used
+  again. The renderer makes an image element's picture again whenever a property
+  it read is marked changed, which for an animated element is every frame even
+  when its picture and colour stay the same (the weather icon's frames), and
+  upstream makes a new tinted copy on the GPU each time. A copy is found again by
+  the Skia image it was made from (the same object, which the entry holds, so no
+  other image can take its address), the exact brush, the scale factor and the
+  GPU context; only pictures in memory are looked up (a texture's pixels could
+  change). At most 32 copies and 4 MiB (a copy and the picture it holds count
+  together), the least recently used go first; a bigger copy is made each time,
+  as upstream. No allocation when a copy is found.
 
 Update: take the same version from crates.io and apply the changes again (each is
 marked with a `PanelOS:` comment; `panelos_motion.rs` is PanelOS's own file).

@@ -39,6 +39,7 @@ mod cached_image;
 mod font_cache;
 mod itemrenderer;
 mod panelos_motion; // PanelOS: moving layers and texts are drawn at their sub-pixel place
+mod panelos_tint; // PanelOS: tinted copies made once and used again
 pub use cached_image::panelos_image_counts; // PanelOS: pictures made and tinted, for frame statistics
 
 #[cfg(skia_backend_software)]
@@ -442,6 +443,7 @@ pub struct SkiaRenderer {
     box_shadow_cache: itemrenderer::SkiaBoxShadowCache,
     text_layout_cache: sharedparley::TextLayoutCache,
     motion_cache: panelos_motion::MotionCache, // PanelOS
+    tint_cache: itemrenderer::SkiaTintCache,   // PanelOS
     rendering_metrics_collector: RefCell<Option<Rc<RenderingMetricsCollector>>>,
     rendering_first_time: Cell<bool>,
     surface: RefCell<Option<Box<dyn Surface>>>,
@@ -493,6 +495,7 @@ impl SkiaRenderer {
             box_shadow_cache: Default::default(),
             text_layout_cache: Default::default(),
             motion_cache: Default::default(), // PanelOS
+            tint_cache: Default::default(),   // PanelOS
             rendering_metrics_collector: Default::default(),
             rendering_first_time: Default::default(),
             surface: Default::default(),
@@ -632,6 +635,7 @@ impl SkiaRenderer {
         self.box_shadow_cache.clear();
         self.text_layout_cache.clear_all();
         self.motion_cache.clear_all(); // PanelOS
+        self.tint_cache.clear(); // PanelOS
     }
 
     /// Reset the surface to a new surface. (destroy the previously set surface if any)
@@ -845,6 +849,7 @@ impl SkiaRenderer {
             &self.text_layout_cache,
             &self.box_shadow_cache,
             &self.motion_cache, // PanelOS
+            &self.tint_cache,   // PanelOS
         );
 
         let scale_factor = ScaleFactor::new(window_inner.scale_factor());
