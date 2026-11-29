@@ -1862,6 +1862,135 @@ fn the_pager_window_frames() {
     assert!(!got.borrow().is_empty() && got.borrow().iter().all(|(w, _)| w == "pop.close"), "{:?}", got.borrow().iter().find(|(w, _)| w != "pop.close"));
 }
 
+/// The ink of the window pager's time blocks (more blocks lit, more ink).
+fn window_blocks_ink(f: &[Rgb8Pixel]) -> usize {
+    (PW_BLOCKS..PW_BLOCKS + 17).map(|y| (96..200).filter(|&x| f[y * 480 + x].r < 90 && f[y * 480 + x].g < 100).count()).sum()
+}
+
+/// Every press of the window pager's keys starts its time again: ▲ and ▼ that step, ▼ onto DISMISS and ▲ off it, and a
+/// press at the first or the last that only buzzes. The time does not run out while one steps to DISMISS; left alone,
+/// the window closes when its time is over.
+#[test]
+fn the_pager_window_keys_start_the_time_again() {
+    let (ui, window, _rx, acts) = pager_window(&[("n_one", "First message", "Short text."), ("n_two", "Second message", "Short too.")], false);
+    let keys = |ui: &AppWindow, k: usize| tap(ui, PW_X + [90.0, 188.0, 287.0][k], PW_Y + 241.0 + 24.5);
+    let (up, down) = (0, 2);
+    ui.set_pop_seconds(4.0);
+    // ▲ at the first (a buzz), ▼ onto DISMISS, ▲ off it, ▼ onto it again, ▼ on to the second, ▼ onto its DISMISS, ▼ at the
+    // last (a buzz): 3 s after each, the window is still there, its blocks lit again by each press
+    let presses = [(up, "First message"), (down, "First message"), (up, "First message"), (down, "First message"), (down, "Second message"),
+        (down, "Second message"), (down, "Second message")];
+    keys(&ui, up);
+    run(3000);
+    for (i, (k, title)) in presses.into_iter().enumerate().skip(1) {
+        let before = window_blocks_ink(&frame(&window));
+        keys(&ui, k);
+        run(100);
+        let f = frame(&window);
+        if i == 1 {
+            keep(&f, "pager-window-time-again");
+        }
+        let after = window_blocks_ink(&f);
+        assert!(after > before, "press {i}: the blocks' ink {before} → {after}, the time not started again");
+        run(2900);
+        assert!(ui.get_pop_on(), "press {i}: the time ran out");
+        assert_eq!(ui.get_pop_note().title.as_str(), title, "press {i}");
+    }
+    assert!(!take(&acts).iter().any(|a| a.starts_with("pop.timeout")));
+    // left alone: closed when the 4 s are over, the notification left unread (the test's clock moves in 16 ms steps, so
+    // the window's 50 ms time steps come every 64 ms: its 4 s take about 5 s here)
+    run(4000);
+    assert!(!ui.get_pop_on(), "the window stayed");
+    assert!(take(&acts).iter().any(|a| a.starts_with("pop.timeout")));
+}
+
+/// A PanelOS notification sent with "until answered" waits in the window until it is answered, also with the panel's
+/// Until answered setting off: no time, a tap beside it only nudges it, and it comes to the front of the window. Once it
+/// is answered the window's other notifications have their time again.
+#[test]
+fn a_notification_sent_until_answered_waits_in_the_window() {
+    let (ui, _window, rx, acts) = info_page(0, "graphite", &[]);
+    ui.set_page(0);
+    run(400);
+    let created = crate::pages::now() - 60;
+    let note = |id: &str, until: bool| {
+        serde_json::json!({ "id": id, "title": format!("Note {id}"), "message": "Someone is at the front door.", "created": created, "until_answered": until })
+    };
+    // the panel's setting off, 3 s
+    ui.set_pop_until(false);
+    ui.set_pop_seconds(3.0);
+    // a notification without it: the window has its time
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("b", false)] }));
+    crate::info::pop(&ui, Some("po:b"));
+    run(500);
+    assert!(ui.get_pop_on() && !ui.get_pop_held());
+    // one sent until answered comes to the front and holds the window
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("a", true), note("b", false)] }));
+    crate::info::pop(&ui, Some("po:a"));
+    run(300);
+    assert!(ui.get_pop_held(), "the window does not wait for it");
+    assert_eq!((ui.get_pop_note().title.as_str(), ui.get_pop_index(), ui.get_pop_count()), ("Note a", 0, 2));
+    run(5000);
+    assert!(ui.get_pop_on(), "its time ran out");
+    // a tap beside it only nudges it
+    take(&acts);
+    tap(&ui, 240.0, 470.0);
+    run(500);
+    assert!(take(&acts).is_empty());
+    assert!(ui.get_pop_on());
+    // OK answers it (read, the integration told): on to the other one, which has its time again
+    crate::info::pop_act(&ui, "pop.ok", "");
+    run(300);
+    let (answers, _) = own_answers(&rx);
+    assert!(answers.iter().any(|(id, answer, _)| id == "a" && answer == "ok"), "{answers:?}");
+    assert_eq!(ui.get_pop_note().title.as_str(), "Note b");
+    assert!(!ui.get_pop_held());
+    run(2000);
+    assert!(ui.get_pop_on());
+    // (on the test's clock of 16 ms steps its 3 s take about 4 s)
+    run(3000);
+    assert!(!ui.get_pop_on(), "the other one's time did not run");
+    // the panel's setting on: the window waits for every notification (as before)
+    ui.set_pop_until(true);
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("c", false)] }));
+    crate::info::pop(&ui, Some("po:c"));
+    run(5000);
+    assert!(ui.get_pop_on() && !ui.get_pop_held());
+}
+
+/// Dismiss on a message that is not the last shows the next one in its place with its full time, in every look (before,
+/// it had what was left of the dismissed one's time).
+#[test]
+fn the_message_after_a_dismissed_one_has_its_full_time() {
+    let (ui, _window, _rx, _acts) = info_page(0, "graphite", &[("n_1", "One", "First text."), ("n_2", "Two", "Second text."), ("n_3", "Three", "Third text.")]);
+    ui.set_page(0);
+    run(400);
+    for look in 0..4 {
+        ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", look)])));
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info", "variant": look }] }));
+            crate::info::refresh(&ui, s);
+        });
+        ui.set_pop_until(false);
+        ui.set_pop_seconds(3.0);
+        for id in ["n_1", "n_2", "n_3"] {
+            crate::info::pop(&ui, Some(id));
+        }
+        // (on the test's clock of 16 ms steps the window's 3 s take about 4 s)
+        run(2500);
+        assert!(ui.get_pop_on(), "look {look}");
+        let first = ui.get_pop_note().title.to_string();
+        crate::info::pop_act(&ui, "pop.dismiss", "");
+        run(100);
+        assert_eq!(ui.get_pop_index(), 0, "look {look}");
+        assert_ne!(ui.get_pop_note().title.to_string(), first, "look {look}");
+        run(2400);
+        assert!(ui.get_pop_on(), "look {look}: the next one had only what was left of the time");
+        run(2500);
+        assert!(!ui.get_pop_on(), "look {look}: its time did not run out");
+    }
+}
+
 /// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
 fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
     let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;

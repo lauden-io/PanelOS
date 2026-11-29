@@ -293,7 +293,8 @@ export component AppWindow inherits Window {
     in property <int> pop-index;
     in property <int> pop-count;
     in property <int> pop-look;                // the notifications page's look: 0 plain, 1 fridge, 2 pager, 3 TV news
-    in property <bool> pop-until;              // until answered
+    in property <bool> pop-until;              // until answered (the panel's setting)
+    in property <bool> pop-held;               // a notification in the window asks to stay until answered
     // an update waits for its restart: the panel's card (src/restart_card.rs), and the restart's fade to black
     in property <bool> restart-on;
     in property <int> restart-step;            // 0 the question, 1 the day and time
@@ -1749,7 +1750,7 @@ export component AppWindow inherits Window {
     }
     // the new-notification window (30), in the notifications page's look
     NotifWindow { x: 0; y: 0; width: root.width; height: root.height;
-        on: root.pop-on; notes: root.pop-notes; index: root.pop-index; count: root.pop-count; look: root.pop-look; until: root.pop-until;
+        on: root.pop-on; notes: root.pop-notes; index: root.pop-index; count: root.pop-count; look: root.pop-look; until: root.pop-until || root.pop-held;
         seconds: root.pop-seconds; minute: root.info-minute; pager: root.pop-pager; led: root.info-pager-led; }
     // an update waits for its restart: placed and dimmed as the new-notification window
     RestartCard { x: 0; y: 0; width: root.width; height: root.height;

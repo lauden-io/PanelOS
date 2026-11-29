@@ -660,12 +660,18 @@ fn actions(n: &Note) -> Vec<String> {
     a
 }
 
+/// A PanelOS notification sent with "until answered" that is not answered yet (OK, a button or Dismiss on the panel):
+/// the window waits for it as with the panel's Until answered setting.
+fn holds(note: &Note) -> bool {
+    note.until && note.unread
+}
+
 /// A new notification in the window (the panel's "window" setting): it joins the window if it is up (with
-/// "until answered" the newest comes to the front); None closes the window.
+/// "until answered", the panel's or its own, the newest comes to the front); None closes the window.
 pub fn pop(ui: &AppWindow, id: Option<&str>) {
     match id {
         Some(id) => {
-            let until = ui.get_pop_until();
+            let until = ui.get_pop_until() || NOTES.with(|n| n.borrow().get(id).is_some_and(holds));
             let open = ui.get_pop_on();
             WIN.with(|w| {
                 let mut w = w.borrow_mut();
@@ -689,6 +695,7 @@ pub fn pop(ui: &AppWindow, id: Option<&str>) {
             WIN.with(|w| w.borrow_mut().clear());
             WIN_AT.with(|a| a.set(0));
             ui.set_pop_on(false);
+            ui.set_pop_held(false);
         }
     }
 }
@@ -718,7 +725,16 @@ fn show_window(ui: &AppWindow) {
         if ui.get_pop_on() {
             ui.set_pop_on(false);
         }
+        ui.set_pop_held(false);
         return;
+    }
+    // until answered while one of its notifications asks for it and is not answered yet (or the panel's setting is on)
+    let held = NOTES.with(|n| {
+        let n = n.borrow();
+        ids.iter().any(|id| n.get(id).is_some_and(holds))
+    });
+    if ui.get_pop_held() != held {
+        ui.set_pop_held(held);
     }
     let at = WIN_AT.with(|a| a.get()).min(ids.len() - 1);
     WIN_AT.with(|a| a.set(at));
