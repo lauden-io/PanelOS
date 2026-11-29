@@ -1931,6 +1931,39 @@ fn a_notification_sent_until_answered_waits_in_the_window() {
     assert!(ui.get_pop_on() && !ui.get_pop_held());
 }
 
+/// Dismiss on a message that is not the last shows the next one in its place with its full time, in every look (before,
+/// it had what was left of the dismissed one's time).
+#[test]
+fn the_message_after_a_dismissed_one_has_its_full_time() {
+    let (ui, _window, _rx, _acts) = info_page(0, "graphite", &[("n_1", "One", "First text."), ("n_2", "Two", "Second text."), ("n_3", "Three", "Third text.")]);
+    ui.set_page(0);
+    run(400);
+    for look in 0..4 {
+        ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("home", 0), crate::pages::plain_slot("info", look)])));
+        crate::with_state(|s| {
+            s.panel_config = Some(serde_json::json!({ "pages": [{ "kind": "home" }, { "kind": "info", "variant": look }] }));
+            crate::info::refresh(&ui, s);
+        });
+        ui.set_pop_until(false);
+        ui.set_pop_seconds(3.0);
+        for id in ["n_1", "n_2", "n_3"] {
+            crate::info::pop(&ui, Some(id));
+        }
+        // (on the test's clock of 16 ms steps the window's 3 s take about 4 s)
+        run(2500);
+        assert!(ui.get_pop_on(), "look {look}");
+        let first = ui.get_pop_note().title.to_string();
+        crate::info::pop_act(&ui, "pop.dismiss", "");
+        run(100);
+        assert_eq!(ui.get_pop_index(), 0, "look {look}");
+        assert_ne!(ui.get_pop_note().title.to_string(), first, "look {look}");
+        run(2400);
+        assert!(ui.get_pop_on(), "look {look}: the next one had only what was left of the time");
+        run(2500);
+        assert!(!ui.get_pop_on(), "look {look}: its time did not run out");
+    }
+}
+
 /// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
 fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
     let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;

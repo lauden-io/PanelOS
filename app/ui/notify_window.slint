@@ -50,6 +50,9 @@ export component NotifWindow inherits Rectangle {
         root.last-index = root.index; root.el = 0;
     }
     changed n => { root.cur-n = root.n; }
+    // another message shown in the same place (the next after a Dismiss, a new one in front) has its full time too
+    property <string> shown-key: root.n.title + "|" + root.n.message;
+    changed shown-key => { root.el = 0; }
     init => { root.cur-n = root.n; }
     Timer { interval: 700ms; running: root.stepping; triggered => { root.stepping = false; } }
     property <float> stt: root.stepping ? (animation-tick() - root.st-t0) / 1ms : 100000;
