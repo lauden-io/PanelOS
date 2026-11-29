@@ -346,7 +346,8 @@ pub fn due(s: &mut crate::UiState) -> Option<Ring> {
                 alarm: a.key(),
                 time: hm(a.h, a.m),
                 hour: a.h as f32 + a.m as f32 / 60.0,
-                label: if a.label.is_empty() { "Alarm".to_string() } else { a.label.clone() },
+                // an alarm without a name rings without one: its ring line shows in the name's place
+                label: a.label.clone(),
                 tone: a.ring_tone(),
             });
             if once {

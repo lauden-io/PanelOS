@@ -720,6 +720,33 @@ fn the_plain_alarm_line_moves_up_into_the_label_place_when_there_is_no_label() {
     crate::stop_ringing(&ui, "tap");
 }
 
+#[test]
+fn an_alarm_without_a_name_rings_with_its_line_in_every_look() {
+    let (ui, _window) = ring_page(0);
+    for (look, place) in RING_PLACES.iter().enumerate() {
+        set_alarm_look(&ui, look as i32);
+        // an alarm without a name at this minute, every day (a one-off would save the settings), rung as the clock's
+        // tick rings it (the minute may turn once meanwhile)
+        let ring = (0..2).find_map(|_| {
+            let t = crate::pages::now();
+            let hm = |f: &str| crate::pages::local_format(t, f).parse::<i32>().unwrap_or(0);
+            let alarm = crate::alarms::Alarm { h: hm("%H"), m: hm("%M"), days: [true; 7], on: true, ..Default::default() };
+            crate::with_state(|s| {
+                s.settings.alarms = vec![alarm];
+                crate::alarms::due(s)
+            })
+        });
+        let r = ring.expect("the alarm of this minute did not ring");
+        assert_eq!(r.label, "", "look {look}");
+        crate::with_state(|s| crate::ring_alarm(&ui, s, r.alarm, r.time, r.label, r.tone, r.hour));
+        run(100);
+        assert_eq!(ui.get_timers_ring_label().as_str(), "");
+        assert!(crate::texts::list(place).contains(&ring_line(&ui)), "look {look}: no line of {place}");
+        crate::stop_ringing(&ui, "tap");
+        run(500);
+    }
+}
+
 /// The pixel on the 24-hour dial's ring (centre 240, `cy`) at hour `h` (0 at the bottom, 6 on the left), `r` px out.
 fn on_dial(buffer: &[Rgb8Pixel], cy: f32, h: f32, r: f32) -> Rgb8Pixel {
     let a = (h / 24.0 * 360.0 + 180.0).to_radians();
