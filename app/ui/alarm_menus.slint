@@ -729,8 +729,9 @@ export component AlarmRing inherits Rectangle {
             horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
         if root.label != "": Text { x: 0; y: 214px; width: 480px; height: 24px; text: root.line; font-size: 16px; color: sky.ink.with-alpha(0.75);
             horizontal-alignment: center; vertical-alignment: center; }
-        RingButtons { stop-y: 330px; stop-bg: sky.bright ? #101114 : #F5F3EE; stop-ink: sky.bright ? #F5F3EE : #101114;
-            snooze-bg: sky.bright ? #10111426 : #F5F3EE2e; snooze-ink: sky.ink; }
+        // the buttons sit on the hills, which stay dark in the dark theme: they follow the theme, not the sky
+        RingButtons { stop-y: 330px; stop-bg: Theme.dark ? #F5F3EE : #101114; stop-ink: Theme.dark ? #101114 : #F5F3EE;
+            snooze-bg: Theme.dark ? #F5F3EE2e : #10111426; snooze-ink: Theme.dark ? #F5F3EE : #101114; }
     }
 
     // 3 clock radio: the display blinks the alarm time (500 ms), the snooze bar turns Signal and pulses, sound rings grow
