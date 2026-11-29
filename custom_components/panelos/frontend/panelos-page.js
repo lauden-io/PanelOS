@@ -1897,6 +1897,8 @@ class PanelOSPage extends HTMLElement {
   async _saveAlarms(p, list, { toast = null, undo = null } = {}) {
     const clean = list.slice(0, ALARMS_MAX).map((a) => ({
       h: a.h, m: a.m, days: [...a.days], label: a.label || "", on: Boolean(a.on), tone: a.tone || "auto", tone_name: a.tone_name || "",
+      // the sound picked in the panel's editor goes back with the alarm
+      ...(Number.isInteger(a.sound) ? { sound: a.sound } : {}),
     }));
     const before = p.alarms;
     p.alarms = clean;

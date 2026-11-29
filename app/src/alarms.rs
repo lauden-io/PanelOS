@@ -121,8 +121,14 @@ impl Alarm {
             }
         }
         let tone = v["tone"].as_str().unwrap_or("auto").chars().take(120).collect::<String>();
-        // a designed sound keeps the editor's chip on it
-        let sound = tone.strip_prefix("lib:").and_then(|id| crate::sounds::LIB[..6].iter().position(|x| *x == id)).map(|i| i as i32).unwrap_or(2);
+        // a designed sound keeps the editor's chip on it; with another sound the editor's own pick comes back as it was
+        // reported (`sound`)
+        let sound = tone
+            .strip_prefix("lib:")
+            .and_then(|id| crate::sounds::LIB[..6].iter().position(|x| *x == id))
+            .map(|i| i as i32)
+            .or_else(|| v["sound"].as_i64().filter(|n| (0..6).contains(n)).map(|n| n as i32))
+            .unwrap_or(2);
         Some(Self {
             h,
             m,
@@ -346,7 +352,8 @@ pub fn due(s: &mut crate::UiState) -> Option<Ring> {
                 alarm: a.key(),
                 time: hm(a.h, a.m),
                 hour: a.h as f32 + a.m as f32 / 60.0,
-                label: if a.label.is_empty() { "Alarm".to_string() } else { a.label.clone() },
+                // an alarm without a name rings without one: its ring line shows in the name's place
+                label: a.label.clone(),
                 tone: a.ring_tone(),
             });
             if once {
@@ -691,5 +698,21 @@ mod tests {
         assert_eq!(AlarmKey::from_integration(&v), Some(a.key()));
         assert_eq!(AlarmKey::from_integration(&serde_json::json!({"m": 45, "label": "Work"})), None);
         assert_ne!(AlarmKey::from_integration(&serde_json::json!({"h": 6, "m": 45, "days": WEEKDAYS})), Some(a.key()));
+    }
+
+    #[test]
+    fn the_editors_sound_comes_back_from_the_integration() {
+        let take = |v: serde_json::Value| Alarm::from_integration(&v).map(|a| a.sound);
+        // a designed sound names its chip; another sound keeps the editor's pick as reported; none or out of range: Birds
+        assert_eq!(take(serde_json::json!({"h": 6, "m": 45, "tone": "lib:bell", "sound": 0})), Some(3));
+        assert_eq!(take(serde_json::json!({"h": 6, "m": 45, "tone": "own:rooster.mp3", "sound": 4})), Some(4));
+        assert_eq!(take(serde_json::json!({"h": 6, "m": 45, "tone": "auto"})), Some(2));
+        assert_eq!(take(serde_json::json!({"h": 6, "m": 45, "tone": "auto", "sound": 9})), Some(2));
+        // the panel's own report goes back unchanged
+        let mut a = alarm(6, 45, WEEKDAYS, "Work", true);
+        a.sound = 5;
+        a.tone = "ma:library://playlist/7".into();
+        let back = Alarm::from_integration(&serde_json::to_value(&reported(&[a.clone()])[0]).unwrap()).unwrap();
+        assert_eq!(back, a);
     }
 }
