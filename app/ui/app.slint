@@ -580,6 +580,8 @@ export component AppWindow inherits Window {
     in property <[TimerItem]> timers-list;
     in property <bool> timers-ringing;
     in property <string> timers-ring-label;
+    // the ring's line under the time (text.pak), picked when it starts to ring and kept until it stops
+    in property <string> timers-ring-line;
     in property <float> timers-ring-over;
     in property <float> timers-pulse;
     // each timers page's own tab, functions, looks and colours, and its timers in its colours
@@ -1312,7 +1314,7 @@ export component AppWindow inherits Window {
                     sw-look: root.timers-inst[slot.n].sw-look; alarm-look: root.timers-inst[slot.n].alarm-look;
                     now-h: root.clock.hh.to-float() + root.clock.mm.to-float() / 60; now-s: root.clock-sec; next-h: root.timers-next-h; next-in: root.timers-next-in; next-time: root.timers-next-time; next-label: root.timers-next-label; dawn-from: root.timers-dawn-from;
                     sunrise-h: root.timers-sunrise-h; sunset-h: root.timers-sunset-h;
-                    ring-alarm: root.timers-ring-alarm; ring-time: root.timers-ring-time; ring-tint: root.timers-ring-tint; settings: root.timers-settings && root.page == i;
+                    ring-alarm: root.timers-ring-alarm; ring-time: root.timers-ring-time; ring-line: root.timers-ring-line; ring-tint: root.timers-ring-tint; settings: root.timers-settings && root.page == i;
                     colourful: root.timers-inst[slot.n].colourful; alarm-on: root.timers-inst[slot.n].alarm-on; timer-on: root.timers-inst[slot.n].timer-on;
                     watch-on: root.timers-inst[slot.n].watch-on;
                     next-tint: root.timers-next-tint; watch-tint: root.timers-watch-tint;

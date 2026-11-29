@@ -2185,7 +2185,39 @@ fn ring_timer(ui: &AppWindow, s: &mut UiState, name: String, tint: slint::Color)
     ui.set_timers_ring_alarm(false);
     s.ringing_alarm = None;
     ui.set_timers_ring_label(name.into());
+    ui.set_timers_ring_line(ring_line(ui, false).into());
     ui.set_timers_ringing(true);
+}
+
+/// The line under a ring's time: a fresh one from its place in the text pack (the timer's, or the place of the alarm
+/// look it rings in), picked when it starts to ring and kept until it stops. A place without lines: a timer shows
+/// "Time's up", an alarm no line.
+fn ring_line(ui: &AppWindow, alarm: bool) -> String {
+    let place = if alarm {
+        match ring_look(ui) {
+            1 => "ring.alarm.bell",
+            2 => "ring.alarm.sunrise",
+            3 => "ring.alarm.radio",
+            4 => "ring.alarm.dial",
+            _ => "ring.alarm.plain",
+        }
+    } else {
+        "ring.timer"
+    };
+    let line = texts::fresh(place);
+    if line.is_empty() && !alarm {
+        "Time's up".into()
+    } else {
+        line
+    }
+}
+
+/// The alarm look of the timers page a ring shows on: the one `visit_page` goes to (the page on screen when it is a
+/// timers page, else the first one; a temporary page has the first row).
+fn ring_look(ui: &AppWindow) -> i32 {
+    let slots: Vec<PageSlot> = ui.get_pages().iter().collect();
+    let n = pages::acting_slot(&slots, ui.get_page().max(0) as usize, "timers").map_or(0, |i| slots[i].n.max(0) as usize);
+    ui.get_timers_inst().row_data(n).map_or(0, |d| d.alarm_look)
 }
 
 /// A timer started on the panel (a quick start or one of one's own): Home Assistant's timer of the panel (voice
@@ -2449,6 +2481,7 @@ fn ring_alarm(ui: &AppWindow, s: &mut UiState, alarm: alarms::AlarmKey, time: St
     // the alarm looks draw the ringing time themselves (the radio's LED, the dial's hand)
     ui.set_timers_ring_h(hour);
     ui.set_timers_ring_label(label.into());
+    ui.set_timers_ring_line(ring_line(ui, true).into());
     ui.set_timers_ringing(true);
     RANG.with(|r| r.set(true));
 }

@@ -537,6 +537,189 @@ fn a_settings_change_during_a_ring_keeps_the_last_temporary_page_on_screen() {
     assert_eq!(kinds(&ui), ["home", "music"]);
 }
 
+// ---------------------------------------------------------------- the line under a ring's time
+
+/// The text pack's place of the ring line for each alarm look (0 plain … 4 24-hour dial).
+const RING_PLACES: [&str; 5] = ["ring.alarm.plain", "ring.alarm.bell", "ring.alarm.sunrise", "ring.alarm.radio", "ring.alarm.dial"];
+
+/// The app on its one timers page, the alarms in the look `look`.
+fn ring_page(look: i32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
+    let (ui, window) = start();
+    crate::STATE.with(|s| *s.borrow_mut() = Some(test_state()));
+    ui.set_pages(ModelRc::new(VecModel::from(vec![crate::pages::plain_slot("timers", 0)])));
+    ui.set_page(0);
+    set_alarm_look(&ui, look);
+    run(50);
+    (ui, window)
+}
+
+fn set_alarm_look(ui: &AppWindow, look: i32) {
+    let row = crate::TimersInst { ready: true, mode: 0, alarm_on: true, timer_on: true, watch_on: true, alarm_look: look, ..Default::default() };
+    ui.set_timers_inst(ModelRc::new(VecModel::from(vec![row])));
+}
+
+/// An alarm (named `label`, on the panel's list) rings as when its minute comes.
+fn ring_an_alarm(ui: &AppWindow, label: &str) {
+    let alarm = crate::alarms::Alarm { h: 7, m: 0, label: label.into(), ..Default::default() };
+    crate::with_state(|s| {
+        s.settings.alarms = vec![alarm.clone()];
+        crate::ring_alarm(ui, s, alarm.key(), "07:00".into(), alarm.label.clone(), alarm.ring_tone(), 7.0);
+    });
+    crate::update_clock(ui);
+    run(100);
+}
+
+fn ring_a_timer(ui: &AppWindow) {
+    crate::with_state(|s| crate::ring_timer(ui, s, "Tea".into(), slint::Color::from_rgb_u8(255, 200, 0)));
+    crate::update_clock(ui);
+    run(100);
+}
+
+fn ring_line(ui: &AppWindow) -> String {
+    ui.get_timers_ring_line().to_string()
+}
+
+/// The ring goes on for `secs` more: the clock's ticks and the frames in between.
+fn rings_on(ui: &AppWindow, secs: u64) {
+    crate::with_state(|s| s.ringing = Some(ago(secs)));
+    crate::update_clock(ui);
+    run(500);
+}
+
+/// Rows with the ring line's light writing (#ffffffcc) between x 24 and 456.
+fn light_rows(buffer: &[Rgb8Pixel], y0: usize, y1: usize) -> usize {
+    (y0..y1).filter(|&y| (24..456).any(|x| buffer[y * 480 + x].r > 190 && buffer[y * 480 + x].g > 190 && buffer[y * 480 + x].b > 190)).count()
+}
+
+#[test]
+fn a_ring_takes_its_line_from_its_place_and_keeps_it_while_it_rings() {
+    let (ui, _window) = ring_page(0);
+    // an alarm in each look: a line of its look's place, the same one until it stops
+    for (look, place) in RING_PLACES.iter().enumerate() {
+        set_alarm_look(&ui, look as i32);
+        ring_an_alarm(&ui, "");
+        let line = ring_line(&ui);
+        assert!(crate::texts::list(place).contains(&line), "look {look}: {line:?} is not a line of {place}");
+        for secs in [5, 20, 45] {
+            rings_on(&ui, secs);
+            assert!(ui.get_timers_ringing());
+            assert_eq!(ring_line(&ui), line, "look {look}, {secs} s");
+        }
+        crate::stop_ringing(&ui, "tap");
+        run(500);
+    }
+    // a timer: a line of the timers' place, kept while its overrun counts
+    ring_a_timer(&ui);
+    let line = ring_line(&ui);
+    assert!(crate::texts::list("ring.timer").contains(&line), "{line:?} is not a line of ring.timer");
+    for secs in [3, 30, 59] {
+        rings_on(&ui, secs);
+        assert_eq!(ring_line(&ui), line, "timer, {secs} s");
+    }
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    // a snoozed alarm rings again with a new line of its place, kept again
+    set_alarm_look(&ui, 2);
+    ring_an_alarm(&ui, "Work");
+    let first = ring_line(&ui);
+    crate::ring_more(&ui);
+    run(500);
+    assert!(!ui.get_timers_ringing());
+    crate::with_state(|s| {
+        if let Some(sn) = s.snooze.as_mut() {
+            sn.at = std::time::Instant::now();
+        }
+    });
+    crate::update_clock(&ui);
+    run(100);
+    assert!(ui.get_timers_ringing() && ui.get_timers_ring_alarm());
+    let again = ring_line(&ui);
+    assert!(crate::texts::list("ring.alarm.sunrise").contains(&again), "{again:?} is not a line of ring.alarm.sunrise");
+    assert_ne!(again, first, "the snoozed ring showed the line of its first ring again");
+    rings_on(&ui, 30);
+    assert_eq!(ring_line(&ui), again);
+    crate::stop_ringing(&ui, "tap");
+}
+
+#[test]
+fn a_ring_place_shows_every_line_before_one_comes_again() {
+    let (ui, _window) = ring_page(0);
+    for (place, alarm) in [("ring.timer", false), ("ring.alarm.plain", true)] {
+        let all = crate::texts::list(place);
+        let ring = |ui: &AppWindow| {
+            if alarm {
+                ring_an_alarm(ui, "");
+            } else {
+                ring_a_timer(ui);
+            }
+            let line = ring_line(ui);
+            crate::stop_ringing(ui, "tap");
+            run(100);
+            line
+        };
+        let mut seen = Vec::new();
+        for _ in 0..all.len() {
+            let line = ring(&ui);
+            assert!(!seen.contains(&line), "{place}: {line:?} came again after {} of {} lines", seen.len(), all.len());
+            seen.push(line);
+        }
+        assert!(all.iter().all(|l| seen.contains(l)), "{place}: not every line was shown");
+        // used up: the next ring starts over with any of them
+        assert!(all.contains(&ring(&ui)), "{place}: no line after it was used up");
+    }
+}
+
+#[test]
+fn without_its_place_a_timer_rings_with_times_up_and_an_alarm_with_no_line() {
+    crate::texts::TEST_MISSING.with(|m| {
+        m.borrow_mut().extend(RING_PLACES.iter().chain(["ring.timer"].iter()).map(|p| p.to_string()));
+    });
+    let (ui, window) = ring_page(0);
+    ring_a_timer(&ui);
+    assert_eq!(ring_line(&ui), "Time's up");
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    for look in 0..5 {
+        set_alarm_look(&ui, look);
+        ring_an_alarm(&ui, "");
+        assert_eq!(ring_line(&ui), "", "look {look}");
+        crate::stop_ringing(&ui, "tap");
+        run(500);
+    }
+    // the plain alarm without a label and without a line: nothing under the time
+    set_alarm_look(&ui, 0);
+    ring_an_alarm(&ui, "");
+    frame(&window);
+    run(1500);
+    let f = frame(&window);
+    keep(&f, "ring-plain-no-line");
+    assert_eq!(light_rows(&f, 204, 290), 0, "writing under the time");
+    crate::stop_ringing(&ui, "tap");
+}
+
+#[test]
+fn the_plain_alarm_line_moves_up_into_the_label_place_when_there_is_no_label() {
+    let (ui, window) = ring_page(0);
+    // no label: the line in the label's place (y 214–240), nothing under it
+    ring_an_alarm(&ui, "");
+    frame(&window);
+    run(1500);
+    let f = frame(&window);
+    keep(&f, "ring-plain-line-up");
+    assert!(light_rows(&f, 216, 238) >= 8, "no line in the label's place");
+    assert_eq!(light_rows(&f, 252, 290), 0, "writing under the label's place");
+    crate::stop_ringing(&ui, "tap");
+    run(500);
+    // a label: the line under it (y 250–276)
+    ring_an_alarm(&ui, "Work");
+    frame(&window);
+    run(1500);
+    let f = frame(&window);
+    keep(&f, "ring-plain-line-label");
+    assert!(light_rows(&f, 252, 274) >= 8, "no line under the label");
+    crate::stop_ringing(&ui, "tap");
+}
+
 // ---------------------------------------------------------------- an alarm with music from Music Assistant
 
 const MUSIC_TONE: &str = "ma:library://playlist/198";

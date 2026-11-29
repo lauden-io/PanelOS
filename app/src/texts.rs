@@ -37,7 +37,17 @@ fn all() -> &'static HashMap<String, Vec<String>> {
 
 /// Every line of a place (empty if the place is unknown).
 pub fn list(place: &str) -> &'static [String] {
+    #[cfg(test)]
+    if TEST_MISSING.with(|m| m.borrow().iter().any(|p| p == place)) {
+        return &[];
+    }
     all().get(place).map(Vec::as_slice).unwrap_or(&[])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Places a test takes out of the pack (its thread only): they read as a pack without them.
+    pub static TEST_MISSING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The placeholders a line may hold: "{year}" is this year ("{wake}" and "{ROOM}" are filled where the wake
@@ -130,5 +140,15 @@ mod tests {
     fn pack_reads() {
         assert!(!super::list("set.title").is_empty());
         assert!(super::list("load.lines").len() >= 14);
+    }
+
+    #[test]
+    fn every_ring_view_has_a_place_of_at_least_20_different_lines() {
+        for place in ["ring.alarm.plain", "ring.alarm.bell", "ring.alarm.sunrise", "ring.alarm.radio", "ring.alarm.dial", "ring.timer"] {
+            let lines = super::list(place);
+            assert!(lines.len() >= 20, "{place}: {} lines", lines.len());
+            let mut seen = std::collections::HashSet::new();
+            assert!(lines.iter().all(|l| !l.trim().is_empty() && !l.contains('{') && seen.insert(l)), "{place}: an empty, filled or repeated line");
+        }
     }
 }
