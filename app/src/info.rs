@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::draw::{self, Job};
 use crate::pages::{now, parse_iso};
-use crate::{icons, texts, with_state, AppWindow, InfoNote};
+use crate::{icons, texts, with_state, AppWindow, InfoNote, NoteMark};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Note {
@@ -607,19 +607,30 @@ fn note_row_with(n: &Note, look: i32, big: bool, id: Option<&str>) -> InfoNote {
     let title = if n.title.is_empty() { "Home Assistant".to_string() } else { n.title.clone() };
     let when = ago(n.created);
     let picture = id.and_then(|id| PICTURES.with(|p| p.borrow().get(id).cloned()));
-    // the fridge look: the note drawn by the app (seeded by its text, so it keeps its colour and tilt)
-    let paper = if look == 1 {
-        draw::get(Job::Fridge {
-            title: title.clone(),
-            message: n.message.clone(),
-            foot: format!("Home Assistant · {when}"),
-            level: n.level,
-            seed: draw::seed(&format!("{title}\n{}", n.message)),
-            big,
-        })
+    // the fridge look: the note drawn by the app (seeded by its text, so it keeps its colour and tilt); the big one (the
+    // window's, the opened one) with Dismiss and OK, or Dismiss and the notification's own buttons, written on it.
+    // (Without the drawn pictures, a build without Skia, the marks keep their places on the undrawn note.)
+    let job = Job::Fridge {
+        title: title.clone(),
+        message: n.message.clone(),
+        foot: format!("Home Assistant · {when}"),
+        level: n.level,
+        seed: draw::seed(&format!("{title}\n{}", n.message)),
+        big,
+        buttons: if big { n.buttons.clone() } else { Vec::new() },
+    };
+    let note = if big && (look == 1 || !draw::AVAILABLE) {
+        draw::get_marked(job)
+    } else if look == 1 {
+        draw::Marked { paper: draw::get(job), ..Default::default() }
     } else {
         Default::default()
     };
+    let marks: Vec<NoteMark> = note
+        .marks
+        .iter()
+        .map(|m| NoteMark { pic: m.pic.clone(), x: m.at.x, y: m.at.y, w: m.at.w, up: m.at.up, down: m.at.down })
+        .collect();
     InfoNote {
         title: title.into(),
         message: n.message.clone().into(),
@@ -631,7 +642,11 @@ fn note_row_with(n: &Note, look: i32, big: bool, id: Option<&str>) -> InfoNote {
         has_image: picture.is_some(),
         actions: crate::pages::new_model("InfoNote.actions", actions(n).into_iter().map(slint::SharedString::from).collect::<Vec<_>>()),
         unread: n.unread,
-        paper,
+        paper: note.paper,
+        paper_w: note.w,
+        paper_h: note.h,
+        note_h: note.note_h,
+        marks: crate::pages::new_model("InfoNote.marks", marks),
     }
 }
 
@@ -858,6 +873,7 @@ pub fn refresh(ui: &AppWindow, _s: &mut crate::UiState) {
             level: 0,
             seed: 4242,
             big: false,
+            buttons: Vec::new(),
         }));
     }
     // the pager's and the news look's lines (their clock follows the panel's, `info-minute`); the pager's body and the

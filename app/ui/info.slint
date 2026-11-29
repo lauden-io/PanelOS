@@ -9,6 +9,18 @@
 import { Theme, Act, Words, Clock } from "theme.slint";
 import { Icon, GlowText, Crawl, Dropdown, Segmented, TextButton, MenuHost, PageMenu, TapArea } from "widgets.slint";
 
+// A mark written on the big fridge note (Dismiss, OK or one of the notification's own buttons): its picture, turned with
+// the note, its centre in the note's picture and its touch box round it (`w` wide, `up` above and `down` below the
+// centre), in the picture's px.
+export struct NoteMark {
+    pic: image,
+    x: float,
+    y: float,
+    w: float,
+    up: float,
+    down: float,
+}
+
 export struct InfoNote {
     title: string,
     message: string,
@@ -21,6 +33,12 @@ export struct InfoNote {
     actions: [string],     // up to three buttons, set in HA
     unread: bool,
     paper: image,          // fridge look: the note as the app draws it (post-it, handwriting, magnet, tilt)
+    // the big note (the window's, the opened one): its picture's size, the note's own height in it and its marks, in
+    // the order of the actions
+    paper-w: float,
+    paper-h: float,
+    note-h: float,
+    marks: [NoteMark],
 }
 
 // An active status screen (or the critical alert) on the notifications page, with the status's own words, picture and
@@ -396,6 +414,42 @@ component FridgeSign inherits Rectangle {
     TouchArea { enabled: !root.s.critical; clicked => { Act.act("info.status", root.s.id); } }
 }
 
+// A mark on the big note as a button: pressed, it squashes like the label maker's tape button, then acts. Its box is
+// the touch box; `sx`, `sy` the note's scale on the screen.
+component NoteMarkButton inherits Rectangle {
+    in property <NoteMark> m;
+    in property <float> sx: 1;
+    in property <float> sy: 1;
+    in property <bool> live: true;
+    callback clicked;
+    x: (root.m.x - root.m.w / 2) * root.sx * 1px;
+    y: (root.m.y - root.m.up) * root.sy * 1px;
+    width: root.m.w * root.sx * 1px;
+    height: (root.m.up + root.m.down) * root.sy * 1px;
+    property <float> sq: ta.pressed ? 0.96 : 1;
+    animate sq { duration: ta.pressed ? 60ms : 180ms; easing: cubic-bezier(0.34, 1.6, 0.64, 1); }
+    property <length> mw: root.m.pic.width * root.sx * root.sq * 1px;
+    property <length> mh: root.m.pic.height * root.sy * root.sq * 1px;
+    Image { x: root.width / 2 - root.mw / 2; y: root.m.up * root.sy * 1px - root.mh / 2; width: root.mw; height: root.mh; source: root.m.pic;
+        image-fit: fill; }
+    ta := TouchArea { enabled: root.live; clicked => { root.clicked(); } }
+}
+
+// The big note as the app drew it, its picture shown `width` × `height`, with its marks written on it: `live`, they
+// answer (`action` with the action's index); `tappable`, a tap elsewhere on the note is `tapped`.
+export component BigNote inherits Rectangle {
+    in property <InfoNote> n;
+    in property <bool> live;
+    in property <bool> tappable;
+    callback action(int);
+    callback tapped;
+    property <float> sx: root.n.paper-w > 0 ? root.width / 1px / root.n.paper-w : 1;
+    property <float> sy: root.n.paper-h > 0 ? root.height / 1px / root.n.paper-h : 1;
+    Image { width: parent.width; height: parent.height; source: root.n.paper; }
+    if root.tappable: TouchArea { clicked => { root.tapped(); } }
+    for m[i] in root.n.marks: NoteMarkButton { m: m; sx: root.sx; sy: root.sy; live: root.live; clicked => { root.action(i); } }
+}
+
 component FridgeLook inherits Rectangle {
     in property <[InfoNote]> notes;
     in property <[InfoStatus]> statuses;   // the active status screens: the first places on the door
@@ -423,15 +477,11 @@ component FridgeLook inherits Rectangle {
         if root.notes.length == 0 && root.ns == 0: Image { x: (root.width - root.empty.width * 1px) / 2; y: 80px; width: root.empty.width * 1px;
             height: root.empty.height * 1px; source: root.empty; } }
     if root.open: Rectangle { background: #00000059; TouchArea { clicked => { Act.act("info.close", ""); } } }
-    if root.open: Image { x: (root.width - root.n.paper.width * 1px) / 2; y: 50px; width: root.n.paper.width * 1px; height: root.n.paper.height * 1px; source: root.n.paper;
-        TouchArea { clicked => { Act.act("info.action", root.n.actions.length - 1); } } }
-    // the buttons HA sent, under the note (a tap on the note is OK)
-    if root.open: HorizontalLayout { x: 16px; y: 50px + root.n.paper.height * 1px + 10px; width: 448px; height: 44px; spacing: 8px; alignment: center;
-        for a[i] in root.n.actions: Rectangle { height: 44px; width: at.preferred-width + 36px; border-radius: 22px;
-            TouchArea { clicked => { Act.act("info.action", i); } }
-            background: i == root.n.actions.length - 1 ? #f4f4f2 : #ffffff33; border-width: 1px; border-color: #ffffff59;
-            at := Text { x: 18px; y: 0; width: self.preferred-width; height: parent.height; text: a; font-size: 15px; font-weight: 600;
-                color: i == root.n.actions.length - 1 ? #1d1d1f : #ffffff; vertical-alignment: center; } } }
+    // the opened note: Dismiss and OK (or the buttons HA sent) written on it; a tap elsewhere on it is OK
+    if root.open: BigNote { x: (root.width - root.n.paper-w * 1px) / 2; y: 50px; width: root.n.paper-w * 1px; height: root.n.paper-h * 1px; n: root.n;
+        live: true; tappable: true;
+        tapped => { Act.act("info.action", root.n.actions.length - 1); }
+        action(i) => { Act.act("info.action", i); } }
 }
 
 export component InfoPage inherits Rectangle {
