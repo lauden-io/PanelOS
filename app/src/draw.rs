@@ -627,11 +627,6 @@ mod skia {
             }
         }
 
-        /// Cut to what is drawn.
-        fn crop(self) -> Pic {
-            self.crop_at().0
-        }
-
         /// Cut to what is drawn, with where the cut starts.
         fn crop_at(self) -> (Pic, usize, usize) {
             let (w, h) = (self.w as usize, self.h as usize);
