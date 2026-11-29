@@ -1877,6 +1877,60 @@ fn the_pager_window_keys_start_the_time_again() {
     assert!(take(&acts).iter().any(|a| a.starts_with("pop.timeout")));
 }
 
+/// A PanelOS notification sent with "until answered" waits in the window until it is answered, also with the panel's
+/// Until answered setting off: no time, a tap beside it only nudges it, and it comes to the front of the window. Once it
+/// is answered the window's other notifications have their time again.
+#[test]
+fn a_notification_sent_until_answered_waits_in_the_window() {
+    let (ui, _window, rx, acts) = info_page(0, "graphite", &[]);
+    ui.set_page(0);
+    run(400);
+    let created = crate::pages::now() - 60;
+    let note = |id: &str, until: bool| {
+        serde_json::json!({ "id": id, "title": format!("Note {id}"), "message": "Someone is at the front door.", "created": created, "until_answered": until })
+    };
+    // the panel's setting off, 3 s
+    ui.set_pop_until(false);
+    ui.set_pop_seconds(3.0);
+    // a notification without it: the window has its time
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("b", false)] }));
+    crate::info::pop(&ui, Some("po:b"));
+    run(500);
+    assert!(ui.get_pop_on() && !ui.get_pop_held());
+    // one sent until answered comes to the front and holds the window
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("a", true), note("b", false)] }));
+    crate::info::pop(&ui, Some("po:a"));
+    run(300);
+    assert!(ui.get_pop_held(), "the window does not wait for it");
+    assert_eq!((ui.get_pop_note().title.as_str(), ui.get_pop_index(), ui.get_pop_count()), ("Note a", 0, 2));
+    run(5000);
+    assert!(ui.get_pop_on(), "its time ran out");
+    // a tap beside it only nudges it
+    take(&acts);
+    tap(&ui, 240.0, 470.0);
+    run(500);
+    assert!(take(&acts).is_empty());
+    assert!(ui.get_pop_on());
+    // OK answers it (read, the integration told): on to the other one, which has its time again
+    crate::info::pop_act(&ui, "pop.ok", "");
+    run(300);
+    let (answers, _) = own_answers(&rx);
+    assert!(answers.iter().any(|(id, answer, _)| id == "a" && answer == "ok"), "{answers:?}");
+    assert_eq!(ui.get_pop_note().title.as_str(), "Note b");
+    assert!(!ui.get_pop_held());
+    run(2000);
+    assert!(ui.get_pop_on());
+    // (on the test's clock of 16 ms steps its 3 s take about 4 s)
+    run(3000);
+    assert!(!ui.get_pop_on(), "the other one's time did not run");
+    // the panel's setting on: the window waits for every notification (as before)
+    ui.set_pop_until(true);
+    crate::info::update_own(&ui, &serde_json::json!({ "notes": [note("c", false)] }));
+    crate::info::pop(&ui, Some("po:c"));
+    run(5000);
+    assert!(ui.get_pop_on() && !ui.get_pop_held());
+}
+
 /// The TV news story's text box (its #e9edf5 rows at x 20): its first and last row, and the runs of rows with text in it.
 fn news_body(f: &[Rgb8Pixel]) -> (usize, usize, Vec<(usize, usize)>) {
     let ground = |p: &Rgb8Pixel| p.r.abs_diff(233) <= 3 && p.g.abs_diff(237) <= 3 && p.b.abs_diff(245) <= 3;
