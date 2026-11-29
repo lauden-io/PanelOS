@@ -103,18 +103,20 @@ use visit::{Hold, Visit};
 
 slint::include_modules!();
 
-/// Each custom page's next event: of the calendars chosen for it, else of the calendar page's; the first one's also on
-/// the clock faces. And the coming events the next event widgets list (with and without the all-day ones), once the
-/// calendars' events are read; until then the next event of the calendars' states.
+/// Each custom page's next event: of the calendars chosen for it, else of the calendar page's. The screensaver's (on
+/// the clock faces): of its own calendars, else the first custom page's, without the all-day ones when it says so. And
+/// the coming events the next event widgets list (with and without the all-day ones), once the calendars' events are
+/// read; until then the next event of the calendars' states.
 pub fn refresh_home_events(ui: &AppWindow, s: &mut UiState) {
     let homes: Vec<Value> = pages::kind_pages(s.panel_config.as_ref(), "home").into_iter().map(|(_, p)| p.clone()).collect();
     let t = pages::now();
+    let saver = cal::saver_event(&s.states, s.panel_config.as_ref(), homes.first(), t);
+    if ui.get_home_event() != saver {
+        ui.set_home_event(saver);
+    }
     for n in 0..homes.len().max(1) {
         let (calendars, tints) = cal::event_calendars(s.panel_config.as_ref(), homes.get(n));
         let event = cal::next_event(&s.states, &calendars, &tints, t);
-        if n == 0 && ui.get_home_event() != event {
-            ui.set_home_event(event.clone());
-        }
         let (events, timed) = match (cal::coming_events(&calendars, &tints, t, true), cal::coming_events(&calendars, &tints, t, false)) {
             (Some(all), Some(timed)) => (all, timed),
             _ => {
@@ -939,10 +941,12 @@ fn extra_entities(s: &UiState) -> Vec<String> {
             }
         }
     }
-    // the screensaver's light sensor from Home Assistant (panels without their own)
+    // the screensaver's light sensor from Home Assistant (panels without their own), and the calendars chosen for its
+    // next event
     if let Some(e) = s.panel_config.as_ref().and_then(|c| c.get("screensaver")).and_then(|v| v.get("light_entity")).and_then(Value::as_str) {
         out.push(e.to_string());
     }
+    out.extend(cal::saver_own(s.panel_config.as_ref()));
     let mut seen = std::collections::HashSet::new();
     out.retain(|e| !e.is_empty() && seen.insert(e.clone()));
     out

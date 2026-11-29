@@ -215,6 +215,8 @@ const CAL_TINTS = ["#3d9bff", "#ff7a3d", "#2fd27a", "#c86bfa", "#ffb21e", "#ff4f
 // The most calendars a calendar page takes (PAGE_KINDS in const.py).
 const CAL_MOST = 64;
 const EVENT_CALS_INFO = "Without a choice here, the next event comes from the calendars shown on the first calendar page.";
+// The screensaver's next event without a choice of its own: the first Custom page's (app/src/cal.rs saver_calendars).
+const SAVER_CALS_INFO = "Without a choice here, the next event comes from the first Custom page's calendars. Clock pages show the same next event.";
 
 // Status screen kinds (the panel has its own texts and pictures for each).
 const STATUS_CATS = [
@@ -251,7 +253,7 @@ const DND_ITEMS = [
   { id: "ring", name: "Doorbell and camera ring" }, { id: "voice", name: "Voice answers when woken" },
 ];
 const DND_DEFAULT_ALLOW = { alarms: true, timers: true, status: true, ring: true, voice: true, calls: true };
-const DEFAULT_SCREENSAVER = { when: "dark", lux: 3, from: "22:00", to: "06:00", light_entity: "", face: 1, seconds: true, date: true, weather: true, next: true, weight: 600, width: 100, speed: 20, colour: "" };
+const DEFAULT_SCREENSAVER = { when: "dark", lux: 3, from: "22:00", to: "06:00", light_entity: "", face: 1, seconds: true, date: true, weather: true, next: true, weight: 600, width: 100, speed: 20, colour: "", calendars: [], all_day: true };
 const DEFAULT_DND = { mode: "off", from: "22:00", to: "07:00", allow: DND_DEFAULT_ALLOW };
 const DEFAULT_POPUPS = { kind: "card", sound: true, seconds: 10, until: false };
 // what switches the Auto theme: the light in the room, the sun, or set times (dark from - to)
@@ -4821,7 +4823,7 @@ class PanelOSPage extends HTMLElement {
     const setSaver = (patch) => {
       const done = this._options(p, { screensaver: patch }, { optimistic: (x) => { x.screensaver = { ...saver, ...patch }; } });
       // the clock's look: the panel shows its screensaver meanwhile, so the picture here shows what is set
-      if (["face", "seconds", "date", "weather", "next", "weight", "width", "speed", "colour"].some((k) => k in patch)) this._showSaver(p);
+      if (["face", "seconds", "date", "weather", "next", "weight", "width", "speed", "colour", "calendars", "all_day"].some((k) => k in patch)) this._showSaver(p);
       return done;
     };
     const never = s.screensaver === "Never";
@@ -5351,7 +5353,7 @@ class PanelOSPage extends HTMLElement {
   // ================================================================ sheets
 
   // The screensaver's clock: face, parts, letters (weight, width), wandering speed, colour. Shown only for what the
-  // chosen face has.
+  // chosen face has. The screensaver's next event: its calendars and whether all-day events show.
   // p: the screensaver's own settings (faces to pick from); null on the clock page (its Look card is the face).
   _saverClock(saver, setSaver, p) {
     const face = Number.isInteger(saver.face) ? saver.face : 1;
@@ -5359,7 +5361,7 @@ class PanelOSPage extends HTMLElement {
     const wt = saver.weight || 600;
     const width = saver.width || 100;
     const tog = (key, label) => this._row(label, this._toggle(saver[key] !== false, (v) => setSaver({ [key]: v }), { label }));
-    return h("div", { class: "sec" }, h("h3", null, "Clock"),
+    return [h("div", { class: "sec" }, h("h3", null, "Clock"),
       p ? this._lookPicker(SAVER_FACES.map((n, k) => ({ id: k, name: n, pic: this._lookPic(p, `saver-${k}`, () => svgNode(ART.clock[k]())) })), face, (k) => setSaver({ face: k })) : null,
       h("div", { class: "group below" },
         tog("seconds", face === 7 || face === 0 || face === 6 ? "Breathing colon" : face === 1 ? "Seconds line" : "Second hand"),
@@ -5371,7 +5373,8 @@ class PanelOSPage extends HTMLElement {
         face === 6 ? this._row("Speed", this._slider(saver.speed || 20, 5, 60, 5, (v) => setSaver({ speed: v }), (v) => `${v} px/s`, { label: "Speed" })) : null),
       h("div", { class: "swatches below" },
         h("button", { class: `sw panel${!saver.colour ? " on" : ""}`, "aria-label": "The panel's colour", title: "The panel's colour", onclick: () => setSaver({ colour: "" }) }),
-        ACCENTS.map((c) => h("button", { class: `sw${saver.colour === c ? " on" : ""}`, style: { background: c }, "aria-label": c, onclick: () => setSaver({ colour: c }) }))));
+        ACCENTS.map((c) => h("button", { class: `sw${saver.colour === c ? " on" : ""}`, style: { background: c }, "aria-label": c, onclick: () => setSaver({ colour: c }) })))),
+      p && saver.next !== false ? this._saverNext(p, saver, setSaver) : null];
   }
 
   _sheet_preview(sh, p) {
@@ -5695,16 +5698,34 @@ class PanelOSPage extends HTMLElement {
 
   // The choice of a custom page's next-event calendars; none ticked: the calendar page's.
   _eventCalsMulti(p, i, key = `hcals:${p.entry_id}:${i}`) {
+    return this._calsMulti(p, key, this._calendarPage(p) ? "The calendar page's calendars" : null,
+      () => this._pages(p)[i]?.entities || [], (next) => this._setPage(p, i, { entities: next.slice(0, 16) }));
+  }
+
+  // The choice of a next event's calendars: `get` gives the list (read again at the click: All and None tick several in
+  // a row), `put` saves the new one; `none`: the closed field's text while none is ticked.
+  _calsMulti(p, key, none, get, put) {
     const cals = this._ents(["calendar"], { p });
     if (!cals.length) return h("div", { class: "empty" }, "No calendars in Home Assistant.");
-    const ents = this._pages(p)[i]?.entities || [];
-    return this._multi({ label: "Calendars for the next event", key, none: this._calendarPage(p) ? "The calendar page's calendars" : null },
+    const ents = get();
+    return this._multi({ label: "Calendars for the next event", key, none },
       cals.map((e) => this._mi(ents.includes(e.id), e.name, () => {
-        // (read at the click: All and None tick several in a row)
-        const cur = this._pages(p)[i]?.entities || [];
-        const next = cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id];
-        this._setPage(p, i, { entities: next.slice(0, 16) });
+        const cur = get();
+        put(cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id]);
       })));
+  }
+
+  // The screensaver's next event, as the next event widget's settings: its calendars (the clock pages show the same next
+  // event): its own choice, else the first Custom page's (its own, else the calendar page's), as app/src/cal.rs
+  // saver_calendars; and whether all-day events show.
+  _saverNext(p, saver, setSaver) {
+    const home = this._pages(p).find((pg, k) => pg.kind === "home" && (k === 0 || !pg.hidden)) || null;
+    const homeOwn = (home?.entities || []).some((e) => e.startsWith("calendar."));
+    const none = homeOwn ? "The Custom page's calendars" : this._calendarPage(p) ? "The calendar page's calendars" : null;
+    const own = () => { const s = this._settings(p).screensaver || {}; return Array.isArray(s.calendars) ? s.calendars : []; };
+    return h("div", { class: "sec" }, h("h3", null, "Next event", h("span", { class: "rinfo" }, this._infoBtn(`saver:cals:${p.entry_id}`, home ? SAVER_CALS_INFO : EVENT_CALS_INFO))),
+      this._calsMulti(p, `scals:${p.entry_id}`, none, own, (next) => setSaver({ calendars: next.slice(0, CAL_MOST) })),
+      h("div", { class: "group" }, this._row("All-day events", this._toggle(saver.all_day !== false, (v) => setSaver({ all_day: v }), { label: "All-day events" }), { cls: "first" })));
   }
 
   // A calendar's colour on the panel (app/src/cal.rs colour_of): the one set in Home Assistant, else the panel's own by

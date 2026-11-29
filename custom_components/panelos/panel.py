@@ -692,7 +692,19 @@ def screensaver_config(stored: Any) -> dict[str, Any]:
         "width": _int(s.get("width"), 100, 70, 130),
         "speed": _int(s.get("speed"), 20, 5, 60),
         "colour": s["colour"] if isinstance(s.get("colour"), str) else "",
+        # its next event: the calendars chosen for it (empty: the first custom page's), whether all-day events show
+        "calendars": _calendar_list(s.get("calendars")),
+        "all_day": s.get("all_day", True) is not False,
     }
+
+
+def _calendar_list(value: Any) -> list[str]:
+    """Calendar entity ids, each once, in their order (stored options may be old or hand-made)."""
+    out: list[str] = []
+    for c in value if isinstance(value, list) else []:
+        if isinstance(c, str) and c.startswith("calendar.") and c not in out:
+            out.append(c)
+    return out[:64]
 
 
 def theme_auto_config(stored: Any) -> dict[str, Any]:
