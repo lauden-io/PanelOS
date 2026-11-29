@@ -62,8 +62,9 @@ pub enum Job {
     HandDone { n: usize, open: bool },
     /// Nothing left: the title and the line under it.
     HandEmpty { title: String, sub: String },
-    /// A sticky note on the fridge (level 1: a warning; big: the opened note).
-    Fridge { title: String, message: String, foot: String, level: i32, seed: u32, big: bool },
+    /// A sticky note on the fridge (level 1: a warning; big: the opened note, with Dismiss and OK written on it, or
+    /// Dismiss and the notification's own `buttons`).
+    Fridge { title: String, message: String, foot: String, level: i32, seed: u32, big: bool, buttons: Vec<String> },
     /// A wall calendar day: up to two notes in pen, "+n", today circled.
     Cell { notes: Vec<(String, Ink)>, today: bool, seed: u32 },
 }
@@ -133,6 +134,116 @@ pub fn seed(t: &str) -> u32 {
     t.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
+// ---------------------------------------------------------------- the big fridge note's marks
+
+/// The big fridge note (paper px): its width and its height without the marks.
+pub const NOTE_W: f32 = 360.0;
+const NOTE_H0: f32 = 300.0;
+/// The strip at the bottom for the marks, and the foot's own line above them when it does not fit beside them.
+const MARK_STRIP: f32 = 44.0;
+const FOOT_LINE: f32 = 26.0;
+const MARK_PAD: f32 = 18.0;
+/// A mark's circle (outer diameter), the gap between marks and a further row of them.
+pub const MARK_D: f32 = 42.0;
+const MARK_GAP: f32 = 16.0;
+const MARK_ROW: f32 = 50.0;
+/// An HA button's word (Caveat 700, 24 px): at most this wide, circled with this much room each side.
+pub const WORD_PX: f32 = 24.0;
+pub const WORD_MAX: f32 = 190.0;
+pub const WORD_ROOM: f32 = 11.0;
+/// A mark's touch box: 56 tall, a circle's 56 wide, a word's its ellipse and 6 px each side.
+const TOUCH: f32 = 56.0;
+const TOUCH_WORD: f32 = 6.0;
+
+/// Where a mark goes on the big note: its centre (paper px) and its touch box round it (`w` wide, `up` above and
+/// `down` below the centre).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub up: f32,
+    pub down: f32,
+}
+
+/// The big note laid out for its marks.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkLayout {
+    /// The note's height.
+    pub h: f32,
+    pub rows: usize,
+    /// The foot (who / when) on its own line above the marks.
+    pub foot_up: bool,
+    pub foot_base: f32,
+    pub foot_w: f32,
+    /// The message's room ends here (today's note height, less a row for each further row of marks).
+    pub text_bottom: f32,
+    /// Each mark in the order of the note's actions: its drawn width (a circle, a word's ellipse) and its place.
+    pub marks: Vec<(f32, Place)>,
+}
+
+/// The marks of the big note in the order of its actions (Dismiss first, then OK or the notification's own buttons):
+/// `None` a circled mark (the X, the tick), `Some(w)` a word that is `w` px wide. They are right-aligned and filled from
+/// the lower right backwards, so the last one stays in the corner; a row is at most the note's inner width, what does
+/// not fit goes into a row above. The note is 344 tall, 370 when the foot goes on its own line (less than 150 px beside
+/// the marks, or more than one row); a further row takes the message's room, never more height.
+pub fn mark_layout(marks: &[Option<f32>]) -> MarkLayout {
+    let inner = NOTE_W - 2.0 * MARK_PAD;
+    let width = |m: &Option<f32>| m.map_or(MARK_D, |w| w.min(WORD_MAX) + 2.0 * WORD_ROOM);
+    // rows[0] is the bottom row, each row's marks from the left
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let (mut cur, mut cw): (Vec<usize>, f32) = (Vec::new(), 0.0);
+    for i in (0..marks.len()).rev() {
+        let mut need = width(&marks[i]) + if cur.is_empty() { 0.0 } else { MARK_GAP };
+        if !cur.is_empty() && cw + need > inner {
+            rows.push(std::mem::take(&mut cur));
+            cw = 0.0;
+            need = width(&marks[i]);
+        }
+        cur.insert(0, i);
+        cw += need;
+    }
+    rows.push(cur);
+    let row_w = |r: &[usize]| r.iter().map(|&i| width(&marks[i])).sum::<f32>() + MARK_GAP * r.len().saturating_sub(1) as f32;
+    let foot_room = inner - row_w(&rows[0]) - 14.0;
+    let foot_up = rows.len() > 1 || foot_room < 150.0;
+    let h = NOTE_H0 + MARK_STRIP + if foot_up { FOOT_LINE } else { 0.0 };
+    let cy = h - 26.0;
+    let top_cy = cy - MARK_ROW * (rows.len() - 1) as f32;
+    let mut places = vec![(0.0, Place { x: 0.0, y: 0.0, w: 0.0, up: 0.0, down: 0.0 }); marks.len()];
+    for (r, row) in rows.iter().enumerate() {
+        let y = cy - MARK_ROW * r as f32;
+        // (a row above or below: the touch boxes meet halfway)
+        let up = if r + 1 < rows.len() { MARK_ROW / 2.0 } else { TOUCH / 2.0 };
+        let down = if r > 0 { MARK_ROW / 2.0 } else { TOUCH / 2.0 };
+        let mut x1 = NOTE_W - MARK_PAD;
+        for &i in row.iter().rev() {
+            let wd = width(&marks[i]);
+            let w = if marks[i].is_some() { wd + 2.0 * TOUCH_WORD } else { TOUCH };
+            places[i] = (wd, Place { x: x1 - wd / 2.0, y, w, up, down });
+            x1 -= wd + MARK_GAP;
+        }
+    }
+    MarkLayout {
+        h,
+        rows: rows.len(),
+        foot_up,
+        foot_base: if foot_up { top_cy - MARK_D / 2.0 - 8.0 } else { h - 18.0 },
+        foot_w: if foot_up { inner } else { foot_room },
+        text_bottom: NOTE_H0 - MARK_ROW * (rows.len() - 1) as f32,
+        marks: places,
+    }
+}
+
+/// A point of a flat picture `w` × `h` turned by `deg` about its centre, its centre then at (`cx`, `cy`).
+#[allow(dead_code)]
+pub fn turned_point(x: f32, y: f32, w: f32, h: f32, deg: f32, cx: f32, cy: f32) -> (f32, f32) {
+    let (s, c) = deg.to_radians().sin_cos();
+    let (px, py) = (x - w / 2.0, y - h / 2.0);
+    (cx + px * c - py * s, cy + px * s + py * c)
+}
+
 /// A picture: RGBA, not premultiplied.
 pub struct Pic {
     pub w: u32,
@@ -140,8 +251,49 @@ pub struct Pic {
     pub px: Vec<u8>,
 }
 
+/// What the drawing thread makes for a job: the picture, and for the big fridge note the marks written on it (each
+/// its own picture, turned with the note, and its place in the note's picture) and the note's own height.
+#[allow(dead_code)]
+pub struct Drawn {
+    pub pic: Pic,
+    pub note_h: f32,
+    pub marks: Vec<(Pic, Place)>,
+}
+
+impl From<Pic> for Drawn {
+    fn from(pic: Pic) -> Drawn {
+        Drawn { pic, note_h: 0.0, marks: Vec::new() }
+    }
+}
+
+/// A mark on the big fridge note, as the page shows it: its picture and its place in the note's picture.
+#[derive(Clone)]
+pub struct Mark {
+    pub pic: slint::Image,
+    pub at: Place,
+}
+
+/// The big fridge note: its picture (its size; empty while it is being drawn), the note's own height in it and the
+/// marks written on it, in the order of its actions.
+#[derive(Clone, Default)]
+pub struct Marked {
+    pub paper: slint::Image,
+    pub w: f32,
+    pub h: f32,
+    pub note_h: f32,
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    img: slint::Image,
+    note_h: f32,
+    marks: Vec<Mark>,
+    t: u64,
+}
+
 thread_local! {
-    static CACHE: RefCell<HashMap<u64, (slint::Image, u64)>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<u64, Entry>> = RefCell::new(HashMap::new());
     static PENDING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     static TICK: Cell<u64> = const { Cell::new(0) };
     static WORKER: RefCell<Option<std::sync::mpsc::Sender<(u64, Job)>>> = const { RefCell::new(None) };
@@ -163,18 +315,57 @@ fn tick() -> u64 {
 
 /// The picture for a job: drawn before, or empty while it is being drawn.
 pub fn get(job: Job) -> slint::Image {
+    fetch(job).map(|e| e.img).unwrap_or_default()
+}
+
+/// The big fridge note with its marks (a `Job::Fridge` with `big`): drawn before, or empty while it is being drawn.
+/// Without the drawn pictures (a build without Skia) the marks still have their places, on an untilted note.
+pub fn get_marked(job: Job) -> Marked {
     if !AVAILABLE {
-        return Default::default();
+        let Job::Fridge { buttons, .. } = &job else { return Marked::default() };
+        // (a word's width as Caveat's letters are on average)
+        let lay = mark_layout(&marks_of(buttons, |w| w.chars().count() as f32 * 0.45 * WORD_PX));
+        return Marked {
+            paper: Default::default(),
+            w: NOTE_W,
+            h: lay.h,
+            note_h: lay.h,
+            marks: lay.marks.into_iter().map(|(_, at)| Mark { pic: Default::default(), at }).collect(),
+        };
+    }
+    match fetch(job) {
+        Some(e) => {
+            let size = e.img.size();
+            Marked { w: size.width as f32, h: size.height as f32, paper: e.img, note_h: e.note_h, marks: e.marks }
+        }
+        None => Marked::default(),
+    }
+}
+
+/// The big note's marks: Dismiss, then OK or the notification's own buttons (each word `measure`d).
+pub fn marks_of(buttons: &[String], mut measure: impl FnMut(&str) -> f32) -> Vec<Option<f32>> {
+    let mut m = vec![None];
+    if buttons.is_empty() {
+        m.push(None);
+    } else {
+        m.extend(buttons.iter().map(|b| Some(measure(b))));
+    }
+    m
+}
+
+fn fetch(job: Job) -> Option<Entry> {
+    if !AVAILABLE {
+        return None;
     }
     let k = key(&job);
     let t = tick();
-    if let Some(img) = CACHE.with(|c| {
+    if let Some(e) = CACHE.with(|c| {
         c.borrow_mut().get_mut(&k).map(|e| {
-            e.1 = t;
-            e.0.clone()
+            e.t = t;
+            e.clone()
         })
     }) {
-        return img;
+        return Some(e);
     }
     // queued once (asked again before the thread started: queued then)
     if !PENDING.with(|p| p.borrow().contains(&k)) {
@@ -183,7 +374,7 @@ pub fn get(job: Job) -> slint::Image {
             PENDING.with(|p| p.borrow_mut().insert(k));
         }
     }
-    Default::default()
+    None
 }
 
 /// Starts the drawing thread; `ready` runs on the UI thread when pictures come in.
@@ -199,23 +390,27 @@ pub fn start(ready: impl Fn() + 'static) {
 
 /// Pictures drawn (on the UI thread): into the cache, the pages refreshed.
 #[allow(dead_code)]
-fn arrived(done: Vec<(u64, Option<Pic>)>) {
+fn arrived(done: Vec<(u64, Option<Drawn>)>) {
     let t = tick();
+    let image = |p: &Pic| slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&p.px, p.w, p.h));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        for (k, pic) in done {
+        for (k, drawn) in done {
             PENDING.with(|p| p.borrow_mut().remove(&k));
-            let img = pic
-                .map(|p| {
-                    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&p.px, p.w, p.h);
-                    slint::Image::from_rgba8(buf)
-                })
-                .unwrap_or_default();
-            c.insert(k, (img, t));
+            let e = match drawn {
+                Some(d) => Entry {
+                    img: image(&d.pic),
+                    note_h: d.note_h,
+                    marks: d.marks.iter().map(|(p, at)| Mark { pic: image(p), at: *at }).collect(),
+                    t,
+                },
+                None => Entry { img: Default::default(), note_h: 0.0, marks: Vec::new(), t },
+            };
+            c.insert(k, e);
         }
         // the least recently asked go first
         if c.len() > 320 {
-            let mut v: Vec<(u64, u64)> = c.iter().map(|(k, e)| (*k, e.1)).collect();
+            let mut v: Vec<(u64, u64)> = c.iter().map(|(k, e)| (*k, e.t)).collect();
             v.sort_by_key(|e| e.1);
             let n = c.len() - 256;
             for (k, _) in v.into_iter().take(n) {
@@ -232,7 +427,7 @@ fn arrived(done: Vec<(u64, Option<Pic>)>) {
 
 #[cfg(feature = "gpu")]
 mod skia {
-    use super::{Ink, Job, Pic, Tint};
+    use super::{Drawn, Ink, Job, Pic, Place, Tint};
     use skia_safe::font_arguments::{variation_position::Coordinate, VariationPosition};
     use skia_safe::image_filters::{self, CropRect};
     use skia_safe::paint::{Cap, Join, Style};
@@ -268,7 +463,14 @@ mod skia {
         }
     }
 
-    fn draw(f: &mut Fonts, job: &Job) -> Option<Pic> {
+    fn draw(f: &mut Fonts, job: &Job) -> Option<Drawn> {
+        if let Job::Fridge { title, message, foot, level, seed, big, buttons } = job {
+            return fridge(f, title, message, foot, *level, *seed, *big, buttons);
+        }
+        draw_pic(f, job).map(Drawn::from)
+    }
+
+    fn draw_pic(f: &mut Fonts, job: &Job) -> Option<Pic> {
         match job {
             Job::Tape { text, tint, small, seed } => tape(f, text, *tint, *small as u8, *seed, false, false, 448.0),
             Job::TapeLabel { text, tint, small, seed, max_w, rim } => tape_label(f, text, *tint, *small as u8, *seed, *max_w as f32, *rim),
@@ -290,7 +492,7 @@ mod skia {
             Job::HandHead { title, count, seed } => hand_head(f, title, count, *seed),
             Job::HandDone { n, open } => hand_done(f, *n, *open),
             Job::HandEmpty { title, sub } => hand_empty(f, title, sub),
-            Job::Fridge { title, message, foot, level, seed, big } => fridge(f, title, message, foot, *level, *seed, *big),
+            Job::Fridge { .. } => None,
             Job::Cell { notes, today, seed } => cell(f, notes, *today, *seed),
         }
     }
@@ -427,6 +629,11 @@ mod skia {
 
         /// Cut to what is drawn.
         fn crop(self) -> Pic {
+            self.crop_at().0
+        }
+
+        /// Cut to what is drawn, with where the cut starts.
+        fn crop_at(self) -> (Pic, usize, usize) {
             let (w, h) = (self.w as usize, self.h as usize);
             let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
             for y in 0..h {
@@ -440,14 +647,14 @@ mod skia {
                 }
             }
             if x1 <= x0 || y1 <= y0 {
-                return self;
+                return (self, 0, 0);
             }
             let (nw, nh) = (x1 - x0, y1 - y0);
             let mut px = Vec::with_capacity(nw * nh * 4);
             for y in y0..y1 {
                 px.extend_from_slice(&self.px[(y * w + x0) * 4..(y * w + x1) * 4]);
             }
-            Pic { w: nw as u32, h: nh as u32, px }
+            (Pic { w: nw as u32, h: nh as u32, px }, x0, y0)
         }
 
         fn image(&self) -> Option<skia_safe::Image> {
@@ -465,6 +672,11 @@ mod skia {
 
     /// Tilted by `deg` with a soft shadow falling straight down (`dx`, `dy`), cut to what is drawn.
     fn tilt(pic: &Pic, deg: f32, pad: f32, blur: f32, dx: f32, dy: f32, alpha: f32) -> Option<Pic> {
+        tilt_at(pic, deg, pad, blur, dx, dy, alpha).map(|t| t.0)
+    }
+
+    /// `tilt`, with where the picture's centre ends up in the tilted one.
+    fn tilt_at(pic: &Pic, deg: f32, pad: f32, blur: f32, dx: f32, dy: f32, alpha: f32) -> Option<(Pic, f32, f32)> {
         let img = pic.image()?;
         let (w, h) = (pic.w as f32, pic.h as f32);
         let r = deg.to_radians();
@@ -490,7 +702,27 @@ mod skia {
             canvas.draw_image_with_sampling_options(&img, (-w / 2.0, -h / 2.0), sampling, Some(&sp));
             canvas.draw_image_with_sampling_options(&img, (-w / 2.0, -h / 2.0), sampling, None);
         }
-        Some(read(&mut surf)?.crop())
+        let (out, x0, y0) = read(&mut surf)?.crop_at();
+        Some((out, cw as f32 / 2.0 - x0 as f32, ch as f32 / 2.0 - y0 as f32))
+    }
+
+    /// Turned by `deg` about its centre, without a shadow and not cut: its centre stays the picture's centre (a mark
+    /// written on a tilted note).
+    fn turn(pic: &Pic, deg: f32) -> Option<Pic> {
+        let img = pic.image()?;
+        let (w, h) = (pic.w as f32, pic.h as f32);
+        let (s, c) = deg.to_radians().sin_cos();
+        let cw = (w * c.abs() + h * s.abs()).ceil() as i32 + 2;
+        let ch = (w * s.abs() + h * c.abs()).ceil() as i32 + 2;
+        let mut surf = surfaces::raster_n32_premul((cw, ch))?;
+        {
+            let canvas = surf.canvas();
+            canvas.clear(Color::TRANSPARENT);
+            canvas.translate((cw as f32 / 2.0, ch as f32 / 2.0));
+            canvas.rotate(deg, None);
+            canvas.draw_image_with_sampling_options(&img, (-w / 2.0, -h / 2.0), SamplingOptions::from(CubicResampler::mitchell()), None);
+        }
+        read(&mut surf)
     }
 
     // ------------------------------------------------------------------ label tape
@@ -1016,6 +1248,13 @@ mod skia {
 
     fn circle(sh: &mut Sheet, rng: &mut Rng, x0: f32, y0: f32, x1: f32, y1: f32, ink: Ink) {
         let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0 + 6.0, (y1 - y0) / 2.0 + 4.0);
+        ring(sh, rng, cx, cy, rx, ry, 1.7, ink);
+    }
+
+    /// A ring round (`cx`, `cy`) as a pen draws one: one loop and a bit (the pen runs on past its start), slightly
+    /// uneven, drifting down.
+    #[allow(clippy::too_many_arguments)]
+    fn ring(sh: &mut Sheet, rng: &mut Rng, cx: f32, cy: f32, rx: f32, ry: f32, width: f32, ink: Ink) {
         let a0 = rng.uniform(0.0, std::f32::consts::TAU);
         let pts: Vec<(f32, f32)> = (0..=40)
             .map(|i| {
@@ -1024,7 +1263,7 @@ mod skia {
                 (cx + rx * r * a.cos(), cy + ry * r * a.sin() + i as f32 * 0.05)
             })
             .collect();
-        sh.stroke(rng, &pts, 1.7, ink);
+        sh.stroke(rng, &pts, width, ink);
     }
 
     fn underline(sh: &mut Sheet, rng: &mut Rng, x0: f32, x1: f32, y: f32, ink: Ink, width: f32) {
@@ -1155,11 +1394,17 @@ mod skia {
     }
 
     /// A sticky note on the fridge: the title in marker (red for warnings), the message in pen, who / when in
-    /// pencil, held by a magnet; tilted a few degrees with a soft shadow.
+    /// pencil, held by a magnet; tilted a few degrees with a soft shadow. The big one has its marks in its lower right
+    /// corner (Dismiss, then OK or the notification's own buttons): each its own picture, turned with the note, so the
+    /// page can press it.
     #[allow(clippy::too_many_arguments)]
-    fn fridge(f: &mut Fonts, title: &str, message: &str, foot: &str, level: i32, seed: u32, big: bool) -> Option<Pic> {
+    fn fridge(f: &mut Fonts, title: &str, message: &str, foot: &str, level: i32, seed: u32, big: bool, buttons: &[String]) -> Option<Drawn> {
         let mut rng = Rng::new(seed as u64);
-        let (w, h) = if big { (360u32, 300u32) } else { (200, 168) };
+        let lay = big.then(|| super::mark_layout(&super::marks_of(buttons, |b| f.measure(b, super::WORD_PX, 700))));
+        let (w, h) = match &lay {
+            Some(l) => (super::NOTE_W as u32, l.h as u32),
+            None => (200, 168),
+        };
         let col: [f32; 3] = if level == 1 {
             [250.0, 178.0, 196.0]
         } else {
@@ -1190,7 +1435,8 @@ mod skia {
         }
         y += mpx * 0.25;
         let mut lines = wrap(f, message, mpx, inner, 12);
-        let room = (((h as f32 - fpx * 1.7 - y) / (mpx * 1.08)) as usize + 1).max(1);
+        let bottom = lay.as_ref().map_or(h as f32, |l| l.text_bottom);
+        let room = (((bottom - fpx * 1.7 - y) / (mpx * 1.08)) as usize + 1).max(1);
         if lines.len() > room {
             // what does not fit ends in "…"
             lines.truncate(room);
@@ -1202,7 +1448,10 @@ mod skia {
             sh.text(f, &mut rng, ln, pad, y, mpx, Ink::Blue, 520, 1.0, Some(inner));
             y += mpx * 1.08;
         }
-        sh.text(f, &mut rng, foot, pad, h as f32 - if big { 12.0 } else { 9.0 }, fpx, Ink::Pencil, 460, 1.0, Some(inner));
+        match &lay {
+            Some(l) => sh.text(f, &mut rng, foot, pad, l.foot_base, fpx, Ink::Pencil, 460, 1.0, Some(l.foot_w)),
+            None => sh.text(f, &mut rng, foot, pad, h as f32 - 9.0, fpx, Ink::Pencil, 460, 1.0, Some(inner)),
+        };
         // the magnet
         let r = if big { 16.0 } else { 12.0 };
         let cx = (w / 2) as f32 + rng.uniform(-20.0, 20.0).round();
@@ -1219,13 +1468,158 @@ mod skia {
         }
         let note = sh.image()?;
         let ang = rng.uniform(1.0, 4.0) * rng.sign();
-        tilt(&note, ang, 10.0, 4.0, 2.0, 4.0, 0.35)
+        let (pic, cx, cy) = tilt_at(&note, ang, 10.0, 4.0, 2.0, 4.0, 0.35)?;
+        let Some(lay) = lay else { return Some(pic.into()) };
+        // the marks, each seeded by the note's seed (a note keeps its marks' shape) and turned with the note, its place
+        // where its centre is in the tilted note
+        let mut marks = Vec::new();
+        for (i, (wd, at)) in lay.marks.iter().enumerate() {
+            let mut mr = Rng::new(((seed as u64) << 8) | 0x80 | i as u64);
+            let flat = if i == 0 {
+                mark_x(&mut mr)?
+            } else if buttons.is_empty() {
+                mark_tick(&mut mr)?
+            } else {
+                mark_word(f, &mut mr, &buttons[i - 1], *wd)?
+            };
+            let (x, y) = super::turned_point(at.x, at.y, w as f32, h as f32, ang, cx, cy);
+            marks.push((turn(&flat, ang)?, Place { x, y, ..*at }));
+        }
+        Some(Drawn { pic, note_h: lay.h, marks })
+    }
+
+    /// A circled mark's sheet: the circle's size and a little room for the strokes, its centre in the middle.
+    const MARK_SHEET: f32 = 56.0;
+
+    /// The circle round a mark (marker: wider than the pen's circles).
+    fn mark_ring(sh: &mut Sheet, rng: &mut Rng, cx: f32, cy: f32, ink: Ink) {
+        ring(sh, rng, cx, cy, super::MARK_D / 2.0 - 1.5, super::MARK_D / 2.0 - 2.5, 2.6, ink);
+    }
+
+    /// Dismiss: a red X in a hand-drawn circle.
+    fn mark_x(rng: &mut Rng) -> Option<Pic> {
+        let mut sh = Sheet::new(MARK_SHEET as i32, MARK_SHEET as i32)?;
+        let c = MARK_SHEET / 2.0;
+        mark_ring(&mut sh, rng, c, c, Ink::Red);
+        let s = 8.5;
+        let (a, b) = (rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0));
+        let p = wobble(rng, c - s + a, c - s, c + s, c + s + b, 5, 0.6);
+        sh.stroke(rng, &p, 3.0, Ink::Red);
+        let (a, b) = (rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0));
+        let p = wobble(rng, c + s, c - s + a, c - s + b, c + s, 5, 0.6);
+        sh.stroke(rng, &p, 3.0, Ink::Red);
+        sh.image()
+    }
+
+    /// OK: a green tick (the pen box's tick at the mark's size) in a hand-drawn circle.
+    fn mark_tick(rng: &mut Rng) -> Option<Pic> {
+        let mut sh = Sheet::new(MARK_SHEET as i32, MARK_SHEET as i32)?;
+        let c = MARK_SHEET / 2.0;
+        mark_ring(&mut sh, rng, c, c, Ink::Green);
+        let (p0, p1) = ((c - 10.0, c + 0.5), (c - 3.0, c + 8.0));
+        let p2 = (c + 11.0 + rng.uniform(-1.0, 1.5), c - 10.0 + rng.uniform(-1.0, 1.0));
+        let mut t = wobble(rng, p0.0, p0.1, p1.0, p1.1, 3, 0.3);
+        t.extend(wobble(rng, p1.0, p1.1, p2.0, p2.1, 6, 0.6).into_iter().skip(1));
+        sh.stroke(rng, &t, 3.2, Ink::Green);
+        sh.image()
+    }
+
+    /// One of the notification's own buttons: its word in green marker (… when longer than the mark allows), circled;
+    /// `wd` the mark's width (the word and its room each side).
+    fn mark_word(f: &mut Fonts, rng: &mut Rng, word: &str, wd: f32) -> Option<Pic> {
+        // (the ring may run a little wider than the word's room)
+        let (sw, shh) = ((wd * 1.05 + 8.0).ceil(), MARK_SHEET);
+        let mut sh = Sheet::new(sw as i32, shh as i32)?;
+        let (x0, cy) = ((sw - wd) / 2.0, shh / 2.0);
+        let px = super::WORD_PX;
+        sh.text(f, rng, word, x0 + super::WORD_ROOM, cy + px * 0.32, px, Ink::Green, 700, 1.0, Some(super::WORD_MAX));
+        ring(&mut sh, rng, x0 + wd / 2.0, cy, wd / 2.0, super::MARK_D / 2.0 - 2.5, 2.4, Ink::Green);
+        sh.image()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::desk_lines;
+    use super::{desk_lines, mark_layout, turned_point, Place};
+
+    /// Two touch boxes side by side or one above the other overlap.
+    fn overlap(a: &Place, b: &Place) -> bool {
+        let x = (a.x - b.x).abs() < (a.w + b.w) / 2.0 - 0.01;
+        let y = a.y - a.up < b.y + b.down - 0.01 && b.y - b.up < a.y + a.down - 0.01;
+        x && y
+    }
+
+    #[test]
+    fn dismiss_and_ok_sit_in_the_lower_right_corner() {
+        let l = mark_layout(&[None, None]);
+        assert_eq!((l.h, l.rows, l.foot_up), (344.0, 1, false));
+        // OK in the corner (right padding 18), Dismiss 58 px before it, both on the line h − 26
+        let (dw, dismiss) = l.marks[0];
+        let (ow, ok) = l.marks[1];
+        assert_eq!((dw, ow), (42.0, 42.0));
+        assert_eq!((ok.x, ok.y), (360.0 - 18.0 - 21.0, 318.0));
+        assert_eq!((dismiss.x, dismiss.y), (ok.x - 58.0, 318.0));
+        // 56 × 56 touch boxes that do not overlap
+        for m in [dismiss, ok] {
+            assert_eq!((m.w, m.up + m.down), (56.0, 56.0));
+        }
+        assert!(!overlap(&dismiss, &ok));
+        // the foot beside them: from the left, up to 14 px before the marks, on the line h − 18
+        assert_eq!((l.foot_base, l.foot_w), (326.0, 324.0 - 100.0 - 14.0));
+        assert_eq!(l.text_bottom, 300.0);
+    }
+
+    #[test]
+    fn the_notifications_own_buttons_fill_from_the_lower_right() {
+        // two words: one row, the last word in the corner, the foot on its own line above them (less than 150 px left)
+        let l = mark_layout(&[None, Some(70.0), Some(100.0)]);
+        assert_eq!((l.h, l.rows, l.foot_up), (370.0, 1, true));
+        let xs: Vec<f32> = l.marks.iter().map(|m| m.1.x).collect();
+        assert_eq!(l.marks[2], (122.0, Place { x: 342.0 - 61.0, y: 344.0, w: 134.0, up: 28.0, down: 28.0 }));
+        assert_eq!(xs[1], 342.0 - 122.0 - 16.0 - 46.0);
+        assert_eq!(xs[0], 342.0 - 122.0 - 16.0 - 92.0 - 16.0 - 21.0);
+        assert_eq!(l.foot_base, 344.0 - 21.0 - 8.0);
+        assert_eq!(l.text_bottom, 300.0);
+        // three words that do not fit in one row: the last two in the bottom row, Dismiss and the first one above them
+        // (50 px higher); the note stays 370, the message gives up a row
+        let l = mark_layout(&[None, Some(120.0), Some(140.0), Some(40.0)]);
+        assert_eq!((l.h, l.rows, l.foot_up), (370.0, 2, true));
+        let ys: Vec<f32> = l.marks.iter().map(|m| m.1.y).collect();
+        assert_eq!(ys, vec![294.0, 294.0, 344.0, 344.0]);
+        assert_eq!(l.marks[3].1.x, 342.0 - 31.0);
+        assert_eq!(l.marks[1].1.x, 342.0 - 71.0);
+        assert_eq!(l.text_bottom, 250.0);
+        assert_eq!(l.foot_base, 294.0 - 21.0 - 8.0);
+        // every row right-aligned at the padding, within the inner width, the marks in the actions' order; no touch
+        // boxes overlap
+        for row_y in [294.0, 344.0] {
+            let row: Vec<&(f32, Place)> = l.marks.iter().filter(|m| m.1.y == row_y).collect();
+            let right = row.iter().map(|m| m.1.x + m.0 / 2.0).fold(0.0, f32::max);
+            let left = row.iter().map(|m| m.1.x - m.0 / 2.0).fold(f32::MAX, f32::min);
+            assert_eq!(right, 342.0);
+            assert!(right - left <= 324.0);
+            assert!(row.windows(2).all(|p| p[0].1.x < p[1].1.x));
+        }
+        for i in 0..l.marks.len() {
+            for j in i + 1..l.marks.len() {
+                assert!(!overlap(&l.marks[i].1, &l.marks[j].1), "{i} and {j} overlap");
+            }
+        }
+        // a word longer than 190 px is cut there (its mark at most 212 wide); one short word keeps the foot beside it
+        let l = mark_layout(&[None, Some(400.0)]);
+        assert_eq!(l.marks[1].0, 212.0);
+        let l = mark_layout(&[None, Some(30.0)]);
+        assert!(!l.foot_up);
+        assert_eq!(l.h, 344.0);
+    }
+
+    #[test]
+    fn a_mark_turns_with_its_note() {
+        // the note's centre stays where it is put; a corner turns about it
+        assert_eq!(turned_point(180.0, 172.0, 360.0, 344.0, 3.0, 200.0, 190.0), (200.0, 190.0));
+        let (x, y) = turned_point(360.0, 172.0, 360.0, 344.0, 90.0, 0.0, 0.0);
+        assert!(x.abs() < 1e-3 && (y - 180.0).abs() < 1e-3);
+    }
 
     /// Capitals about 0.62 of the size wide, 0.5 px apart (like the desk's Noto Sans Bold).
     fn w(t: &str, px: f32) -> f32 {

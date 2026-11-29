@@ -2,6 +2,7 @@
 // look (plain card, fridge note, pager, TV news), with Dismiss / OK (or the notification's own buttons), "i of n" for
 // several, a sideways swipe or the arrows to step, the time it stays (a finger holds it) or "until answered".
 
+import { BigNote } from "info.slint";
 import { Theme, Act } from "theme.slint";
 import { Icon, Crawl, Jelly } from "widgets.slint";
 import { InfoNote, PlainCard, NoteTime } from "info.slint";
@@ -85,7 +86,9 @@ export component NotifWindow inherits Rectangle {
     property <length> win-w: root.look == 2 ? 375px : root.look == 1 ? 360px : 416px;
     property <length> win-h: root.look == 0 ? plain-h.preferred-height : root.look == 1 ? 300px + 18px + 44px + 14px : root.look == 2 ? 320px + 10px + 44px : news-h.preferred-height;
     property <length> wx: (root.width - root.win-w) / 2 + root.dx + root.nudge;
-    property <length> wy: root.cy - root.win-h / 2;
+    property <length> wy: root.cy - root.box-h / 2;
+    // (the fridge note's window is as tall as its note, with the time line under it)
+    property <length> box-h: root.look == 1 ? root.f-h + 14px + 2px + 12px : root.win-h;
     // hidden copies that give the plain card's and the news window's heights
     Rectangle { visible: false;
     plain-h := VerticalLayout { width: 416px; padding: 20px; padding-bottom: 22px; spacing: 10px;
@@ -100,7 +103,7 @@ export component NotifWindow inherits Rectangle {
     }
     // the window's touches: a finger holds the time; a sideways drag steps
     hold-ta := TouchArea {
-        x: root.wx - root.dx - root.nudge; y: root.wy; width: root.win-w; height: root.win-h; enabled: root.on;
+        x: root.wx - root.dx - root.nudge; y: root.wy; width: root.win-w; height: root.box-h; enabled: root.on;
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down { root.sw-dx = 0; root.sw-v = 0; root.sw-last = self.mouse-x; root.sw-lt = animation-tick(); root.backing = false; }
             if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
@@ -145,27 +148,26 @@ export component NotifWindow inherits Rectangle {
     property <float> f-w: root.f-t >= 140 ? Jelly.wobble(root.f-t - 140, 0.03) : 1;
     property <length> f-y: root.f-t < 140 ? -12px * (1 - Math.pow(clamp(root.f-t / 140, 0, 1), 2)) : 0px;
     property <float> f-o: root.closing ? 1 - clamp(root.ct / 160, 0, 1) : clamp(root.f-t / 80, 0, 1);
+    // the note's picture shown 360 wide at the note's height (344, or 370 with the foot on its own line), Dismiss and OK
+    // (or the notification's own buttons) written on it
+    pure function note-h(m: InfoNote) -> length { m.note-h > 0 ? m.note-h * 1px : 344px }
+    property <length> f-h: root.note-h(root.n);
     if root.shown && root.look == 1: Rectangle {
-        x: root.wx; y: root.wy; width: 360px; height: root.win-h;
-        // up to two next notes peek behind it
-        for k in [2, 1]: Image { visible: root.index + k < root.notes.length; x: k * 8.5px; y: k * 7px; width: 360px; height: 300px;
+        x: root.wx; y: root.wy; width: 360px; height: root.box-h;
+        // up to two next notes peek behind it, as large as it (their marks only on the note in front)
+        for k in [2, 1]: Image { visible: root.index + k < root.notes.length; x: k * 8.5px; y: k * 7px; width: 360px; height: root.f-h;
             source: root.index + k < root.notes.length ? root.notes[root.index + k].paper : root.n.paper; rotation-angle: (k == 1 ? 2deg : -2.5deg); opacity: 0.9; }
         // the old note is pulled off sideways (420 px, +14°, 220 ms)
-        if root.stepping && root.stt < 220: Image { x: -root.dir * 420px * (1 - Math.pow(1 - clamp(root.stt / 220, 0, 1), 3)); y: 0; width: 360px; height: 300px;
-            source: root.prev-n.paper; rotation-angle: -root.dir * 14deg * clamp(root.stt / 220, 0, 1); }
-        Image { x: (360px - 360px * root.f-k * root.f-w) / 2; y: root.f-y + (300px - 300px * root.f-k / root.f-w) / 2;
-            width: 360px * root.f-k * root.f-w; height: 300px * root.f-k / root.f-w; source: root.n.paper; opacity: root.f-o * (root.stepping && root.stt < 90 ? 0 : 1);
-            rotation-angle: root.dx / 25px * 1deg; }
-        // the pills, fading up from 140 ms
-        HorizontalLayout { x: 0; y: 300px + 18px + 8px * (1 - clamp((root.f-t - 140) / 220, 0, 1)); width: 360px; height: 44px; spacing: 8px; alignment: center;
-            opacity: clamp((root.f-t - 140) / 220, 0, 1) * root.f-o;
-            for a[i] in root.n.actions: Rectangle { height: 44px; width: fa.preferred-width + 36px; border-radius: 22px;
-                background: i == root.n.actions.length - 1 ? #f4f4f2 : #ffffff33; border-width: 1px; border-color: #ffffff59;
-                TouchArea { clicked => { Act.act("pop.action", i); } }
-                fa := Text { x: 18px; width: self.preferred-width; height: parent.height; text: a; font-size: 15px; font-weight: 600;
-                    color: i == root.n.actions.length - 1 ? #1d1d1f : #ffffff; vertical-alignment: center; } } }
+        if root.stepping && root.stt < 220: BigNote { x: -root.dir * 420px * (1 - Math.pow(1 - clamp(root.stt / 220, 0, 1), 3)); y: 0; width: 360px;
+            height: root.note-h(root.prev-n); n: root.prev-n;
+            transform-rotation: -root.dir * 14deg * clamp(root.stt / 220, 0, 1); transform-origin: { x: self.width / 2, y: self.height / 2 }; }
+        BigNote { x: (360px - 360px * root.f-k * root.f-w) / 2; y: root.f-y + (root.f-h - root.f-h * root.f-k / root.f-w) / 2;
+            width: 360px * root.f-k * root.f-w; height: root.f-h * root.f-k / root.f-w; n: root.n; live: root.on;
+            opacity: root.f-o * (root.stepping && root.stt < 90 ? 0 : 1);
+            transform-rotation: root.dx / 25px * 1deg; transform-origin: { x: self.width / 2, y: self.height / 2 };
+            action(i) => { Act.act("pop.action", i); } }
         // the time: a 120 × 2 px line
-        if !root.until: Rectangle { x: 120px; y: 300px + 18px + 44px + 12px; width: 120px; height: 2px; background: #ffffff1f;
+        if !root.until: Rectangle { x: 120px; y: root.f-h + 14px; width: 120px; height: 2px; background: #ffffff1f;
             Rectangle { x: 0; width: parent.width * root.left; background: #ffffff8c; } }
         if root.count > 1: Text { x: 0; y: -22px; width: 360px; height: 18px; text: root.c-of(root.index); font-size: 12px; font-weight: 600; color: #ffffffcc;
             horizontal-alignment: right; }

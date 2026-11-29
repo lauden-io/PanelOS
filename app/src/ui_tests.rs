@@ -1055,6 +1055,170 @@ fn every_notification_that_can_be_dismissed_has_dismiss() {
     assert!(missing.is_empty(), "no Dismiss for a notification Home Assistant can dismiss: {missing:?}");
 }
 
+/// The big sticky note's marks (Dismiss, then OK or the notification's own buttons), in the actions' order.
+fn note_marks(n: &crate::InfoNote) -> Vec<crate::NoteMark> {
+    (0..n.marks.row_count()).filter_map(|i| n.marks.row_data(i)).collect()
+}
+
+/// What went to Home Assistant since the last look: the answers to PanelOS's own notifications (id, answer, button) and
+/// the number of service calls.
+fn own_answers(rx: &std::sync::mpsc::Receiver<crate::ha::Command>) -> (Vec<(String, String, Option<i32>)>, usize) {
+    let (mut answers, mut calls) = (Vec::new(), 0);
+    for c in rx.try_iter() {
+        match c {
+            crate::ha::Command::Notification { id, answer, button } => answers.push((id, answer, button)),
+            crate::ha::Command::CallService { .. } => calls += 1,
+            _ => {}
+        }
+    }
+    (answers, calls)
+}
+
+/// The sticky note's Dismiss and OK are written on the note (a red X and a green tick in hand-drawn circles in its lower
+/// right corner), on the opened note and in the new-notification window: their 56 × 56 touch boxes answer as the pills
+/// did (Dismiss gone here and in Home Assistant, with one call), a tap elsewhere on the opened note is OK, and nothing
+/// waits under the note any more. (On the PC the notes are not drawn: the marks keep their places on an untilted note.)
+#[test]
+fn the_sticky_note_has_dismiss_and_ok_written_on_it() {
+    let (ui, window, rx, acts) = info_page(1, "graphite", &[("n_one", "First message", "Short text."), ("n_two", "Second message", "Another text."),
+        ("n_three", "Third message", "One more.")]);
+    let take = |acts: &RefCell<Vec<String>>| std::mem::take(&mut *acts.borrow_mut());
+    // the opened note: the big note centred at y 50, Dismiss and OK in its lower right corner, 58 px apart
+    open_titled(&ui, "First message");
+    run(300);
+    let n = ui.get_info_card_note();
+    let m = note_marks(&n);
+    assert_eq!(m.len(), 2, "Dismiss and OK");
+    assert_eq!((n.note_h, n.paper_w), (344.0, 360.0));
+    assert_eq!((m[1].x, m[1].y, m[1].w, m[1].up + m[1].down), (321.0, 318.0, 56.0, 56.0));
+    assert_eq!((m[0].x, m[0].y, m[0].w), (263.0, 318.0, 56.0));
+    let x0 = (480.0 - n.paper_w) / 2.0;
+    let at = |k: usize, dx: f32| (x0 + m[k].x + dx, 50.0 + m[k].y);
+    keep(&frame(&window), "sticky-open");
+    // the touch boxes meet between the marks: 31 px right of Dismiss's centre is OK's (OK: read, nothing dismissed)
+    take(&acts);
+    let (x, y) = at(0, 31.0);
+    tap(&ui, x, y);
+    run(300);
+    assert!(take(&acts).contains(&"info.action 1".to_string()));
+    assert!(!ui.get_info_card());
+    assert!(service_calls(&rx).is_empty());
+    // 27 px right of Dismiss's centre is still Dismiss: gone here and in Home Assistant (one call)
+    open_titled(&ui, "First message");
+    run(300);
+    let (x, y) = at(0, 27.0);
+    tap(&ui, x, y);
+    run(300);
+    assert!(take(&acts).contains(&"info.action 0".to_string()));
+    assert!(!ui.get_info_card());
+    let calls = service_calls(&rx);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!((calls[0].0.as_str(), calls[0].2["notification_id"].as_str()), ("persistent_notification.dismiss", Some("n_one")));
+    // a tap elsewhere on the opened note is OK; under it there are no buttons any more (a tap there only closes it)
+    open_titled(&ui, "Second message");
+    run(300);
+    take(&acts);
+    tap(&ui, 240.0, 150.0);
+    run(300);
+    assert_eq!(take(&acts), vec!["info.action 1".to_string()]);
+    open_titled(&ui, "Second message");
+    run(300);
+    take(&acts);
+    tap(&ui, 240.0, 50.0 + n.paper_h + 20.0);
+    run(300);
+    assert_eq!(take(&acts), vec!["info.close ".to_string()]);
+    assert!(service_calls(&rx).is_empty());
+    // the window: the note 360 wide at its height (344), centred at y 263 with its time line under it; its marks answer
+    // as the window's pills did
+    for (id, mark, action) in [("n_two", 1, "pop.action 1"), ("n_three", 0, "pop.action 0")] {
+        ui.set_pop_until(true);
+        crate::info::pop(&ui, Some(id));
+        ui.set_pop_look(1);
+        run(1500);
+        let n = ui.get_pop_note();
+        let m = note_marks(&n);
+        assert_eq!(m.len(), 2);
+        let wy = 263.0 - (n.note_h + 28.0) / 2.0;
+        let (sx, sy) = (360.0 / n.paper_w, n.note_h / n.paper_h);
+        keep(&frame(&window), &format!("sticky-window-{id}"));
+        take(&acts);
+        tap(&ui, 60.0 + m[mark].x * sx, wy + m[mark].y * sy);
+        run(300);
+        assert!(take(&acts).contains(&action.to_string()), "{id}");
+        assert!(!ui.get_pop_on(), "{id}: the window stays");
+        let calls = service_calls(&rx);
+        if mark == 0 {
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0].2["notification_id"].as_str(), Some(id));
+        } else {
+            assert!(calls.is_empty(), "{calls:?}");
+        }
+    }
+}
+
+/// A notification's own buttons on the sticky note: their words circled after Dismiss, filled from the lower right (the
+/// last one in the corner, what does not fit in a row above), each answering as its pill did.
+#[test]
+fn the_sticky_notes_own_buttons_fill_from_the_lower_right() {
+    let (ui, window, rx, acts) = info_page(1, "graphite", &[]);
+    let created = crate::pages::now() - 60;
+    let three = vec!["Snooze 1 hour", "Open the camera", "Unlock"];
+    let own = |ui: &AppWindow, id: &str, buttons: &[&str]| {
+        crate::info::update_own(ui, &serde_json::json!({ "notes": [{ "id": id, "title": format!("{} buttons", buttons.len()),
+            "message": "Someone is at the front door.", "created": created, "buttons": buttons }] }));
+        crate::with_state(|s| crate::info::refresh(ui, s));
+        run(100);
+    };
+    for (id, buttons) in [("b3", three.clone()), ("b2", vec!["Close it", "Leave open"]), ("b1", vec!["Close it"])] {
+        own(&ui, id, &buttons);
+        open_titled(&ui, &format!("{} buttons", buttons.len()));
+        run(300);
+        // (opening it tells the integration it was read)
+        own_answers(&rx);
+        let n = ui.get_info_card_note();
+        let m = note_marks(&n);
+        keep(&frame(&window), &format!("sticky-own-{}", buttons.len()));
+        assert_eq!(m.len(), 1 + buttons.len(), "{id}");
+        // the last in the corner (a word's touch box 6 px past its ellipse, which ends at the right padding)
+        let last = &m[m.len() - 1];
+        assert_eq!((last.x + last.w / 2.0, last.y), (360.0 - 18.0 + 6.0, n.note_h - 26.0), "{id}");
+        // rows from the bottom up, each in the actions' order from the left
+        for k in 1..m.len() {
+            assert!(m[k].y > m[k - 1].y || (m[k].y == m[k - 1].y && m[k].x > m[k - 1].x), "{id}: mark {k}");
+        }
+        if id == "b3" {
+            // Dismiss and the first button in a row 50 px above the other two
+            assert_eq!(m.iter().map(|k| n.note_h - k.y).collect::<Vec<_>>(), vec![76.0, 76.0, 26.0, 26.0]);
+            assert_eq!(n.note_h, 370.0);
+        }
+        // the last button answers the integration with its index; Dismiss on another note answers "dismiss"
+        take(&acts);
+        let x0 = (480.0 - n.paper_w) / 2.0;
+        tap(&ui, x0 + last.x, 50.0 + last.y);
+        run(300);
+        assert!(take(&acts).contains(&format!("info.action {}", buttons.len())), "{id}");
+        assert_eq!(own_answers(&rx), (vec![(id.to_string(), "button".to_string(), Some(buttons.len() as i32 - 1))], 0), "{id}");
+    }
+    // the window: a word answers as its pill did; Dismiss answers "dismiss" (no Home Assistant call for PanelOS's own)
+    own(&ui, "b3", &three);
+    for (k, answer) in [(2, ("button", Some(1))), (0, ("dismiss", None))] {
+        ui.set_pop_until(true);
+        crate::info::pop(&ui, Some("po:b3"));
+        ui.set_pop_look(1);
+        run(1500);
+        let n = ui.get_pop_note();
+        let m = note_marks(&n);
+        assert_eq!(m.len(), 4);
+        let wy = 263.0 - (n.note_h + 28.0) / 2.0;
+        keep(&frame(&window), &format!("sticky-own-window-{k}"));
+        take(&acts);
+        tap(&ui, 60.0 + m[k].x * 360.0 / n.paper_w, wy + m[k].y * n.note_h / n.paper_h);
+        run(300);
+        assert!(take(&acts).contains(&format!("pop.action {k}")));
+        assert_eq!(own_answers(&rx), (vec![("b3".to_string(), answer.0.to_string(), answer.1)], 0));
+    }
+}
+
 /// Home Assistant's notifications (id, title, message; the first the newest), as Home Assistant lists them.
 fn ha_notes(notes: &[(&str, &str, &str)]) -> serde_json::Value {
     let mut m = serde_json::Map::new();
