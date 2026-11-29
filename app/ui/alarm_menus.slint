@@ -657,6 +657,33 @@ component RingButtons inherits Rectangle {
         Text { text: "Snooze 9 min"; font-size: 16px; font-weight: 600; color: root.snooze-ink; horizontal-alignment: center; vertical-alignment: center; } }
 }
 
+// The 24-hour dial's night on its ring (centre cx, cy; radius 112 and 18 px wide, as the day ring under it): from sunset
+// to sunrise, fading in over the half hour after sunset and out over the half hour before sunrise, five steps each way
+// (each step runs on a little under the next, so no seam shows). The paths are drawn as they are (`fit: preserve`):
+// fitted into the element, the 18 px stroke would shrink the arc and move it off the ring.
+export component DialNight inherits Rectangle {
+    in property <float> cx: 240;
+    in property <float> cy: 200;
+    in property <float> sunrise-h: 7;
+    in property <float> sunset-h: 16.5;
+    in property <color> day;
+    in property <color> night;
+    pure function px(h: float) -> float { root.cx + 112 * Math.sin((h / 24 * 360 + 180) * 1deg) }
+    pure function py(h: float) -> float { root.cy - 112 * Math.cos((h / 24 * 360 + 180) * 1deg) }
+    pure function arc(h1: float, h2: float) -> string {
+        "M " + root.px(h1) + " " + root.py(h1) + " A 112 112 0 " + (Math.mod(h2 - h1 + 24, 24) > 12 ? "1" : "0") + " 1 " + root.px(h2) + " " + root.py(h2)
+    }
+    property <float> span: Math.mod(root.sunrise-h - root.sunset-h + 24, 24);
+    property <float> fade: Math.min(0.5, root.span / 2);
+    property <int> steps: root.fade > 0.01 ? 5 : 0;
+    for i in root.steps: Path { x: 0; y: 0; width: 480px; height: 480px; fit: preserve; stroke-width: 18px; stroke: root.night.mix(root.day, (i + 1) / 6);
+        commands: root.arc(root.sunset-h + root.fade * i / 5, root.sunset-h + root.fade * (i + 1) / 5 + 0.05); }
+    for i in root.steps: Path { x: 0; y: 0; width: 480px; height: 480px; fit: preserve; stroke-width: 18px; stroke: root.night.mix(root.day, (i + 1) / 6);
+        commands: root.arc(root.sunrise-h - root.fade * (i + 1) / 5 - 0.05, root.sunrise-h - root.fade * i / 5); }
+    if root.span > 2 * root.fade + 0.01: Path { x: 0; y: 0; width: 480px; height: 480px; fit: preserve; stroke-width: 18px; stroke: root.night;
+        commands: root.arc(root.sunset-h + root.fade, root.sunrise-h - root.fade); }
+}
+
 // The alarm rings in its look's own way (spec 24.5-24.8); the plain look keeps the brand ringing screen. Stop: a tap
 // anywhere; Snooze 9 min: the pill at x 170-310, y 392-436 (app.slint takes the taps).
 export component AlarmRing inherits Rectangle {
@@ -667,8 +694,8 @@ export component AlarmRing inherits Rectangle {
     in property <float> pulse;
     in property <color> tint: #FF4A1C;
     in property <float> now-h;
-    // the greeting by the time of day: morning until noon, afternoon until six, evening after
-    property <string> greeting: root.now-h >= 4.0 && root.now-h < 12.0 ? "Good morning" : root.now-h >= 12.0 && root.now-h < 18.0 ? "Good afternoon" : "Good evening";
+    // the ring's line (text.pak ring.alarm.<look>), picked when the alarm starts to ring, kept until it stops
+    in property <string> line;
     in property <float> sunrise-h: 7;
     in property <float> sunset-h: 16.5;
     // the time since it began to ring (the sunrise's sun rises over 20 s)
@@ -694,8 +721,10 @@ export component AlarmRing inherits Rectangle {
             commands: "M " + (self.cx + s.side * self.r * 0.5) + " " + (90 - self.r * 0.86) + " A " + self.r + " " + self.r + " 0 0 " + (s.side > 0 ? "1" : "0") + " "
                 + (self.cx + s.side * self.r * 0.5) + " " + (90 + self.r * 0.86);
         }
-        Text { x: 20px; y: 276px; width: 440px; height: 52px; text: root.time + (root.label != "" ? "  ·  " + root.label : ""); font-size: 18px; font-weight: 700;
-            color: root.fg; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+        Text { x: 20px; y: 274px; width: 440px; height: 26px; text: root.time + (root.label != "" ? "  ·  " + root.label : ""); font-size: 18px; font-weight: 700;
+            color: root.fg; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+        Text { x: 20px; y: 300px; width: 440px; height: 24px; text: root.line; font-size: 16px; color: root.fg.with-alpha(0.75);
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
         RingButtons { stop-y: 334px; stop-bg: root.tint; stop-ink: #ffffff; snooze-bg: root.fg.with-alpha(0.12); snooze-ink: root.fg; }
     }
 
@@ -723,12 +752,13 @@ export component AlarmRing inherits Rectangle {
             commands: "M 0 362 C 90 352 160 366 240 364 C 330 362 400 350 480 356 L 480 480 L 0 480 Z"; }
         Text { x: 0; y: 70px; width: 480px; height: 110px; text: root.time; font-family: "Space Grotesk"; font-size: Clock.h24 ? 104px : 84px; font-weight: 500;
             letter-spacing: -2px; color: sky.ink; horizontal-alignment: center; vertical-alignment: center; }
-        Text { x: 24px; y: 180px; width: 432px; height: 30px; text: root.label != "" ? root.label : root.greeting; font-size: 22px; font-weight: 600; color: sky.ink;
+        Text { x: 24px; y: 180px; width: 432px; height: 30px; text: root.label != "" ? root.label : root.line; font-size: 22px; font-weight: 600; color: sky.ink;
             horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
-        if root.label != "": Text { x: 0; y: 214px; width: 480px; height: 24px; text: root.greeting; font-size: 16px; color: sky.ink.with-alpha(0.75);
+        if root.label != "": Text { x: 0; y: 214px; width: 480px; height: 24px; text: root.line; font-size: 16px; color: sky.ink.with-alpha(0.75);
             horizontal-alignment: center; vertical-alignment: center; }
-        RingButtons { stop-y: 330px; stop-bg: sky.bright ? #101114 : #F5F3EE; stop-ink: sky.bright ? #F5F3EE : #101114;
-            snooze-bg: sky.bright ? #10111426 : #F5F3EE2e; snooze-ink: sky.ink; }
+        // the buttons sit on the hills, which stay dark in the dark theme: they follow the theme, not the sky
+        RingButtons { stop-y: 330px; stop-bg: Theme.dark ? #F5F3EE : #101114; stop-ink: Theme.dark ? #101114 : #F5F3EE;
+            snooze-bg: Theme.dark ? #F5F3EE2e : #10111426; snooze-ink: Theme.dark ? #F5F3EE : #101114; }
     }
 
     // 3 clock radio: the display blinks the alarm time (500 ms), the snooze bar turns Signal and pulses, sound rings grow
@@ -760,24 +790,21 @@ export component AlarmRing inherits Rectangle {
             if !Clock.h24: Rectangle { x: 216px; y: 154px; width: 8px; height: 8px; border-radius: 4px; background: radio.hh >= 12 ? #ff2d1a : #3a1410; }
             if !Clock.h24: Text { x: 210px; y: 164px; width: 20px; text: "PM"; font-size: 8px; font-weight: 700; color: radio.hh >= 12 ? #ff2d1a : #3a1410; horizontal-alignment: center; }
         }
-        Text { x: 20px; y: radio.ry + 244px; width: 440px; height: 28px; text: root.label != "" ? root.label : root.greeting; font-size: 18px; font-weight: 600;
+        Text { x: 20px; y: radio.ry + 244px; width: 440px; height: 28px; text: root.label != "" ? root.label : root.line; font-size: 18px; font-weight: 600;
             color: root.fg; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
         RingButtons { stop-y: 336px; stop-bg: #FF4A1C; stop-ink: #ffffff; snooze-bg: root.fg.with-alpha(0.12); snooze-ink: root.fg; }
     }
 
-    // 4 24-hour dial: the hand at the alarm, its marker pulsing, the time and the greeting in the centre
+    // 4 24-hour dial: the hand at the alarm, its marker pulsing, the time and the line in the centre
     if root.look == 4: dial := Rectangle {
         pure function ang(h: float) -> angle { (h / 24 * 360 + 180) * 1deg }
         pure function px(h: float, r: float) -> float { 240 + r * Math.sin(dial.ang(h)) }
         pure function py(h: float, r: float) -> float { 200 - r * Math.cos(dial.ang(h)) }
-        pure function arc(h1: float, h2: float) -> string {
-            "M " + dial.px(h1, 112) + " " + dial.py(h1, 112) + " A 112 112 0 " + (Math.mod(h2 - h1 + 24, 24) > 12 ? "1" : "0") + " 1 " + dial.px(h2, 112) + " " + dial.py(h2, 112)
-        }
         property <color> day: Theme.dark ? #1d1e22 : #e6e2d9;
         property <color> night: Theme.dark ? #0e1424 : #c9c4b8;
         property <color> faint: root.fg.with-alpha(0.55);
         Rectangle { x: 240px - 121px; y: 200px - 121px; width: 242px; height: 242px; border-radius: 121px; border-width: 18px; border-color: dial.day; }
-        Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke: dial.night; stroke-width: 18px; commands: dial.arc(root.sunset-h, root.sunrise-h); }
+        DialNight { x: 0; y: 0; width: 480px; height: 480px; cx: 240; cy: 200; sunrise-h: root.sunrise-h; sunset-h: root.sunset-h; day: dial.day; night: dial.night; }
         for k in 24: Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke-line-cap: round;
             stroke: Math.mod(k, 6) == 0 ? root.fg : dial.faint; stroke-width: Math.mod(k, 6) == 0 ? 2.4px : 1.2px;
             commands: "M " + dial.px(k, 99) + " " + dial.py(k, 99) + " L " + dial.px(k, Math.mod(k, 6) == 0 ? 89 : 94) + " " + dial.py(k, Math.mod(k, 6) == 0 ? 89 : 94); }
@@ -792,7 +819,7 @@ export component AlarmRing inherits Rectangle {
         Rectangle { x: (dial.px(root.hour, 112) - 10.5) * 1px; y: (dial.py(root.hour, 112) - 10.5) * 1px; width: 21px; height: 21px; border-radius: 10.5px; background: root.tint; }
         Text { x: 150px; y: 154px; width: 180px; height: 44px; text: root.time; font-family: "Space Grotesk"; font-size: Clock.h24 ? 38px : 30px; font-weight: 500;
             color: root.fg; horizontal-alignment: center; vertical-alignment: center; }
-        Text { x: 150px; y: 198px; width: 180px; height: 22px; text: root.greeting; font-size: 14px; font-weight: 600; color: dial.faint; horizontal-alignment: center; vertical-alignment: center; }
+        Text { x: 150px; y: 198px; width: 180px; height: 22px; text: root.line; font-size: 14px; font-weight: 600; color: dial.faint; horizontal-alignment: center; vertical-alignment: center; }
         if root.label != "": Text { x: 20px; y: 46px; width: 440px; height: 26px; text: root.label; font-size: 18px; font-weight: 600; color: root.fg;
             horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
         RingButtons { stop-y: 336px; stop-bg: root.tint; stop-ink: #ffffff; snooze-bg: root.fg.with-alpha(0.12); snooze-ink: root.fg; }

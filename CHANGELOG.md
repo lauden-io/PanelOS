@@ -42,6 +42,8 @@ From 0.1.0 on the panel updates from Home Assistant; it gets 0.1.0 itself from t
 - An alarm's default sound rings only while none of its music plays: music Music Assistant plays through Sendspin counts too, and music that comes late stops the default sound. After the music stopped, the default sound waits 5 s, so a new stream between two tracks rings nothing.
 - An alarm's music rises from quiet over 30 s also when Music Assistant plays it through Sendspin, counted from its first audio; the quiet start ends with the ring.
 - While an alarm rings, its music is heard even when the panel's player is muted in Music Assistant or Home Assistant; the mute holds again when the ring ends.
+- In the sunrise alarm look Stop and Snooze 9 min keep the theme's colours while the sky brightens, readable on the hills in both themes.
+- The 24-hour dial's night lies on its ring and fades in after sunset and out before sunrise; the alarms tab's sleep arc lies on the ring too.
 - Alarms, timers and critical alerts are heard on a muted panel: a ringing alarm or timer on a muted panel (volume 0) sounds at 70 %, an alarm's music rising from quiet to that, and a sounding critical alert is at least at 70 % on any panel (louder when the panel's volume is higher). The panel's volume comes back when the ring ends or the alert clears or is held silent.
 
 ### Keyboard

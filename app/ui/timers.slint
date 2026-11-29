@@ -10,7 +10,7 @@
 // white mask (colorize = the colour) with a grey + alpha shading layer on top.
 import { Theme, Act, Clock, Words } from "theme.slint";
 import { Icon, Glyph, PlayGlyph, GlowText, RollDigit, Dropdown, MenuHost, PageMenu, TapArea } from "widgets.slint";
-import { AlarmClock, AlarmEditor, AlarmSettings, AlarmRing } from "alarm_menus.slint";
+import { AlarmClock, AlarmEditor, AlarmSettings, AlarmRing, DialNight } from "alarm_menus.slint";
 import { WatchSettings } from "watch_menus.slint";
 import { FlapCard } from "panels.slint";
 import { NewTimerMenu, TimerSettingsMenu, LookFrame, TimerLooks, RollTime, ArcKey } from "timer_menus.slint";
@@ -765,6 +765,7 @@ export component TimersPage inherits Rectangle {
     in property <bool> ring-alarm;        // … it is an alarm
     in property <string> ring-label;
     in property <string> ring-time;       // alarm: "6:45"
+    in property <string> ring-line;       // the line under the time (text.pak), the same while it rings
     in property <float> ring-over;        // timer: seconds since it finished
     in property <color> ring-tint: #e8262d;
     in property <float> pulse;            // 0..1, the ringing background breathes (app animation)
@@ -1363,9 +1364,9 @@ export component TimersPage inherits Rectangle {
         property <color> night: Theme.dark ? #0e1424 : #c9c4b8;
         property <color> faint: TFg.c.with-alpha(0.55);
         Rectangle { x: 240px - 112px - 9px; y: 216px - 112px - 9px; width: 242px; height: 242px; border-radius: 121px; border-width: 18px; border-color: parent.day; }
-        Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke: parent.night; stroke-width: 18px;
-            commands: root.darc(root.sunset-h, root.sunrise-h); }
-        if root.arc-shown * dial.k > 0.02: Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke: #FF4A1C; stroke-width: 18px;
+        DialNight { x: 0; y: 0; width: 480px; height: 480px; cx: 240; cy: 216; sunrise-h: root.sunrise-h; sunset-h: root.sunset-h; day: parent.day; night: parent.night; }
+        // (drawn as it is, on the ring: see DialNight)
+        if root.arc-shown * dial.k > 0.02: Path { x: 0; y: 0; width: 480px; height: 480px; fit: preserve; stroke: #FF4A1C; stroke-width: 18px;
             stroke-line-cap: round; opacity: 0.9; commands: root.darc(root.now-h, root.now-h + root.arc-shown * dial.k); }
         for k in 24: Path { x: 0; y: 0; width: 480px; height: 480px; viewbox-width: 480; viewbox-height: 480; stroke-line-cap: round;
             stroke: Math.mod(k, 6) == 0 ? TFg.c : parent.faint; stroke-width: Math.mod(k, 6) == 0 ? 2.4px : 1.2px;
@@ -2020,8 +2021,8 @@ export component TimersPage inherits Rectangle {
     // ---------------------------------------------------------------- ringing: full screen until stop
     // (an alarm in the twin-bell, sunrise, clock radio or 24-hour dial look rings in its look's own way, #30)
     if root.ring-shown && root.ring-alarm && root.alarm-look > 0: AlarmRing {
-        look: root.alarm-look; time: root.ring-time; hour: root.ring-h >= 0 ? root.ring-h : root.now-h; label: root.ring-label; pulse: root.pulse;
-        tint: root.ring-tint; now-h: root.now-h; sunrise-h: root.sunrise-h; sunset-h: root.sunset-h;
+        look: root.alarm-look; time: root.ring-time; hour: root.ring-h >= 0 ? root.ring-h : root.now-h; label: root.ring-label; line: root.ring-line;
+        pulse: root.pulse; tint: root.ring-tint; now-h: root.now-h; sunrise-h: root.sunrise-h; sunset-h: root.sunset-h;
     }
     if root.ring-shown && !(root.ring-alarm && root.alarm-look > 0): Rectangle {
         background: @radial-gradient(circle, root.ring-tint.mix(#000000, 0.55 + 0.25 * root.pulse) 0%, root.ring-tint.mix(#000000, 0.22) 100%);
@@ -2031,8 +2032,10 @@ export component TimersPage inherits Rectangle {
             horizontal-alignment: center; vertical-alignment: center; }
         Text { x: 24px; y: 204px; width: root.width - 48px; height: 46px; text: root.ring-alarm ? root.ring-label : root.name(root.ring-label); font-size: 34px; font-weight: 700; color: #ffffff;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
-        Text { x: 0; y: 250px; width: root.width; height: 26px; text: root.ring-alarm ? "Good morning" : "Time's up  ·  +" + root.clock(root.ring-over); font-size: 18px; color: #ffffffcc;
-            horizontal-alignment: center; vertical-alignment: center; }
+        // the line (a timer's with the time since it finished); an alarm without a label: it moves up into the label's place
+        Text { x: 24px; y: root.ring-alarm && root.ring-label == "" ? 214px : 250px; width: root.width - 48px; height: 26px;
+            text: root.ring-alarm ? root.ring-line : root.ring-line + "  ·  +" + root.clock(root.ring-over); font-size: 18px; color: #ffffffcc;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
         Rectangle { x: (root.width - 220px) / 2; y: 312px; width: 220px; height: 64px; border-radius: 32px; background: #ffffff;
             Text { width: parent.width; height: parent.height; text: "Stop"; font-size: 22px; font-weight: 700; color: root.ring-tint.mix(#000000, 0.6); horizontal-alignment: center; vertical-alignment: center; } }
         Rectangle { x: (root.width - 140px) / 2; y: 392px; width: 140px; height: 44px; border-radius: 22px; background: #ffffff2e;
