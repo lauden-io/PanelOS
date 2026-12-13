@@ -583,7 +583,7 @@ def _player_links(entry: ConfigEntry) -> dict[str, str]:
     name_of = {}
     for d in devices.devices:
         name_of[d.id] = (d.name_by_user or d.name or "").strip().lower()
-    speakers: dict[str, str] = {}
+    speakers: dict[str, list[str]] = {}
     mass: list[tuple[str, str]] = []
     for e in er.async_get(hass).entities.values():
         if e.domain != "media_player" or e.disabled or not e.device_id:
@@ -594,8 +594,11 @@ def _player_links(entry: ConfigEntry) -> dict[str, str]:
         if e.platform == "music_assistant":
             mass.append((e.entity_id, name))
         else:
-            speakers.setdefault(name, e.entity_id)
-    return {ma: speakers[name] for ma, name in mass if name in speakers}
+            speakers.setdefault(name, []).append(e.entity_id)
+    # only a speaker that is the one of its name: with several (a receiver's own player, its Chromecast and its AirPlay
+    # under one name) there is no telling which one the music plays through, and a quiet one would show the music
+    # paused
+    return {ma: speakers[name][0] for ma, name in mass if len(speakers.get(name, [])) == 1}
 
 
 def _ma_player(entry: ConfigEntry) -> str:
