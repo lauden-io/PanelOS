@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+**Upgrading from 0.1.0**: update the integration (Marketplace, HACS or a copy of `custom_components/panelos`), then restart Home Assistant. The panel stays on 0.1.0.
+
+- Music pages: a Music Assistant player whose device shares its name with several other players (a receiver with its own player, a Chromecast and AirPlay) is no longer tied to one of them. While that one was off, the panel showed the music paused after 30 s, and the music looks stood still.
+
 ## 0.1.0
 
 ### Upgrading from 0.0.9
