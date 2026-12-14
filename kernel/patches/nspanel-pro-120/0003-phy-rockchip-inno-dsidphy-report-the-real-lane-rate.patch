@@ -1,0 +1,43 @@
+From: bazsc20ne
+Subject: [PATCH] phy: rockchip: inno-dsidphy: report the real lane rate in phy_validate()
+
+The PLL cannot hit every lane rate. Report the rate it really runs at
+through phy_validate(), so that the DSI host can compute its line timing from
+the same rate.
+---
+diff --git a/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c b/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+index 30d5e5ddf..31242494c 100644
+--- a/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+@@ -741,8 +741,31 @@ static int inno_dsidphy_configure(struct phy *phy,
+ 	return 0;
+ }
+ 
++/*
++ * The PLL cannot hit every rate: report the lane rate it really runs at, so
++ * that the DSI host can compute its line timing from the same rate.
++ */
++static int inno_dsidphy_validate(struct phy *phy, enum phy_mode mode,
++				 int submode, union phy_configure_opts *opts)
++{
++	struct inno_dsidphy *inno = phy_get_drvdata(phy);
++	unsigned long rate;
++
++	if (mode != PHY_MODE_MIPI_DPHY)
++		return -EINVAL;
++
++	rate = inno_dsidphy_pll_calc_rate(inno, opts->mipi_dphy.hs_clk_rate);
++	if (!rate)
++		return -EINVAL;
++
++	opts->mipi_dphy.hs_clk_rate = rate;
++
++	return 0;
++}
++
+ static const struct phy_ops inno_dsidphy_ops = {
+ 	.configure = inno_dsidphy_configure,
++	.validate = inno_dsidphy_validate,
+ 	.set_mode = inno_dsidphy_set_mode,
+ 	.power_on = inno_dsidphy_power_on,
+ 	.power_off = inno_dsidphy_power_off,

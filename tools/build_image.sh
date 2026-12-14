@@ -2,16 +2,24 @@
 # Build the full development image for the recovery slot:
 # mainline kernel (kernel/) + Buildroot root filesystem (buildroot/) as initramfs.
 # Runs in WSL/Linux as root. Output: $OUT/recovery-dev.img (+ md5), also copied
-# to /tmp/nspanel_out.
+# to /tmp/nspanel_out (another model's to /tmp/nspanel_out-<model>).
 #
 # Environment (defaults):
 #   REPO   this repository               KSRC  mainline kernel source tree
 #   BRSRC  Buildroot source tree         OUT   output directory
 #   JOBS   parallel jobs                 NSPANEL_SSH_PUBKEY_FILE  key for root SSH login
-#   STOCK_RESOURCE  the stock resource partition from a panel backup (default:
-#                   the first /root/nspanel-backups/*/resource.img)
-#   KERNEL_PACK     lz4 (default: packed kernel, the chain loader unpacks it;
-#                   keeps the image small for the boot partition) or none
+#   MODEL  the panel model (docs/devices/): nspanel-pro-86 (default) or nspanel-pro-120.
+#          It picks the device tree, the kernel patches (kernel/patches/<model>/) and
+#          the model's config fragment (kernel/configs/<model>.config). Every model but
+#          the first has its own kernel tree and output folder: KSRC
+#          /root/nspanel/src/linux-<model> (KERNEL_DIR=linux-<model> tools/fetch_sources.sh),
+#          OUT and the copy in /tmp with the suffix -<model>
+#   STOCK_RESOURCE  the stock resource partition from a backup of a panel of this model
+#                   (nspanel-pro-86 default: the first /root/nspanel-backups/*/resource.img)
+#   KERNEL_PACK     lz4 (nspanel-pro-86 default: packed kernel, the chain loader unpacks
+#                   it; keeps the image small for the boot partition) or none
+#                   (nspanel-pro-120 default: its U-Boot loads the kernel slot at 0x280000,
+#                   inside the area the loader unpacks to)
 #   PANELOS_VERSION the version (default: app/Cargo.toml's); it goes into the image
 #                   header's name field and /etc/panelos-version
 #   PANELOS_BUILDER_KEY  a public key (PEM, tools/panelos_package.py keygen) the image
@@ -33,12 +41,22 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
-KSRC="${KSRC:-/root/nspanel/src/linux}"
+MODEL="${MODEL:-nspanel-pro-86}"
+# Per model: device tree, the suffix of its own folders (the first model keeps the
+# folders it always had), kernel packing, and the drivers its config must build in.
+case "$MODEL" in
+  nspanel-pro-86) DTB_NAME=px30-sonoff-nspanel-pro-86; SUFFIX=""; PACK_DEFAULT=lz4
+    MODEL_OPTIONS="DRM_PANEL_SITRONIX_ST7701 TOUCHSCREEN_HYNITRON_CSTXXX" ;;
+  nspanel-pro-120) DTB_NAME=rk3326-sonoff-nspanel-pro-120; SUFFIX=-nspanel-pro-120; PACK_DEFAULT=none
+    MODEL_OPTIONS="DRM_PANEL_JADARD_JD9365DA_H3 TOUCHSCREEN_CHIPSEMI_CHSC5X" ;;
+  *) echo "ERROR: MODEL=$MODEL is not a panel model (nspanel-pro-86, nspanel-pro-120)"; exit 1 ;;
+esac
+KSRC="${KSRC:-/root/nspanel/src/linux$SUFFIX}"
 BRSRC="${BRSRC:-/root/nspanel/src/buildroot}"
 RELEASE="${RELEASE:-0}"
 if [ "$RELEASE" = 1 ]; then
   KIND=release
-  OUT="${OUT:-/root/nspanel/out-release}"
+  OUT="${OUT:-/root/nspanel/out-release$SUFFIX}"
   BROUT="${BROUT:-/root/nspanel/br-out-release}"
   APP_WORK="${APP_WORK:-/root/nspanel/app-build-release}"
   # nobody's key in a release image
@@ -46,7 +64,7 @@ if [ "$RELEASE" = 1 ]; then
   export PANELOS_RELEASE=1
 else
   KIND=development
-  OUT="${OUT:-/root/nspanel/out}"
+  OUT="${OUT:-/root/nspanel/out$SUFFIX}"
   BROUT="${BROUT:-/root/nspanel/br-out}"
   APP_WORK="${APP_WORK:-/root/nspanel/app-build}"
   export NSPANEL_SSH_PUBKEY_FILE="${NSPANEL_SSH_PUBKEY_FILE:-/root/.ssh/nspanel_dev.pub}"
@@ -70,15 +88,14 @@ if [ -n "${PANELOS_BUILDER_KEY:-}" ] && ! grep -q "BEGIN PUBLIC KEY" "$PANELOS_B
   echo "ERROR: PANELOS_BUILDER_KEY=$PANELOS_BUILDER_KEY is not a public key (PEM); never give the private key"
   exit 1
 fi
-echo "== PanelOS $VERSION, $KIND image"
-DTB_NAME=px30-sonoff-nspanel-pro-86
+echo "== PanelOS $VERSION, $KIND image, model $MODEL"
 # Backlight from the bootloader logo on (the boot animation and S20backlight
 # use the same value).
 BOOT_BRIGHTNESS=180
-KERNEL_PACK="${KERNEL_PACK:-lz4}"
+KERNEL_PACK="${KERNEL_PACK:-$PACK_DEFAULT}"
 
 PARTS_ONLY="${PARTS_ONLY:-0}"
-STOCK_RESOURCE="${STOCK_RESOURCE:-$(ls /root/nspanel-backups/*/resource.img 2>/dev/null | head -1 || true)}"
+STOCK_RESOURCE="${STOCK_RESOURCE:-$([ "$MODEL" = nspanel-pro-86 ] && ls /root/nspanel-backups/*/resource.img 2>/dev/null | head -1 || true)}"
 if [ "$PARTS_ONLY" = 1 ]; then
   echo "== the parts of an update package only (no boot image, no stock resource partition)"
 elif [ -z "$STOCK_RESOURCE" ] || [ ! -f "$STOCK_RESOURCE" ]; then
@@ -102,7 +119,7 @@ fi
   export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
   cd "$KSRC"
   echo "== kernel: patches"
-  for p in "$REPO"/kernel/patches/*.patch; do
+  for p in "$REPO/kernel/patches/$MODEL"/*.patch; do
     if git apply --check -R "$p" 2>/dev/null; then
       echo "already applied: $(basename "$p")"
     else
@@ -115,8 +132,9 @@ fi
     echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $DTB_NAME.dtb" >> arch/arm64/boot/dts/rockchip/Makefile
   echo "== kernel: config"
   make defconfig >/dev/null
-  cp "$REPO/kernel/configs/nspanel.config" "$OUT/nspanel.config"  # merge_config.sh cannot handle spaces
-  fragments=("$OUT/nspanel.config")
+  cp "$REPO/kernel/configs/panelos.config" "$OUT/panelos.config"  # merge_config.sh cannot handle spaces
+  cp "$REPO/kernel/configs/$MODEL.config" "$OUT/model.config"
+  fragments=("$OUT/panelos.config" "$OUT/model.config")
   if [ "$RELEASE" = 1 ]; then
     cp "$REPO/kernel/configs/release.config" "$OUT/release.config"
     fragments+=("$OUT/release.config")
@@ -125,14 +143,14 @@ fi
   make olddefconfig >/dev/null
   missing=0
   for o in DRM_ROCKCHIP ROCKCHIP_VOP ROCKCHIP_DW_MIPI_DSI PHY_ROCKCHIP_INNO_DSIDPHY \
-           DRM_PANEL_SITRONIX_ST7701 DRM_FBDEV_EMULATION FRAMEBUFFER_CONSOLE BACKLIGHT_PWM \
+           DRM_FBDEV_EMULATION FRAMEBUFFER_CONSOLE BACKLIGHT_PWM \
            PWM_ROCKCHIP I2C_RK3X MFD_RK8XX_I2C REGULATOR_RK808 MMC_DW_ROCKCHIP PSTORE_RAM \
            PSTORE_CONSOLE ROCKCHIP_THERMAL SYSCON_REBOOT_MODE BLK_DEV_INITRD \
            CFG80211 MAC80211 RTW88_8723DS PWRSEQ_SIMPLE RESET_GPIO EXT4_FS \
-           TOUCHSCREEN_HYNITRON_CSTXXX INPUT_EVDEV I2C_CHARDEV IIO STK3310 \
+           INPUT_EVDEV I2C_CHARDEV IIO STK3310 \
            SND SND_SOC SND_SOC_ROCKCHIP_I2S SND_SOC_RK817 SND_SIMPLE_CARD \
            SND_SOC_ROCKCHIP_PDM SND_SOC_DMIC DW_WATCHDOG WATCHDOG_HANDLE_BOOT_ENABLED \
-           DRM_PANFROST PM_DEVFREQ SQUASHFS SQUASHFS_ZSTD BLK_DEV_LOOP RD_XZ; do
+           DRM_PANFROST PM_DEVFREQ SQUASHFS SQUASHFS_ZSTD BLK_DEV_LOOP RD_XZ $MODEL_OPTIONS; do
     grep -q "^CONFIG_$o=y" .config || { echo "NOT BUILT IN: CONFIG_$o"; missing=1; }
   done
   [ "$missing" -eq 0 ] || exit 1
@@ -192,7 +210,7 @@ for c in "$BREXT"/board/nspanel/src/*.c; do
   aarch64-linux-gnu-strip "$bin"
   chmod 755 "$bin"
 done
-make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" nspanel_pro_86_defconfig >/dev/null
+make -C "$BRSRC" O="$BROUT" BR2_EXTERNAL="$BREXT" panelos_defconfig >/dev/null
 # Buildroot does not rebuild a package when its options change: an older
 # output directory still has wpa_supplicant without syslog support.
 if grep -qs '^#CONFIG_DEBUG_SYSLOG=y' "$BROUT"/build/wpa_supplicant-*/wpa_supplicant/.config; then
@@ -296,7 +314,7 @@ if [ "${PACKAGE:-0}" = 1 ]; then
     --kernel "$OUT/kernel.bin" --ramdisk "$OUT/ramdisk.cpio.xz" --ui "$UI_BUNDLE" --web "$WEB_BUNDLE" \
     --cmdline "$CMDLINE"
 fi
-mkdir -p /tmp/nspanel_out
-cp "$OUT/recovery-dev.img" "$OUT/recovery-dev.img.md5" /tmp/nspanel_out/
-chmod -R a+rX /tmp/nspanel_out
-echo "done: /tmp/nspanel_out/recovery-dev.img (PanelOS $VERSION, $KIND image)"
+mkdir -p "/tmp/nspanel_out$SUFFIX"
+cp "$OUT/recovery-dev.img" "$OUT/recovery-dev.img.md5" "/tmp/nspanel_out$SUFFIX/"
+chmod -R a+rX "/tmp/nspanel_out$SUFFIX"
+echo "done: /tmp/nspanel_out$SUFFIX/recovery-dev.img (PanelOS $VERSION, $KIND image, model $MODEL)"

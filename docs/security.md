@@ -170,8 +170,8 @@ These are in the development build; they make testing and debugging possible wit
 | `/tmp/nspanel-gpu-off` | the image's software-rendered app instead of the GPU app (`S90nspanel-app`); `S90nspanel-app` creates it when the GPU app keeps stopping, in the release build too | root only |
 | `/tmp/nspanel-app-crashloop` | an update's test start goes back at once (`S41testboot`) and fails its health check; `S90nspanel-app` creates it when either app keeps stopping, in the release build too | root only |
 | `NSPANEL_TEST_ROOT` | `S90nspanel-app` and `S41testboot` take their files under that folder instead of `/` (`tools/test_app_supervisor.sh`); in the release build too | none beyond root: on the panel only init's environment reaches the boot scripts |
-| `/tmp/nspanel-proximity-test` | proximity test view (`docs/bringup.md`) | root only |
-| `/tmp/nspanel-touch-test` | touch test view (`docs/bringup.md`) | root only |
+| `/tmp/nspanel-proximity-test` | proximity test view (`docs/devices/nspanel-pro-86/bringup.md`) | root only |
+| `/tmp/nspanel-touch-test` | touch test view (`docs/devices/nspanel-pro-86/bringup.md`) | root only |
 | `/tmp/nspanel-cpu-free` | the CPU clock is not capped (`app/src/cpuclock.rs`), for measurements | root only |
 | `NSPANEL_API_DEBUG` | API message log | root only |
 | `NSPANEL_AEC_DUMP` | the microphones and the echo canceller's output written to a file | root only; the speech it records stays in the file; nothing is recorded while the microphone is muted |
@@ -180,7 +180,7 @@ These are in the development build; they make testing and debugging possible wit
 | `/mnt/persist/panelos-web-data/console-log` | the dashboard web view writes the page's console messages to the log | dashboard details in `/var/log/messages` (RAM) |
 | `/mnt/persist/nspanel/dev_simulate_android` | updates as on a panel that keeps the stock Android, to try that path on one without it: the boot partition counts as Android's and is never written, the data partition stays unmounted and the bundles are kept on the persistent partition (`S10persist`, `S51panelos-ui`, `app/src/update.rs`) | root only; an update then replaces the running version with no Roll back, and a failed one starts whatever the boot partition holds |
 | debugfs, `/dev/mem`, magic SysRq, unsigned kernel modules | kernel debugging | root only |
-| Bring-up tools: `i2c-tools` (with `/dev/i2c-*`, `CONFIG_I2C_CHARDEV`), `evtest`, ALSA's `amixer`, `aplay` and `speaker-test`, `gpio-pulse` and `touch-paint` (see [bringup.md](bringup.md#bring-up-helpers)) in the image; `cog` in the web bundle | reading and driving the hardware by hand (I2C devices, touch events, sound); a second browser | root only |
+| Bring-up tools: `i2c-tools` (with `/dev/i2c-*`, `CONFIG_I2C_CHARDEV`), `evtest`, ALSA's `amixer`, `aplay` and `speaker-test`, `gpio-pulse` and `touch-paint` (see [bringup.md](devices/nspanel-pro-86/bringup.md#bring-up-helpers)) in the image; `cog` in the web bundle | reading and driving the hardware by hand (I2C devices, touch events, sound); a second browser | root only |
 
 Switching these on needs root on the panel, which needs the SSH key. The log lines need nothing switched on: they are written all the time, and in the development build `S98logforward` takes them to the serial console (`loglevel=7`) and pstore, where physical access reads them without root.
 

@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Sonoff NSPanel Pro 120 (Rockchip RK3326S, board NSPANEL PRO 120-V1.2).
+ *
+ * Derived from px30-sonoff-nspanel-pro-86.dts. Board values (regulator
+ * voltages, panel, pins) come from the stock vendor device tree of firmware
+ * 4.5.1. The SoC is the S variant (DDR_GRF_CON1 bits 15:14 = 3, the vendor
+ * kernel's test): its temperature sensor and its MIPI DSI link need their own
+ * settings, its D-PHY is the 2.5 GHz class of the RK3568. The differences to
+ * the 86: RK3326S (no VOPL), a 750x1334 JD9365-class
+ * panel on 4 DSI lanes powered from the RK809 SWITCH1 output, LDO9 at 1.5 V,
+ * a Chipsemi CHSC5448 touch controller at i2c1 0x2e, a second Wi-Fi enable
+ * line (GPIO3_B2) and the light/proximity sensor at 0x46.
+ *
+ * First bring-up: boot, eMMC, display, backlight, touch, Wi-Fi, audio, sensor,
+ * ramoops. Not yet: the three GPIO keys, the Zigbee UART (UART5).
+ */
+
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include "rk3326.dtsi"
+
+/ {
+	model = "Sonoff NSPanel Pro 120";
+	compatible = "sonoff,nspanel-pro-120", "rockchip,rk3326",
+		     "rockchip,px30";
+
+	aliases {
+		mmc0 = &emmc;
+		mmc1 = &sdio;
+	};
+
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Same region and layout as the stock kernel, so either side can read the other's log. */
+		ramoops@110000 {
+			compatible = "ramoops";
+			reg = <0x0 0x110000 0x0 0xf0000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			ftrace-size = <0x0>;
+			pmsg-size = <0x50000>;
+		};
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm1 0 25000 0>;
+		/* 1000 levels, as on the 86 (PWM at 100 MHz, 2500 steps per period). */
+		brightness-levels = <0 1000>;
+		num-interpolated-steps = <1000>;
+		/* 70.6 %, as the bootloader logo (180 of 255) and S20backlight. */
+		default-brightness-level = <706>;
+	};
+
+	/*
+	 * Wi-Fi power: the stock device tree switches two lines, WL_REG_ON
+	 * (GPIO0_A2, as on the 86) and an extra enable (GPIO3_B2, "wifi_en"); both
+	 * are high while the stock firmware runs. Chained regulators turn them on
+	 * in that order: GPIO3_B2 first, then WL_REG_ON. As on the 86, both are
+	 * switched off at probe and kept off for off-on-delay before the MMC core
+	 * powers the card up (a warm restart can leave the module running).
+	 */
+	vcc_wl_en: regulator-vcc-wl-en {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_wl_en";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio3 RK_PB2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_en_h>;
+		off-on-delay-us = <200000>;
+		startup-delay-us = <10000>;
+		vin-supply = <&vcc3v3_sys>;
+	};
+
+	vcc_wl: regulator-vcc-wl {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_wl";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio0 RK_PA2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_enable_h>;
+		off-on-delay-us = <200000>;
+		startup-delay-us = <100000>;
+		vin-supply = <&vcc_wl_en>;
+	};
+
+	vcc5v0_sys: regulator-vcc5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	/* Audio: the same RK809 codec setup as the 86 (stock codec flags are identical). */
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "rk809";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,widgets =
+			"Microphone", "Mic",
+			"Headphone", "Headphones",
+			"Speaker", "Speaker";
+		simple-audio-card,routing =
+			"MICL", "Mic",
+			"Headphones", "HPOL",
+			"Headphones", "HPOR",
+			"Speaker", "SPKO";
+
+		simple-audio-card,codec {
+			sound-dai = <&rk809>;
+		};
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s1_2ch>;
+		};
+	};
+
+	/* Microphones on the PDM controller, as on the 86 (same stock PDM setup). */
+	pdm: pdm@ff0a0000 {
+		compatible = "rockchip,px30-pdm";
+		reg = <0x0 0xff0a0000 0x0 0x1000>;
+		clocks = <&cru SCLK_PDM>, <&cru HCLK_PDM>;
+		clock-names = "pdm_clk", "pdm_hclk";
+		dmas = <&dmac 24>;
+		dma-names = "rx";
+		resets = <&cru SRST_PDM>;
+		reset-names = "pdm-m";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdm_clk0m1 &pdm_clk1 &pdm_sdi1 &pdm_sdi2 &pdm_sdi3>;
+		#sound-dai-cells = <0>;
+	};
+
+	pdm_codec: pdm-codec {
+		compatible = "dmic-codec";
+		num-channels = <8>;
+		#sound-dai-cells = <0>;
+	};
+
+	pdm-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "pdm-mics";
+
+		simple-audio-card,cpu {
+			sound-dai = <&pdm>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&pdm_codec>;
+		};
+	};
+};
+
+&cpu0 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu1 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu2 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&cpu3 {
+	cpu-supply = <&vdd_arm>;
+};
+
+&display_subsystem {
+	status = "okay";
+};
+
+&dsi {
+	compatible = "rockchip,px30s-mipi-dsi";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	ports {
+		mipi_out: port@1 {
+			reg = <1>;
+
+			mipi_out_panel: endpoint {
+				remote-endpoint = <&mipi_in_panel>;
+			};
+		};
+	};
+
+	panel@0 {
+		compatible = "sonoff,nspanel-pro-120-panel";
+		reg = <0>;
+		backlight = <&backlight>;
+		vdd-supply = <&vcc_lcd>;
+		vccio-supply = <&vcc_lcd>;
+		reset-gpios = <&gpio3 RK_PA0 GPIO_ACTIVE_LOW>;
+
+		port {
+			mipi_in_panel: endpoint {
+				remote-endpoint = <&mipi_out_panel>;
+			};
+		};
+	};
+};
+
+&dsi_dphy {
+	compatible = "rockchip,px30s-dsi-dphy", "rockchip,rk3568-dsi-dphy";
+	status = "okay";
+};
+
+&emmc {
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	non-removable;
+	status = "okay";
+};
+
+/* Mali-G31 on the logic rail, as on the 86. */
+&gpu {
+	mali-supply = <&vdd_log>;
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+
+	rk809: pmic@20 {
+		compatible = "rockchip,rk809";
+		reg = <0x20>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PA7 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_int>, <&i2s1_2ch_mclk>;
+		/* Codec master clock: I2S1 MCLK out (GPIO2_C3). */
+		clocks = <&cru SCLK_I2S1_OUT>;
+		clock-names = "mclk";
+		#sound-dai-cells = <0>;
+		/* No "system-power-controller": restart through PSCI keeps the reboot-mode flag (see the 86 DTS). */
+		wakeup-source;
+		#clock-cells = <0>;
+		clock-output-names = "xin32k";
+
+		vcc1-supply = <&vcc5v0_sys>;
+		vcc2-supply = <&vcc5v0_sys>;
+		vcc3-supply = <&vcc5v0_sys>;
+		vcc4-supply = <&vcc5v0_sys>;
+		vcc5-supply = <&vcc3v3_sys>;
+		vcc6-supply = <&vcc3v3_sys>;
+		vcc7-supply = <&vcc3v3_sys>;
+		vcc8-supply = <&vcc3v3_sys>;
+		vcc9-supply = <&vcc5v0_sys>;
+
+		/*
+		 * Voltages from the stock vendor device tree of the 120. The DCDC
+		 * minimums stay at the 86 values (higher than the 120's stock 0.85 V).
+		 */
+		regulators {
+			vdd_log: DCDC_REG1 {
+				regulator-name = "vdd_log";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <6001>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vdd_arm: DCDC_REG2 {
+				regulator-name = "vdd_arm";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <6001>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc_ddr: DCDC_REG3 {
+				regulator-name = "vcc_ddr";
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc_3v0: DCDC_REG4 {
+				regulator-name = "vcc_3v0";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc3v3_sys: DCDC_REG5 {
+				regulator-name = "vcc3v3_sys";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc_1v0: LDO_REG1 {
+				regulator-name = "vcc_1v0";
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1000000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc_1v8: LDO_REG2 {
+				regulator-name = "vcc_1v8";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vdd_1v0: LDO_REG3 {
+				regulator-name = "vdd_1v0";
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1000000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc3v0_pmu: LDO_REG4 {
+				regulator-name = "vcc3v0_pmu";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vccio_sd: LDO_REG5 {
+				regulator-name = "vccio_sd";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc_sd: LDO_REG6 {
+				regulator-name = "vcc_sd";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			vcc2v8_dvp: LDO_REG7 {
+				regulator-name = "vcc2v8_dvp";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			vcc1v8_dvp: LDO_REG8 {
+				regulator-name = "vcc1v8_dvp";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			/* 1.5 V on the 120 (3.0 V on the 86). */
+			vdd1v5_dvp: LDO_REG9 {
+				regulator-name = "vdd1v5_dvp";
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <1500000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			/*
+			 * The panel supply: SWITCH1 on the 120 (stock name vcc3v3_lcd;
+			 * fed from vcc5v0_sys, the stock regulator summary shows 5.0 V).
+			 * On the 86 the panel is on SWITCH2.
+			 */
+			vcc_lcd: SWITCH_REG1 {
+				regulator-name = "vcc_lcd";
+				regulator-boot-on;
+			};
+
+			/* Stock name vcc5v0_host, always on; fed from vcc3v3_sys. */
+			vcc5v0_host: SWITCH_REG2 {
+				regulator-name = "vcc5v0_host";
+				regulator-always-on;
+				regulator-boot-on;
+			};
+		};
+
+		/* Stock DT: differential microphone input. */
+		rk809_codec: codec {
+			rockchip,mic-in-differential;
+		};
+	};
+};
+
+&i2s1_2ch {
+	status = "okay";
+};
+
+/*
+ * Ambient light + proximity: Sensortek STK3A5X at 0x46 (stock DT: polled, no
+ * interrupt). Its chip ID is not in the stk3310 driver's list; the driver
+ * reports it and goes on.
+ */
+/* Touch: Chipsemi CHSC5448, reports screen pixels directly. */
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@2e {
+		compatible = "chipsemi,chsc5448";
+		reg = <0x2e>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PB5 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpio0 RK_PB4 GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <750>;
+		touchscreen-size-y = <1334>;
+	};
+};
+
+&i2c2 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	light-sensor@46 {
+		compatible = "sensortek,stk3310";
+		reg = <0x46>;
+	};
+};
+
+&pinctrl {
+	pmic {
+		pmic_int: pmic-int {
+			rockchip,pins = <0 RK_PA7 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+
+	sdio-pwrseq {
+		wifi_enable_h: wifi-enable-h {
+			rockchip,pins = <0 RK_PA2 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		wifi_en_h: wifi-en-h {
+			rockchip,pins = <3 RK_PB2 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};
+
+/* Wi-Fi: Realtek RTL8723DS (SDIO ID 024c:d723, read on the stock firmware). */
+&sdio {
+	bus-width = <4>;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	non-removable;
+	vmmc-supply = <&vcc_wl>;
+	status = "okay";
+};
+
+&pwm1 {
+	status = "okay";
+};
+
+&tsadc {
+	/* The S variant's sensors are linear and need a 4 MHz clock. */
+	compatible = "rockchip,px30s-tsadc";
+	assigned-clock-rates = <4000000>;
+	/* CRU reset on overheat: the SoC resets itself, no PMIC wiring needed. */
+	rockchip,hw-tshut-mode = <0>;
+	rockchip,hw-tshut-temp = <120000>;
+	status = "okay";
+};
+
+&uart2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart2m0_xfer>;
+	status = "okay";
+};
+
+&vopb {
+	status = "okay";
+};
+
+&vopb_mmu {
+	status = "okay";
+};
+
+/* Started by the chain loader when enabled; a boot that hangs before user space resets the panel. */
+&wdt {
+	status = "okay";
+};

@@ -2,7 +2,7 @@
 
 Runs with the standard library only: python3 -m unittest discover -s tests
 
-Every table here is synthetic: the stock LBAs of docs/hardware.md with made-up GUIDs. The tests cover the stock
+Every table here is synthetic: the stock LBAs of docs/devices/nspanel-pro-86/hardware.md with made-up GUIDs. The tests cover the stock
 check (it refuses any other table), the new table (LBAs, entries copied byte for byte, headers and CRCs, both
 copies), the stock U-Boot's rules (the name lookup stops at the first empty entry, a backup header with a wrong
 my_lba is rejected), and a power cut at every point of the switch's write order.

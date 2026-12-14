@@ -1,4 +1,4 @@
-# Sonoff NSPanel Pro 86 (Rockchip PX30), root filesystem only.
+# PanelOS root filesystem, the same for every panel model (Rockchip PX30 class, Cortex-A35).
 # The kernel is built separately (tools/build_image.sh) from kernel/.
 BR2_aarch64=y
 BR2_cortex_a35=y

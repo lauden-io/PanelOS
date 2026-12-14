@@ -17,7 +17,7 @@
 #                                          the way back: writes the stock boot and
 #                                          recovery partitions from this panel's
 #                                          backup, clears userdata, starts the stock
-#                                          firmware (docs/restore.md, case D)
+#                                          firmware (docs/devices/nspanel-pro-86/restore.md, case D)
 #
 # The other Android partitions (system, vendor, oem, ...) stay as they are,
 # unused, until tools/repartition.sh gives the panel the PanelOS partition
@@ -96,14 +96,14 @@ copy)
   copy_done && { echo "the boot partition already holds this PanelOS image"; exit 0; }
   [ "$rec_len" -le "$boot_size" ] || { echo "the PanelOS image ($rec_len bytes) does not fit the boot partition ($boot_size bytes)"; exit 1; }
   on_panel 'nspanel-bootmode status' | grep -q "open system" || { echo "the default boot must be PanelOS (nspanel-bootmode open) first"; exit 1; }
-  confirm "This writes the running PanelOS image over the boot partition (/dev/$BOOT). The stock Android will not start any more; the way back is the backup (docs/restore.md)."
+  confirm "This writes the running PanelOS image over the boot partition (/dev/$BOOT). The stock Android will not start any more; the way back is the backup (docs/devices/nspanel-pro-86/restore.md)."
   on_panel "dd if=/dev/$REC of=/dev/$BOOT bs=2048 count=$((rec_len / 2048)) 2>/dev/null && sync"
   copy_done || { echo "VERIFY FAILED: the boot partition does not match the recovery image"; exit 1; }
   echo "boot partition written and verified: PanelOS is on both partitions"
   ;;
 test)
   copy_done || { echo "run the copy step first"; exit 1; }
-  confirm "The panel restarts once from the boot partition (normal boot), then the recovery partition becomes the default again. If it does not come back within 5 minutes, power it off and on once; docs/restore.md has the rest."
+  confirm "The panel restarts once from the boot partition (normal boot), then the recovery partition becomes the default again. If it does not come back within 5 minutes, power it off and on once; docs/devices/nspanel-pro-86/restore.md has the rest."
   old_boot=$(on_panel 'cat /proc/sys/kernel/random/boot_id')
   # A plain reboot writes the "normal" reboot mode, so with the misc boot
   # command cleared the bootloader starts the boot partition. Detached, or the
@@ -120,7 +120,7 @@ test)
     fi
     sleep 5
   done
-  echo "the panel did not come back within 5 minutes: power it off and on once; if it still does not start, see docs/restore.md"
+  echo "the panel did not come back within 5 minutes: power it off and on once; if it still does not start, see docs/devices/nspanel-pro-86/restore.md"
   exit 1
   ;;
 data)
@@ -133,7 +133,7 @@ data)
   ;;
 restore)
   BK="${3:?$usage}"
-  [ "$TABLE" = stock ] || { echo "this panel has the PanelOS partition table: the stock firmware needs the stock table first (docs/restore.md, case D)"; exit 1; }
+  [ "$TABLE" = stock ] || { echo "this panel has the PanelOS partition table: the stock firmware needs the stock table first (docs/devices/nspanel-pro-86/restore.md, case D)"; exit 1; }
   for p in boot recovery; do
     f="$BK/$p.img"
     [ -f "$f" ] || { echo "$f not found"; exit 1; }

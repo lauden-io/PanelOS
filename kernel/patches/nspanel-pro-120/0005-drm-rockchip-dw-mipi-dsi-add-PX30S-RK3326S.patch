@@ -1,0 +1,114 @@
+From: bazsc20ne
+Subject: [PATCH] drm/rockchip: dw-mipi-dsi: add PX30S (RK3326S)
+
+Three things differ from the PX30 on the S variant with the NSPanel Pro 120
+panel (4 lanes, 750x1334, 67 MHz):
+
+- The host computes its line time for the target lane rate while the PHY PLL
+  runs at a slightly different one, and the picture shears (seen with 446
+  against 444 Mbit/s). Take the rate the PLL really runs at from
+  phy_validate().
+- With the PHY transition times from the table the colours come out shifted
+  by one byte. The fixed values of the Rockchip vendor code (data LP2HS 0x10
+  and HS2LP 0x14, clock 0x40 and 0x40) give a clean picture.
+- The panel needs all lanes in LP-11 while it leaves reset and takes its init
+  sequence, so keep the clock lane in LP in command mode.
+
+Add the rockchip,px30s-mipi-dsi compatible with these settings.
+---
+diff --git a/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c b/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+index 268d4993a..32a74990d 100644
+--- a/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
++++ b/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+@@ -147,6 +147,13 @@
+ 
+ #define DW_MIPI_NEEDS_PHY_CFG_CLK	BIT(0)
+ #define DW_MIPI_NEEDS_GRF_CLK		BIT(1)
++/*
++ * Link timing as the Rockchip vendor code: line timing from the rate the PHY
++ * really runs at, fixed PHY transition times.
++ */
++#define DW_MIPI_VENDOR_TIMING		BIT(2)
++/* Clock lane in LP-11 in command mode (panel reset and init) */
++#define DW_MIPI_CMD_MODE_CLK_LP		BIT(3)
+ 
+ #define PX30_GRF_PD_VO_CON1		0x0438
+ #define PX30_DSI_FORCETXSTOPMODE	(0xfUL << 7)
+@@ -598,6 +605,16 @@ dw_mipi_dsi_get_lane_mbps(void *priv_data, const struct drm_display_mode *mode,
+ 						 bpp, lanes,
+ 						 &dsi->phy_opts.mipi_dphy);
+ 		dsi->lane_mbps = target_mbps;
++
++		/* line timing from the rate the PHY PLL really runs at */
++		if ((dsi->cdata->flags & DW_MIPI_VENDOR_TIMING) &&
++		    !phy_validate(dsi->phy, PHY_MODE_MIPI_DPHY, 0, &dsi->phy_opts)) {
++			phy_mipi_dphy_get_default_config_for_hsclk(
++				dsi->phy_opts.mipi_dphy.hs_clk_rate, lanes,
++				&dsi->phy_opts.mipi_dphy);
++			dsi->lane_mbps = DIV_ROUND_UP(dsi->phy_opts.mipi_dphy.hs_clk_rate,
++						      USEC_PER_SEC);
++		}
+ 		*lane_mbps = dsi->lane_mbps;
+ 
+ 		return 0;
+@@ -721,8 +738,17 @@ static int
+ dw_mipi_dsi_phy_get_timing(void *priv_data, unsigned int lane_mbps,
+ 			   struct dw_mipi_dsi_dphy_timing *timing)
+ {
++	struct dw_mipi_dsi_rockchip *dsi = priv_data;
+ 	int i;
+ 
++	if (dsi->cdata->flags & DW_MIPI_VENDOR_TIMING) {
++		timing->clk_lp2hs = 0x40;
++		timing->clk_hs2lp = 0x40;
++		timing->data_lp2hs = 0x10;
++		timing->data_hs2lp = 0x14;
++		return 0;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(hstt_table); i++)
+ 		if (lane_mbps < hstt_table[i].maxfreq)
+ 			break;
+@@ -1461,6 +1487,7 @@ static int dw_mipi_dsi_rockchip_probe(struct platform_device *pdev)
+ 	dsi->pdata.phy_ops = &dw_mipi_dsi_rockchip_phy_ops;
+ 	dsi->pdata.host_ops = &dw_mipi_dsi_rockchip_host_ops;
+ 	dsi->pdata.priv_data = dsi;
++	dsi->pdata.cmd_mode_clk_lp = dsi->cdata->flags & DW_MIPI_CMD_MODE_CLK_LP;
+ 	platform_set_drvdata(pdev, dsi);
+ 
+ 	mutex_init(&dsi->usage_mutex);
+@@ -1512,6 +1539,24 @@ static const struct rockchip_dw_dsi_chip_data px30_chip_data[] = {
+ 	{ /* sentinel */ }
+ };
+ 
++static const struct rockchip_dw_dsi_chip_data px30s_chip_data[] = {
++	{
++		.reg = 0xff450000,
++		.lcdsel_grf_reg = PX30_GRF_PD_VO_CON1,
++		.lcdsel_big = FIELD_PREP_WM16_CONST(PX30_DSI_LCDC_SEL, 0),
++		.lcdsel_lit = FIELD_PREP_WM16_CONST(PX30_DSI_LCDC_SEL, 1),
++
++		.lanecfg1_grf_reg = PX30_GRF_PD_VO_CON1,
++		.lanecfg1 = FIELD_PREP_WM16_CONST((PX30_DSI_TURNDISABLE |
++						PX30_DSI_FORCERXMODE |
++						PX30_DSI_FORCETXSTOPMODE), 0),
++
++		.flags = DW_MIPI_VENDOR_TIMING | DW_MIPI_CMD_MODE_CLK_LP,
++		.max_data_lanes = 4,
++	},
++	{ /* sentinel */ }
++};
++
+ static const struct rockchip_dw_dsi_chip_data rk3128_chip_data[] = {
+ 	{
+ 		.reg = 0x10110000,
+@@ -1721,6 +1766,9 @@ static const struct of_device_id dw_mipi_dsi_rockchip_dt_ids[] = {
+ 	{
+ 	 .compatible = "rockchip,px30-mipi-dsi",
+ 	 .data = &px30_chip_data,
++	}, {
++	 .compatible = "rockchip,px30s-mipi-dsi",
++	 .data = &px30s_chip_data,
+ 	}, {
+ 	 .compatible = "rockchip,rk3128-mipi-dsi",
+ 	 .data = &rk3128_chip_data,

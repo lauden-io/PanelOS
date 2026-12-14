@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gives a panel the PanelOS partition table (0.1.0) over SSH, one step at a time, with the panel closed: the
 # boot partition grows to 64 MiB over the unused kernel partition in front of it, and the old Android area
-# becomes one data partition for /mnt/data (about 6.6 GiB on a 7.3 GiB eMMC). docs/install.md, step 15.
+# becomes one data partition for /mnt/data (about 6.6 GiB on a 7.3 GiB eMMC). docs/devices/nspanel-pro-86/install.md, step 15.
 #
 #   tools/repartition.sh <host> check   <backup>  reads the table and the panel's state and shows the new
 #                                                 table; changes nothing
@@ -654,7 +654,7 @@ step_switch() {
   if [ -z "$DRY" ]; then
     keep_file "$T/new-head.bin" new-head.bin
     keep_file "$T/new-tail.bin" new-tail.bin
-    # for the USB rescue (docs/restore.md): the old table's sectors as rkdeveloptool writes them
+    # for the USB rescue (docs/devices/nspanel-pro-86/restore.md): the old table's sectors as rkdeveloptool writes them
     tail -c +513 "$T/old-head.bin" > "$T/rescue-lba1-33.bin"
     keep_file "$T/rescue-lba1-33.bin" rescue-lba1-33.bin
     keep_file "$W/gpt-tail.bin" rescue-tail33.bin
@@ -753,7 +753,7 @@ step_reboot() {
     sleep 5
   done
   echo "the panel did not come back within 5 minutes: power it off and on once."
-  echo "If it still does not start: docs/restore.md, case C (the panel has to be opened), with the rescue files in $W."
+  echo "If it still does not start: docs/devices/nspanel-pro-86/restore.md, case C (the panel has to be opened), with the rescue files in $W."
   exit 1
 }
 

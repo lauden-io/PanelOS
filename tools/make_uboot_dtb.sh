@@ -28,8 +28,9 @@ python3 "$HERE/extract_rk_resource.py" "$RESOURCE" "$WORK/res" >/dev/null
 "$DTC" -I dtb -O dts -q -o "$WORK/stock.dts" "$WORK/res/rk-kernel.dtb"
 
 awk -v level="$BRIGHTNESS" '
-  /^\tchosen \{/    { node = "chosen" }
-  /^\tbacklight \{/ { node = "backlight" }
+  # a node line may carry a label ("backlight: backlight {", as in the 120 stock tree)
+  /^\t([A-Za-z0-9_]+: )?chosen \{/    { node = "chosen" }
+  /^\t([A-Za-z0-9_]+: )?backlight \{/ { node = "backlight" }
   /^\t\};/          { node = "" }
   node == "chosen" && /^\t\tbootargs = / { next }
   node == "backlight" && /^\t\tdefault-brightness-level = / {

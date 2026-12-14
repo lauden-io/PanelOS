@@ -35,7 +35,7 @@ ssh -n -i /root/.ssh/nspanel_dev -o StrictHostKeyChecking=accept-new -o UserKnow
 
 The answer starts with `default boot: normal`. The panel restarts and the stock firmware (with the Sonoff logo) comes up. It also restores its own recovery partition, so PanelOS is gone afterwards. Developer mode and ADB stay on.
 
-Without SSH, or simply from Home Assistant: **Reboot to Android** on the PanelOS page (Device, Stock firmware) does the same ([home_assistant.md](home_assistant.md#reboot-to-android)). Only a new install brings PanelOS back: steps 8 and 9 of the [install guide](install.md#8-install-panelos), over Wi-Fi with the panel closed. Home Assistant keeps the panel's settings for it and gives them back when the panel connects again.
+Without SSH, or simply from Home Assistant: **Reboot to Android** on the PanelOS page (Device, Stock firmware) does the same ([home_assistant.md](../../home_assistant.md#reboot-to-android)). Only a new install brings PanelOS back: steps 8 and 9 of the [install guide](install.md#8-install-panelos), over Wi-Fi with the panel closed. Home Assistant keeps the panel's settings for it and gives them back when the panel connects again.
 
 ## B. The stock firmware runs: remove the rest of PanelOS
 

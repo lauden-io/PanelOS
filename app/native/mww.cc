@@ -4,7 +4,7 @@
 // use) run with TensorFlow Lite; features come from the TFLite micro frontend
 // with ESPHome's micro_wake_word settings (preprocessor_settings.h) and its
 // int8 quantisation (streaming_model.cpp). Measured on the panel: about 5 %
-// of one core for two wake words plus the frontend (docs/bringup.md).
+// of one core for two wake words plus the frontend (docs/devices/nspanel-pro-86/bringup.md).
 
 #include <algorithm>
 #include <cstdint>

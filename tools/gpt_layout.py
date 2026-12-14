@@ -63,7 +63,7 @@ ALIGN = 2048  # 1 MiB
 # first one it cannot get (an entry with an empty type GUID).
 UBOOT_MAX_ENTRIES = 128
 
-# Stock firmware 3.0.0 (docs/hardware.md): name, first LBA, sectors (None: to the last usable LBA).
+# Stock firmware 3.0.0 (docs/devices/nspanel-pro-86/hardware.md): name, first LBA, sectors (None: to the last usable LBA).
 STOCK = (
     ("uboot", 16384, 8192),
     ("trust", 24576, 8192),

@@ -1,0 +1,42 @@
+From: bazsc20ne
+Subject: [PATCH] drm/bridge: dw-mipi-dsi: optionally keep the clock lane in LP in command mode
+
+The host requests the HS clock as soon as it is set up, in command mode too.
+The JD9365DA-H3 panel of the Sonoff NSPanel Pro 120 does not cope with that:
+when it leaves reset while the HS clock runs, it answers no reads and shows no
+picture after its init sequence. The Rockchip boot loader keeps the clock lane
+in LP while it sends commands and starts the HS clock with video mode.
+
+Add cmd_mode_clk_lp to the platform data: when set, the clock lane stays in
+LP-11 in command mode and the HS clock starts with video mode.
+---
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c b/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
+index 5dd475fca..92232d8dd 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
+@@ -646,6 +646,8 @@ static void dw_mipi_dsi_set_mode(struct dw_mipi_dsi *dsi,
+ 	val = PHY_TXREQUESTCLKHS;
+ 	if (dsi->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS)
+ 		val |= AUTO_CLKLANE_CTRL;
++	if (!(mode_flags & MIPI_DSI_MODE_VIDEO) && dsi->plat_data->cmd_mode_clk_lp)
++		val = 0;
+ 	dsi_write(dsi, DSI_LPCLK_CTRL, val);
+ 
+ 	dsi_write(dsi, DSI_PWR_UP, POWERUP);
+diff --git a/include/drm/bridge/dw_mipi_dsi.h b/include/drm/bridge/dw_mipi_dsi.h
+index 65d5e6806..f991699a5 100644
+--- a/include/drm/bridge/dw_mipi_dsi.h
++++ b/include/drm/bridge/dw_mipi_dsi.h
+@@ -73,6 +73,12 @@ struct dw_mipi_dsi_plat_data {
+ 	const struct dw_mipi_dsi_phy_ops *phy_ops;
+ 	const struct dw_mipi_dsi_host_ops *host_ops;
+ 
++	/*
++	 * Keep the clock lane in LP-11 while in command mode, so that a panel
++	 * leaves reset and takes its init commands with all lanes in LP-11.
++	 */
++	bool cmd_mode_clk_lp;
++
+ 	void *priv_data;
+ };
+ 

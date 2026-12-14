@@ -23,20 +23,20 @@ An uncompressed kernel runs **in place** at `0x02080000`, and nothing aligns it 
 
 The system lives in the **recovery** partition; `boot`, `kernel` and U-Boot stay untouched.
 
-- **Install**: write the image to `recovery` from the running stock Android over Wi-Fi ADB (`tools/flash_recovery_adb.sh`: `adb push`, then `su -c 'cat img > /dev/block/by-name/recovery'` and an md5 check; the partition is not mounted while Android runs). No cable and no opened case needed, for anyone with ADB enabled through the eWeLink developer mode. The USB route (`rkdeveloptool wl` at sector 204800, BOOT button) is the rescue path (`docs/restore.md`). From a running PanelOS system: `tools/flash_recovery_ssh.sh`.
+- **Install**: write the image to `recovery` from the running stock Android over Wi-Fi ADB (`tools/flash_recovery_adb.sh`: `adb push`, then `su -c 'cat img > /dev/block/by-name/recovery'` and an md5 check; the partition is not mounted while Android runs). No cable and no opened case needed, for anyone with ADB enabled through the eWeLink developer mode. The USB route (`rkdeveloptool wl` at sector 204800, BOOT button) is the rescue path ([restore.md](restore.md)). From a running PanelOS system: `tools/flash_recovery_ssh.sh`.
 - **One-shot boot**: `adb reboot recovery` from Android, or `reboot-to recovery` from PanelOS. The DT uses `syscon-reboot-mode` (PMU GRF offset 0x200, recovery = `0x5242c303`).
 - **Default boot**: the stock U-Boot reads an Android bootloader message (BCB) at **16 KiB into the `misc` partition** (Rockchip `boot_mode.c`, `BCB_MESSAGE_BLK_OFFSET`). While its command is `boot-recovery`, every start, cold or warm, boots the recovery partition, and nothing clears it (only the stock recovery would). `nspanel-bootmode open` writes that command, `nspanel-bootmode android` clears it, `status` shows it.
 - The stock Android restores its own recovery at every boot (`flash_recovery` service: `/system/bin/install-recovery.sh` applying `/system/recovery-from-boot.p`). Without the boot command an image in `recovery` therefore only survives until the next Android boot: write it and boot it in one go.
 - `boot` is only 32 MiB in the stock partition table (64 MiB in the PanelOS table, install guide step 15). The kernel is LZ4-packed (see below) and the initramfs xz-packed to keep the image small; `tools/build_image.sh` prints the bytes left, or a warning when an image does not fit: such an image boots from recovery only, and `tools/remove_android.sh` refuses to copy it to `boot`. The stock boot and recovery images have the same layout (Android boot image v0, page 2048, kernel 19 728 392 bytes, second stage 1 054 720 bytes in both), and the stock U-Boot has no `skip_initramfs`, so both partitions are loaded the same way. `tools/remove_android.sh` writes the running image there once the stock Android goes (install guide, step 14), which gives two slots (see `docs/decisions.md`). Tried on one panel: with the misc command cleared, a plain `reboot` (it writes the "normal" reboot mode, `mode-normal` in the DT) started PanelOS from the boot partition.
 - The stock Android partitions (system, vendor, userdata, …) stay untouched unless the stock Android is removed; then userdata becomes `/mnt/data` (ext4, label `panelos-data`), and the PanelOS partition table (`tools/repartition.sh`) makes the old Android area one data partition. A full backup (`tools/backup_partitions.sh`) is the way back to stock.
-- **Test-boot safety net** (`S41testboot`): when the default boot is not the open system (a one-shot test boot by hand) and there is no network within 90 s, the panel reboots into the boot partition (the stock Android, or the second PanelOS copy once Android is removed), so the previous image can be written back over ADB or SSH without anyone at the panel. An update's test start has 180 s for its health check instead (see [decisions.md](decisions.md#updates)). A hang in U-Boot itself is not covered: that needs a power cycle.
-- **An update waiting for its restart** (`S00pending-update`, before the boot splash): a start the update did not ask for (a power cut) with the new version written to recovery, the default boot clear and this system running from the boot partition goes straight on into the new version with the update's one-shot test boot (once per update; see [decisions.md](decisions.md#updates)).
+- **Test-boot safety net** (`S41testboot`): when the default boot is not the open system (a one-shot test boot by hand) and there is no network within 90 s, the panel reboots into the boot partition (the stock Android, or the second PanelOS copy once Android is removed), so the previous image can be written back over ADB or SSH without anyone at the panel. An update's test start has 180 s for its health check instead (see [decisions.md](../../decisions.md#updates)). A hang in U-Boot itself is not covered: that needs a power cycle.
+- **An update waiting for its restart** (`S00pending-update`, before the boot splash): a start the update did not ask for (a power cut) with the new version written to recovery, the default boot clear and this system running from the boot partition goes straight on into the new version with the update's one-shot test boot (once per update; see [decisions.md](../../decisions.md#updates)).
 
 ## Logs without a serial cable
 
 The vendor kernel keeps a `ramoops` area at physical `0x110000`, size `0xf0000` (record 128 KiB, console 512 KiB, pmsg 320 KiB, no ECC). The mainline DT reserves the same region with the same layout. After a **warm** reset (power cycling clears RAM) the stock Android exposes the previous console log in `/sys/fs/pstore`, readable over ADB with `su` (`tools/read_pstore_adb.sh`).
 
-The SoC's serial console (UART2, 1500000 baud) is no fallback on this board: its TX lines reach no test pad or pin (see docs/hardware.md).
+The SoC's serial console (UART2, 1500000 baud) is no fallback on this board: its TX lines reach no test pad or pin (see [hardware.md](hardware.md)).
 
 ## Power
 
@@ -44,14 +44,14 @@ A laptop USB port does not carry a full boot; use a 2 A charger.
 
 ## Display
 
-- Both VOPs and the DSI bind, `card0-DSI-1` connects at 480×480; the ST7701S descriptor (`kernel/patches/0001`) works as is.
+- Both VOPs and the DSI bind, `card0-DSI-1` connects at 480×480; the ST7701S descriptor (`kernel/patches/nspanel-pro-86/0001`) works as is.
 - Kernel text is not shown on the display (`console=tty0` not set, `vt.global_cursor_default=0`, `CONFIG_LOGO` off); kernel messages go to the serial console and pstore.
 
 ## Touch (CST226SE)
 
 - The controller answers at I2C1 0x5a. The mainline `hynitron_cstxxx` driver fails: `cst3xx_bootloader_enter unable to enter bootloader mode`.
 - The stock driver strings (`hyn_ts`, `cst2xx_ts_init`, firmware update command `0xD110`) place the CST226SE in Hynitron's CST2xx family, but it speaks the CST3xx commands and frames: chip ID via `D2 04` = 0xA8, 480×480, firmware 0x03000001. The CST3xx bootloader step (`A0 01 AA`) leaves it stuck in bootloader mode until a reset.
-- `kernel/patches/0002` adds `hynitron,cst226se` without the bootloader step (reset delay 100 ms); the DT sets `touchscreen-swapped-x-y`. Five-finger multitouch, X 3..472, Y 5..480.
+- `kernel/patches/nspanel-pro-86/0002` adds `hynitron,cst226se` without the bootloader step (reset delay 100 ms); the DT sets `touchscreen-swapped-x-y`. Five-finger multitouch, X 3..472, Y 5..480.
 - The touch IRQ also fires about every 1.5 s without a touch (controller heartbeat), so the IRQ count alone does not prove touches.
 
 ## Restart through PSCI
@@ -134,7 +134,7 @@ Full LED power gives about 1.65 times the signal with the same noise.
 - PanelOS: the boot logo appears after a few seconds (stock bootloader), a short black moment, then the boot animation. A reboot command to kernel start took 4.3 s, of which the bootloader was about 2.5 s.
 - From kernel start: `/init` once the initramfs is unpacked, the boot splash right after; Wi-Fi associates, the app gets the clock (from Home Assistant) and the first states, then the UI takes over.
 - With the mainline device tree the stock bootloader phase took about 45 s and grew with the image size, about 1 s per MB (about 50 s with a 49 MB image). With the stock device tree (chain loader) it takes about 2.5 s with the same 41 MB image.
-- The kernel is trimmed to the board (`kernel/configs/nspanel.config`): no USB, Ethernet, SCSI/SATA, MTD, SPI, NFS, netfilter, EFI, kexec, hibernation, MD, HID, remoteproc, SCMI, virtio, KALLSYMS_ALL, profiling, IKCONFIG, security modules; optimised for size (SquashFS and loop devices stay, for the bundles). The trimmed Image came to 17.8 MB instead of 28.9 MB. `CONFIG_MODULES=n` is a trap: it turns every defconfig `=m` into `=y` and makes the kernel larger.
+- The kernel is trimmed to the board (`kernel/configs/panelos.config` and the model's fragment): no USB, Ethernet, SCSI/SATA, MTD, SPI, NFS, netfilter, EFI, kexec, hibernation, MD, HID, remoteproc, SCMI, virtio, KALLSYMS_ALL, profiling, IKCONFIG, security modules; optimised for size (SquashFS and loop devices stay, for the bundles). The trimmed Image came to 17.8 MB instead of 28.9 MB. `CONFIG_MODULES=n` is a trap: it turns every defconfig `=m` into `=y` and makes the kernel larger.
 - A first boot of a new kernel goes as a one-shot boot (`nspanel-bootmode android`, then `reboot-to recovery`): a failure ends in the boot partition (the stock Android, or the second PanelOS copy once Android is removed) after the panic reboot or the watchdog reset.
 
 ## Boot splash

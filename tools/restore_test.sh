@@ -8,7 +8,7 @@
 #
 # Usage (Linux, as root, panel in download mode):
 #   tools/restore_test.sh <backup-dir> [--write]
-# Sector map: docs/hardware.md (measured on stock firmware 3.0.0).
+# Sector map: docs/devices/nspanel-pro-86/hardware.md (measured on stock firmware 3.0.0).
 set -euo pipefail
 
 BACKUP="${1:?usage: $0 <backup-dir> [--write]}"

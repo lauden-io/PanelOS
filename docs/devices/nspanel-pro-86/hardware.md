@@ -1,6 +1,6 @@
-# Hardware
+# Hardware (Sonoff NSPanel Pro 86)
 
-Measured on one Sonoff NSPanel Pro 86 unit (stock firmware 3.0.0, Android 8.1, vendor kernel 4.4.138) through ADB with root.
+Measured on one Sonoff NSPanel Pro 86 unit (stock firmware 3.0.0, Android 8.1, vendor kernel 4.4.138) through ADB with root. The NSPanel Pro 120: [its hardware notes](../nspanel-pro-120/hardware.md).
 
 ## Main components
 
@@ -10,8 +10,8 @@ Measured on one Sonoff NSPanel Pro 86 unit (stock firmware 3.0.0, Android 8.1, v
 | GPU | Mali-G31 MP1 (Bifrost) | | mali | mainline: Panfrost |
 | RAM | 2 GB DDR3 | | | |
 | Storage | eMMC, 15269888 sectors (~7.3 GiB) | mmcblk1 | | |
-| Display | 480x480 MIPI-DSI panel, Sitronix ST7701S | DSI | vendor | mainline `panel-sitronix-st7701` with a new descriptor (`kernel/patches/0001`) |
-| Touch | Hynitron CST226SE | i2c-1 0x5a | cst226se | mainline `hynitron_cstxxx` with `kernel/patches/0002`; an unbound "CST226" node also sits at i2c-1 0x1a |
+| Display | 480x480 MIPI-DSI panel, Sitronix ST7701S | DSI | vendor | mainline `panel-sitronix-st7701` with a new descriptor (`kernel/patches/nspanel-pro-86/0001`) |
+| Touch | Hynitron CST226SE | i2c-1 0x5a | cst226se | mainline `hynitron_cstxxx` with `kernel/patches/nspanel-pro-86/0002`; an unbound "CST226" node also sits at i2c-1 0x1a |
 | Light + proximity | Sensortek STK3x3x | i2c-2 0x47 | sensors | stock exposes input devices "lightsensor-level" and "proximity"; the app sets the IR LED to full power (register 0x03 = 0xFF) and 11.84 ms proximity integration, see bringup.md |
 | Light + proximity (alt part) | Sensortek STK3A5X | i2c-2 0x46 | none bound | second-source footprint, unused on this unit |
 | Unknown | "tp" | i2c-2 0x3c | smatek_dridev | vendor device, function unknown |
@@ -53,7 +53,7 @@ Read through the module's pads with a 3.3 V USB-UART adapter while the panel ran
 
 Decoded from the vendor device tree (`resource` partition, `rk-kernel.dtb`, node `dsi@ff450000/panel@0`, `simple-panel-dsi`).
 
-- Controller: **Sitronix ST7701S** (the init sequence uses its `FF 77 01 00 00 1x` bank-select commands). Mainline has a driver for this family, `drivers/gpu/drm/panel/panel-sitronix-st7701.c`; `kernel/patches/0001` adds this panel's descriptor.
+- Controller: **Sitronix ST7701S** (the init sequence uses its `FF 77 01 00 00 1x` bank-select commands). Mainline has a driver for this family, `drivers/gpu/drm/panel/panel-sitronix-st7701.c`; `kernel/patches/nspanel-pro-86/0001` adds this panel's descriptor.
 - 480x480, 72 x 70 mm, MIPI-DSI 2 lanes, RGB888, flags `0x803` (video mode, burst, low-power commands).
 - Timing: pixel clock 16 MHz; horizontal front porch 12, sync 10, back porch 15; vertical front porch 12, sync 8, back porch 15; all sync signals active low.
 - Power: RK809 `SWITCH_REG2`. Reset: GPIO3_A0, active low. Delays: reset 20 ms, init 20 ms, prepare 20 ms, enable 40 ms.
@@ -114,11 +114,11 @@ Frames read during a burst (read-only watcher: `i2ctransfer -f -y 1 w2@0x5a 0xd0
 
 A test with known touches (the four corners, then a long press in the middle; the driver logged the rejected frames): `ab 00 00 be 2a 01 ab 00` decodes to one touch at (11, 14), the top left corner, and `ab 10 0e e3 47 01 ab 00` to one touch at (270, 227), the long press in the middle; each came again every 1.2 ms (1142 more lines within 5 s). So these frames are real touches with a stale status byte, and dropping them is why corners seemed insensitive and a long press did not register. Ending the read alone did not let the line go: the controller keeps it low while the finger rests.
 
-Fix (`kernel/patches/0002`, `end_bad_frames` for the CST226SE): a frame whose status byte holds the end-of-read mark and that reports one touch is reported as that touch (one finger, slot 0, coordinates and width from bytes 1–4); one that reports none releases all contacts; the read is ended and the next report waits about 10 ms, so a resting finger gives about 100 reports a second instead of about 800. Other rejected frames are logged with their first bytes, rate limited.
+Fix (`kernel/patches/nspanel-pro-86/0002`, `end_bad_frames` for the CST226SE): a frame whose status byte holds the end-of-read mark and that reports one touch is reported as that touch (one finger, slot 0, coordinates and width from bytes 1–4); one that reports none releases all contacts; the read is ended and the next report waits about 10 ms, so a resting finger gives about 100 reports a second instead of about 800. Other rejected frames are logged with their first bytes, rate limited.
 
 A second test (evtest on the panel) with this fix: every corner came through at the edge, (21, 8), (450, 8), (11, 471), (439, 471), and the long press lasted 5.4 s with 126 reports. But 1 ms after every release the controller sent the last frame once more, which became a 13 ms ghost touch at the same place, a second tap. The driver therefore ignores a frame without status that repeats the last contact's place within 60 ms after it went.
 
-Accuracy, with that fix (the app's touch test view, `docs/bringup.md`): nine points 16 px from the edges and the middle, four rounds, touched in different ways (one round with the other hand, speeds varied, as in everyday use). Every point registered at the first touch, 36 of 36, and the event log shows no ghost touch (27 touches for the last 27 points; the shortest pause between two touches 391 ms). Offsets of the touch from the point:
+Accuracy, with that fix (the app's touch test view, [bringup.md](bringup.md)): nine points 16 px from the edges and the middle, four rounds, touched in different ways (one round with the other hand, speeds varied, as in everyday use). Every point registered at the first touch, 36 of 36, and the event log shows no ghost touch (27 touches for the last 27 points; the shortest pause between two touches 391 ms). Offsets of the touch from the point:
 
 | | x | y |
 |---|---|---|

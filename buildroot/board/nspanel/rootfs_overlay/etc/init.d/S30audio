@@ -3,7 +3,7 @@
 #
 # The built-in speaker is driven by the RK809 codec's class-D output (SPK);
 # the headphone output (HP) is not connected to it (measured with the
-# panel's own microphones, docs/bringup.md test boot 14). The codec powers
+# panel's own microphones, docs/devices/nspanel-pro-86/bringup.md test boot 14). The codec powers
 # up with the HP path selected, so SPK is selected here.
 
 log() { echo "<5>nspanel-audio: $*" > /dev/kmsg; }

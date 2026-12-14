@@ -44,5 +44,5 @@ Later: last touch, current page, stop audio, auto brightness limits, wake sensit
 
 - Selectable icon sets, including own icon sets (SVG files); each icon set's licence is checked before it ships.
 - Light source for automatic brightness and theme in the integration's options: the panel's own sensor or another Home Assistant illuminance entity.
-- Automatic brightness curve tuned by eye on the wall: the panel's light values depend on the light's direction and kind (`docs/bringup.md`), so the curve follows them, not a lux meter.
+- Automatic brightness curve tuned by eye on the wall: the panel's light values depend on the light's direction and kind (`docs/devices/nspanel-pro-86/bringup.md`), so the curve follows them, not a lux meter.
 - Zigbee router (optional).

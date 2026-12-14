@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the bring-up test image for the recovery partition.
+# Build the bring-up test image for the recovery partition (nspanel-pro-86, the first model's bring-up).
 # Runs in WSL/Linux as root. Output: $OUT/recovery-test.img (+ md5), also copied
 # to /tmp/nspanel_out so Windows can reach it through \\wsl.localhost.
 #
@@ -19,7 +19,7 @@ mkdir -p "$OUT"
 cd "$KSRC"
 
 echo "== patches"
-for p in "$REPO"/kernel/patches/*.patch; do
+for p in "$REPO"/kernel/patches/nspanel-pro-86/*.patch; do
   if git apply --check -R "$p" 2>/dev/null; then
     echo "already applied: $(basename "$p")"
   else
@@ -36,8 +36,9 @@ grep -q "$DTB_NAME.dtb" arch/arm64/boot/dts/rockchip/Makefile ||
 echo "== config"
 make defconfig >/dev/null
 # merge_config.sh cannot handle spaces in paths, so use a copy
-cp "$REPO/kernel/configs/nspanel.config" "$OUT/nspanel.config"
-scripts/kconfig/merge_config.sh -m .config "$OUT/nspanel.config" >/dev/null
+cp "$REPO/kernel/configs/panelos.config" "$OUT/panelos.config"
+cp "$REPO/kernel/configs/nspanel-pro-86.config" "$OUT/model.config"
+scripts/kconfig/merge_config.sh -m .config "$OUT/panelos.config" "$OUT/model.config" >/dev/null
 make olddefconfig >/dev/null
 missing=0
 for o in DRM_ROCKCHIP ROCKCHIP_VOP ROCKCHIP_DW_MIPI_DSI PHY_ROCKCHIP_INNO_DSIDPHY \

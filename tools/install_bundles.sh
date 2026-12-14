@@ -149,7 +149,7 @@ if [ "$DATA" != 1 ]; then
     case $f in /mnt/data/*) unset "HAVE_SIZE[$f]" "HAVE_SUM[$f]" ;; esac
   done
 fi
-need_init() { [[ " $INIT " == *" $1 "* ]] || die "the panel's PanelOS is too old for the bundles (no /etc/init.d/$1): update it first (docs/install.md, Updating later)"; }
+need_init() { [[ " $INIT " == *" $1 "* ]] || die "the panel's PanelOS is too old for the bundles (no /etc/init.d/$1): update it first (the panel's install guide in docs/devices/, Updating later)"; }
 need_init S90nspanel-app
 [ "$WANT_UI" = 1 ] && need_init S51panelos-ui
 [ "$WANT_WEB" = 1 ] && need_init S50panelos-web
@@ -535,7 +535,7 @@ echo "putting the bundle(s) in place"
 run_on_panel swap
 case $RESULT in
 ok) ;;
-restart) echo "restart the panel to use the new bundle (the reboot command of docs/install.md, Updating later)" ;;
+restart) echo "restart the panel to use the new bundle (the reboot command of the panel's install guide in docs/devices/, Updating later)" ;;
 *) die "not installed: restart the panel and run this again (completed uploads are not repeated)" ;;
 esac
 on_panel "rm -f $SCRIPT /tmp/panelos-bundles-$RUN-*.log /tmp/panelos-bundles.env" 2>/dev/null || true

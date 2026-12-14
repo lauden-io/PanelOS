@@ -37,7 +37,7 @@ The current base is the latest stable kernel (7.3.x). There is no 7.x longterm k
 
 ## Partition table (0.1.0)
 
-`tools/repartition.sh`, install guide step 15; the table is in [hardware.md](hardware.md#panelos-partition-table-010).
+`tools/repartition.sh`, install guide step 15; the table is in [the NSPanel Pro 86's hardware notes](devices/nspanel-pro-86/hardware.md#panelos-partition-table-010).
 
 - **Found by name.** The idbloader looks up `uboot` and `trust` in the GPT, the stock U-Boot `misc`, `boot`, `recovery` and the others; there are no fixed offsets except the idbloader's fallback when no GPT can be read at all. So partitions can move as long as the names stay.
 - **`boot` grows backwards over `kernel`.** `kernel` is exactly the 32 MiB in front of `boot`, and PanelOS does not use it (U-Boot reads it only in its fallback for Rockchip-format images, which starts the stock kernel). `uboot`, `trust`, `misc`, `resource`, `recovery`, `security` and `cache` keep their sectors: the default boot (the misc command, then recovery) and `/mnt/persist` are not touched.
@@ -86,10 +86,10 @@ The stock firmware backup is not published: it is Sonoff's copyrighted software,
 
 ## Install compatibility
 
-- Required: Wi-Fi ADB **with root** (`su`), as on the stock 3.0.0 userdebug build. Some community reports say newer stock firmware removed basic tools (`dd`, `chmod`, ...); the installer should bring its own static tools.
-- Only the 86 model (480x480, ST7701S) so far. The 120 model and the second generation are different hardware.
+- Required: Wi-Fi ADB **with root** (`su`) on the stock firmware, as on the NSPanel Pro 86's stock 3.0.0 and the NSPanel Pro 120's stock 4.5.1 userdebug builds. Some community reports say newer stock firmware removed basic tools (`dd`, `chmod`, ...); the installer should bring its own static tools.
+- Each model gets its own image: its device tree and its kernel drivers ([devices](devices/README.md)); the root file system is the same. So far the NSPanel Pro 86 and the NSPanel Pro 120; the second generation of the 86 is different hardware again.
 - Known to work: a unit rooted on an older stock firmware and then updated to 3.0.0 (the stock launcher blocks OTA updates on rooted units, so it stays there).
-- Verified on stock firmware 3.0.0 only. The stock U-Boot on 4.x firmware may load kernels differently; the installer should check prerequisites and refuse to write anything if they are not met (today it checks the image's size and checksum only).
+- The NSPanel Pro 86 is verified on stock firmware 3.0.0. The NSPanel Pro 120's stock U-Boot (firmware 4.5.1) loads the kernel at another address, so its image carries the kernel unpacked ([its bring-up notes](devices/nspanel-pro-120/bringup.md)); an 86 on 4.x firmware has not been checked; the installer should check prerequisites and refuse to write anything if they are not met (today it checks the image's size and checksum only).
 
 ## Open questions
 

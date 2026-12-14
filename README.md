@@ -11,11 +11,14 @@ Version **0.1.1** (what is new: [CHANGELOG.md](CHANGELOG.md)). Licence: AGPL-3.0
 
 | Device | SoC | State |
 |---|---|---|
-| Sonoff NSPanel Pro (86 model) | Rockchip PX30 | working: native interface, voice satellite, Music Assistant player, dashboard mode, Home Assistant integration and page, signed updates from Home Assistant, boot logo, animation and sound |
+| [Sonoff NSPanel Pro 86](docs/devices/nspanel-pro-86/README.md) | Rockchip PX30 | working: native interface, voice satellite, Music Assistant player, dashboard mode, Home Assistant integration and page, signed updates from Home Assistant, boot logo, animation and sound |
+| [Sonoff NSPanel Pro 120](docs/devices/nspanel-pro-120/README.md) | Rockchip RK3326S | the system runs: display, touch, Wi-Fi; the interface still has the layout of the 480 × 480 screen |
+
+Every model, its install and restore guides and its hardware: [docs/devices](docs/devices/README.md).
 
 ## The interface
 
-PanelOS draws its own interface on the panel's GPU: no browser, no web page, every pixel made for a 480 × 480 wall screen. The plain looks run at the screen's full 60 frames a second, the richest living scenes (drawn cities at night, the synthwave drive, neon timers) at about 29 to 55, and a still screen does not draw at all ([measured view by view](docs/app.md#frame-rates)). Swipe through your pages (there is no last one: after it comes the first again), pull down the quick shade, talk to Assist. Nothing waits for a page to load.
+PanelOS draws its own interface on the panel's GPU: no browser, no web page, every pixel made for the wall screen it runs on. The plain looks run at the screen's full 60 frames a second, the richest living scenes (drawn cities at night, the synthwave drive, neon timers) at about 29 to 55, and a still screen does not draw at all ([measured view by view](docs/app.md#frame-rates) on the NSPanel Pro 86). Swipe through your pages (there is no last one: after it comes the first again), pull down the quick shade, talk to Assist. Nothing waits for a page to load.
 
 <img alt="PanelOS on the NSPanel Pro: a synthwave home page, a turntable, rain on the glass, a wall thermostat with running timers, a mixing desk, the oscilloscope voice view, a pager and a split-flap clock" src="docs/images/panelos-views.png" width="100%">
 
@@ -54,7 +57,7 @@ Details: [docs/app.md](docs/app.md).
 
 ## Future plans
 
-- More devices: other NSPanel models (NSPanel Pro 120, NSPanel Pro Gen2), the Shelly Wall Display (MediaTek MT6580; mainline Linux support still to be checked) and Wall Display XL (Rockchip RK3566), and the ESP32-based NSPanel as a separate, smaller target (its screen is driven by its own controller over a serial link).
+- More devices: other NSPanel models (NSPanel Pro Gen2), the Shelly Wall Display (MediaTek MT6580; mainline Linux support still to be checked) and Wall Display XL (Rockchip RK3566), and the ESP32-based NSPanel as a separate, smaller target (its screen is driven by its own controller over a serial link).
 - A 3D-printable adapter plate for mounting the US NSPanel on a European 60 mm wall box (screw spacing 83.5 mm vs 60 mm).
 - A wiki once more devices are supported.
 
@@ -63,13 +66,13 @@ Details: [docs/app.md](docs/app.md).
 - The stock software is slow: a heavy React Native launcher, constant cloud sync and an old Chromium 107 WebView.
 - The panel runs Android 8.1 on every Sonoff firmware version (3.x and 4.x alike), so the system WebView can never go past Chromium 138.
 - Enabling ADB/root permanently blocks official firmware updates.
-- The hardware itself is fine for a wall panel: 4x Cortex-A35, Mali-G31, 2 GB RAM, 480x480 MIPI-DSI screen, capacitive touch, light and proximity sensors, microphones and a speaker.
+- The hardware itself is fine for a wall panel: 4x Cortex-A35, Mali-G31, 2 GB RAM, a MIPI-DSI screen (480 × 480 on the 86, 750 × 1334 on the 120), capacitive touch, light and proximity sensors, microphones and a speaker.
 
-## Install (NSPanel Pro 86)
+## Install
 
-Step-by-step guide, no Linux knowledge needed: **[docs/install.md](docs/install.md)**.
+Choose your panel and follow its step-by-step guide, no Linux knowledge needed: **[docs/install.md](docs/install.md)**.
 
-In short: turn on developer mode and ADB in the eWeLink app, back up the panel, build the image (it takes the stock bootloader's device tree from the backup) and the two bundles (the interface and the dashboard browser) on a Linux or WSL computer, write PanelOS to its recovery partition over Wi-Fi ADB, make it the default boot, put the bundles on it over SSH, type the address of Home Assistant on the panel's setup screen (or pick it when found), and log in with the QR code on the screen. New versions then come from Home Assistant.
+In short, on the NSPanel Pro 86: turn on developer mode and ADB in the eWeLink app, back up the panel, build the image (it takes the stock bootloader's device tree from the backup) and the two bundles (the interface and the dashboard browser) on a Linux or WSL computer, write PanelOS to its recovery partition over Wi-Fi ADB, make it the default boot, put the bundles on it over SSH, type the address of Home Assistant on the panel's setup screen (or pick it when found), and log in with the QR code on the screen. New versions then come from Home Assistant.
 
 ### The Home Assistant integration
 
@@ -100,8 +103,8 @@ paste `https://github.com/lauden-io/PanelOS`, download **PanelOS**, then restart
 
 - `app/` the panel app (Rust + Slint), see [docs/app.md](docs/app.md)
 - `custom_components/panelos/` Home Assistant integration (the panel's device, its PanelOS page, shared alerts and status screens, screen actions), installable with the Home Assistant Marketplace or HACS, see [docs/home_assistant.md](docs/home_assistant.md)
-- `docs/` installation ([docs/install.md](docs/install.md)), hardware notes ([docs/hardware.md](docs/hardware.md)), backup and restore ([docs/restore.md](docs/restore.md)), bring-up notes ([docs/bringup.md](docs/bringup.md)), security and development aids ([docs/security.md](docs/security.md)), design decisions and plans ([docs/decisions.md](docs/decisions.md)), feature list ([docs/features.md](docs/features.md))
-- `kernel/` board device tree (`dts/`), mainline kernel patches (`patches/`), config fragments (`configs/`: the panel's, and the release build's)
+- `docs/` the documentation ([docs/README.md](docs/README.md)): installation (choose your panel: [docs/install.md](docs/install.md); [preparing the computer](docs/computer.md), [connecting to Home Assistant](docs/connect.md)), one folder per device model in [docs/devices](docs/devices/README.md) (install and restore guides, hardware and bring-up notes), security and development aids ([docs/security.md](docs/security.md)), design decisions and plans ([docs/decisions.md](docs/decisions.md)), feature list ([docs/features.md](docs/features.md))
+- `kernel/` board device trees (`dts/`), mainline kernel patches per model (`patches/<model ID>/`), config fragments (`configs/`: `panelos.config` for every model, `<model ID>.config`, and the release build's)
 - `buildroot/` Buildroot external tree (`BR2_EXTERNAL`): the root filesystem and web bundle defconfigs, init scripts, boot splash, the web view (`package/panelos-web`, WPE WebKit patches), small tools
 - `assets/` the boot logo and the sources of the boot pictures
 - `branding/` the PanelOS logo, brand kit and guidelines
@@ -117,7 +120,7 @@ I build PanelOS with 15 years of experience as an SAP consultant on large enterp
 
 ## Warning
 
-Flashing can brick the device. Make a full backup first (see [docs/restore.md](docs/restore.md)) and prove that you can restore it before you write anything. The partitions contain device-unique data (MAC addresses, keys, serial numbers): never share your backup images.
+Flashing can brick the device. Make a full backup first (your panel's install and restore guides, [docs/devices](docs/devices/README.md)) and prove that you can restore it before you write anything. The partitions contain device-unique data (MAC addresses, keys, serial numbers): never share your backup images.
 
 ## License
 

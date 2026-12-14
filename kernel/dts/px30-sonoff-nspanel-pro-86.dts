@@ -3,7 +3,7 @@
  * Sonoff NSPanel Pro, 86-box variant (Rockchip PX30, board ST-PX30-T6E).
  *
  * Based on px30-evb.dts. Board values (regulator voltages, panel, pins) come
- * from the stock vendor device tree; see docs/hardware.md in this repository.
+ * from the stock vendor device tree; see docs/devices/nspanel-pro-86/hardware.md in this repository.
  *
  * Bring-up stage 1: boot, eMMC, display (ST7701S over MIPI-DSI), backlight,
  * ramoops at the same place as the stock kernel. Touch, Wi-Fi, sensors and
@@ -94,9 +94,9 @@
 	 * Audio: RK809 codec on I2S1 (2-channel). The codec's "Playback Mux"
 	 * control selects HP or SPK; the built-in speaker is on SPK (codec class
 	 * D), HP is not connected to it (measured with the panel microphones,
-	 * docs/bringup.md test boot 14). The codec input is NOT a microphone: it
+	 * docs/devices/nspanel-pro-86/bringup.md test boot 14). The codec input is NOT a microphone: it
 	 * carries the speaker signal back as the echo-cancellation reference
-	 * (stock "adc-for-loopback"; measured, docs/bringup.md test boot 13).
+	 * (stock "adc-for-loopback"; measured, docs/devices/nspanel-pro-86/bringup.md test boot 13).
 	 * The stock firmware reads it through the PDM controller (codec data out
 	 * in PDM mode on GPIO2_C5); mainline reads the same pin as I2S1 SDI.
 	 */
@@ -127,7 +127,7 @@
 	/*
 	 * Microphones: the stock voice HAL (AISpeech, "AEC_ch4-2-ch2_1ref")
 	 * captures through the SoC PDM controller (PCM "ff0a0000.pdm-rk817-hifi").
-	 * Measured (docs/bringup.md, test boot 14): the microphones are on PDM
+	 * Measured (docs/devices/nspanel-pro-86/bringup.md, test boot 14): the microphones are on PDM
 	 * data line 1 (GPIO3_D0, channels 2 and 3); lines 2 and 3 read zero.
 	 * Data line 0 shares GPIO2_C5 with the I2S1 SDI used above (the codec's
 	 * echo reference). Which clock output feeds the microphones is not
@@ -416,7 +416,7 @@
 
 /*
  * Touch: Hynitron CST226SE. INT GPIO0_B5, RST GPIO0_B4 (stock DT).
- * Needs kernel/patches/0002 (CST3xx commands, no bootloader step).
+ * Needs kernel/patches/nspanel-pro-86/0002 (CST3xx commands, no bootloader step).
  */
 &i2c1 {
 	clock-frequency = <400000>;

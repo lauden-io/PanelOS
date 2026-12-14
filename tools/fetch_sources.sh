@@ -9,6 +9,10 @@ BUILDROOT_TAG="${BUILDROOT_TAG:-2026.08.1}"
 KERNEL_COMMIT="${KERNEL_COMMIT:-79a907609d53d5cd645b42c11550d295d43abf99}"
 BUILDROOT_COMMIT="${BUILDROOT_COMMIT:-7fdeadb3b9f12f78e5fccca914d7fef47090ab9a}"
 SRC="${SRC:-/root/nspanel/src}"
+# Each panel model builds in its own kernel tree (only its own patches): linux for the first
+# model (nspanel-pro-86), KERNEL_DIR=linux-<model> for the others, e.g. linux-nspanel-pro-120
+# for tools/build_image.sh MODEL=nspanel-pro-120.
+KERNEL_DIR="${KERNEL_DIR:-linux}"
 
 mkdir -p "$SRC"
 cd "$SRC"
@@ -37,6 +41,6 @@ fetch() {  # dir url tag commit
   check "$dir" "$commit"
 }
 
-fetch linux https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$KERNEL_TAG" "$KERNEL_COMMIT"
+fetch "$KERNEL_DIR" https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$KERNEL_TAG" "$KERNEL_COMMIT"
 fetch buildroot https://gitlab.com/buildroot.org/buildroot.git "$BUILDROOT_TAG" "$BUILDROOT_COMMIT"
-echo "kernel: $(make -s -C linux kernelversion)  buildroot: $BUILDROOT_TAG"
+echo "kernel: $(make -s -C "$KERNEL_DIR" kernelversion)  buildroot: $BUILDROOT_TAG"

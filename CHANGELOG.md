@@ -456,7 +456,7 @@ From 0.1.0 on the panel updates from Home Assistant; it gets 0.1.0 itself from t
 
 ### Fixes
 
-- Touch: the touch controller sends frames with a stale status byte while a finger rests and at the edges; the driver dropped them, so corners seemed insensitive and a long press did not register. The driver now reports them as the touch they are, paces them and ignores the repeat the controller sends after a release. Measured: 36 of 36 points at the first touch, corners included, no ghost touches (docs/hardware.md).
+- Touch: the touch controller sends frames with a stale status byte while a finger rests and at the edges; the driver dropped them, so corners seemed insensitive and a long press did not register. The driver now reports them as the touch they are, paces them and ignores the repeat the controller sends after a release. Measured: 36 of 36 points at the first touch, corners included, no ghost touches (docs/devices/nspanel-pro-86/hardware.md).
 - Touch test view for development (`/tmp/nspanel-touch-test`): nine points, each touch logged with its distance from its point.
 
 ## 0.0.3

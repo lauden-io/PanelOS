@@ -1,0 +1,159 @@
+From: bazsc20ne
+Subject: [PATCH] thermal: rockchip: add PX30S (RK3326S) TSADC
+
+The S variant of the PX30/RK3326 has linear temperature sensors instead of
+the PX30 code table, runs the TSADC in TDC mode with a trim value in
+GRF_SOC_CON0, needs no channel inversion and takes about 2.1 ms for the first
+conversion. Values as in the Rockchip vendor kernel. The 4 MHz sensor clock is
+set in the device tree.
+---
+diff --git a/drivers/thermal/rockchip_thermal.c b/drivers/thermal/rockchip_thermal.c
+index 08891608b..9c05132d6 100644
+--- a/drivers/thermal/rockchip_thermal.c
++++ b/drivers/thermal/rockchip_thermal.c
+@@ -64,6 +64,9 @@ struct chip_tsadc_table {
+ 	unsigned int length;
+ 	u32 data_mask;
+ 	enum adc_sort_mode mode;
++	/* linear sensors instead of a table: code = temp / 100 * k / 10000 + b */
++	int k;
++	int b;
+ };
+ 
+ /**
+@@ -101,6 +104,9 @@ struct rockchip_tsadc_chip {
+ 	/* GRF availability */
+ 	bool grf_required;
+ 
++	/* time a conversion takes after the controller is enabled, in us */
++	int conversion_time;
++
+ 	/* Chip-wide methods */
+ 	void (*initialize)(struct regmap *grf,
+ 			   void __iomem *reg, enum tshut_polarity p);
+@@ -253,6 +259,7 @@ struct rockchip_thermal_data {
+ #define GRF_TSADC_TESTBIT_L			0x0e648
+ #define GRF_TSADC_TESTBIT_H			0x0e64c
+ 
++#define PX30_GRF_SOC_CON0			0x0400
+ #define PX30_GRF_SOC_CON2			0x0408
+ 
+ #define RK3568_GRF_TSADC_CON			0x0600
+@@ -273,6 +280,8 @@ struct rockchip_thermal_data {
+ #define GRF_TSADC_VCM_EN_H			(0x10001 << 7)
+ 
+ #define GRF_CON_TSADC_CH_INV			(0x10001 << 1)
++#define PX30S_TSADC_TDC_MODE			(0x10001 << 4)
++#define PX30S_TSADC_TRIM			(0xf0007 << 0)
+ 
+ 
+ #define RK_MAX_TEMP				(180000)
+@@ -582,6 +591,12 @@ static u32 rk_tsadcv2_temp_to_code(const struct chip_tsadc_table *table,
+ 	unsigned int denom;
+ 	u32 error = table->data_mask;
+ 
++	if (table->k) {
++		if (temp < -60000 || temp > RK_MAX_TEMP)
++			goto exit;
++		return DIV_ROUND_UP(temp / 100 * table->k, 10000) + table->b;
++	}
++
+ 	low = 0;
+ 	high = (table->length - 1) - 1; /* ignore the last check for table */
+ 	mid = (high + low) / 2;
+@@ -635,6 +650,13 @@ static int rk_tsadcv2_code_to_temp(const struct chip_tsadc_table *table,
+ 	unsigned int num;
+ 	unsigned long denom;
+ 
++	if (table->k) {
++		*temp = (((int)(code & table->data_mask) - table->b) * 10000 / table->k) * 100;
++		if (*temp < -60000 || *temp > RK_MAX_TEMP)
++			return -EAGAIN;
++		return 0;
++	}
++
+ 	WARN_ON(table->length < 2);
+ 
+ 	switch (table->mode) {
+@@ -794,6 +816,20 @@ static void rk_tsadcv3_initialize(struct regmap *grf, void __iomem *regs,
+ 			       regs + TSADCV2_AUTO_CON);
+ }
+ 
++/*
++ * PX30S (RK3326S): the TSADC runs in TDC mode with the trim the vendor kernel
++ * sets; the PX30's channel inversion must not be set.
++ */
++static void rk_tsadcv10_initialize(struct regmap *grf, void __iomem *regs,
++				   enum tshut_polarity tshut_polarity)
++{
++	rk_tsadcv2_initialize(grf, regs, tshut_polarity);
++	if (!IS_ERR(grf)) {
++		regmap_write(grf, PX30_GRF_SOC_CON0, PX30S_TSADC_TDC_MODE);
++		regmap_write(grf, PX30_GRF_SOC_CON0, PX30S_TSADC_TRIM);
++	}
++}
++
+ static void rk_tsadcv4_initialize(struct regmap *grf, void __iomem *regs,
+ 				  enum tshut_polarity tshut_polarity)
+ {
+@@ -1120,6 +1156,30 @@ static const struct rockchip_tsadc_chip px30_tsadc_data = {
+ 	},
+ };
+ 
++/* PX30S (RK3326S): linear sensors, 4 MHz clock (set in the device tree) */
++static const struct rockchip_tsadc_chip px30s_tsadc_data = {
++	/* cpu, gpu */
++	.chn_offset = 0,
++	.chn_num = 2, /* 2 channels for tsadc */
++	.grf_required = true,
++	.conversion_time = 2100,
++	.tshut_mode = TSHUT_MODE_CRU, /* default TSHUT via CRU */
++	.tshut_temp = 95000,
++	.initialize = rk_tsadcv10_initialize,
++	.irq_ack = rk_tsadcv3_irq_ack,
++	.control = rk_tsadcv2_control,
++	.get_temp = rk_tsadcv2_get_temp,
++	.set_alarm_temp = rk_tsadcv2_alarm_temp,
++	.set_tshut_temp = rk_tsadcv2_tshut_temp,
++	.set_tshut_mode = rk_tsadcv2_tshut_mode,
++	.table = {
++		.data_mask = TSADCV2_DATA_MASK,
++		.mode = ADC_INCREMENT,
++		.k = 2699,
++		.b = 2796,
++	},
++};
++
+ static const struct rockchip_tsadc_chip rv1108_tsadc_data = {
+ 	/* cpu */
+ 	.chn_offset = 0,
+@@ -1355,6 +1415,9 @@ static const struct of_device_id of_rockchip_thermal_match[] = {
+ 	{	.compatible = "rockchip,px30-tsadc",
+ 		.data = (void *)&px30_tsadc_data,
+ 	},
++	{	.compatible = "rockchip,px30s-tsadc",
++		.data = (void *)&px30s_tsadc_data,
++	},
+ 	{
+ 		.compatible = "rockchip,rv1108-tsadc",
+ 		.data = (void *)&rv1108_tsadc_data,
+@@ -1776,6 +1839,9 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+ 		return error;
+ 
+ 	thermal->chip->control(thermal->regs, true);
++	if (thermal->chip->conversion_time)
++		usleep_range(thermal->chip->conversion_time,
++			     thermal->chip->conversion_time + 50);
+ 
+ 	for (i = 0; i < thermal->chip->chn_num; i++) {
+ 		rockchip_thermal_toggle_sensor(&thermal->sensors[i], true);
+@@ -1865,6 +1931,9 @@ static int __maybe_unused rockchip_thermal_resume(struct device *dev)
+ 	}
+ 
+ 	thermal->chip->control(thermal->regs, true);
++	if (thermal->chip->conversion_time)
++		usleep_range(thermal->chip->conversion_time,
++			     thermal->chip->conversion_time + 50);
+ 
+ 	for (i = 0; i < thermal->chip->chn_num; i++)
+ 		rockchip_thermal_toggle_sensor(&thermal->sensors[i], true);
